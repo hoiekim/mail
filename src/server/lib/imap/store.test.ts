@@ -398,6 +398,29 @@ describe("Store.getMessages — replyTo mapping (#667)", () => {
   });
 });
 
+describe("Store.getMessages — envelope fields", () => {
+  beforeEach(() => {
+    mockGetMailsByRange.mockClear();
+  });
+
+  it("requests envelope_from/envelope_to and maps them onto envelopeFrom/envelopeTo", async () => {
+    const envelopeFrom = [{ address: "bounce@lists.example" }];
+    const envelopeTo = [{ address: "sub@example.com" }];
+    mockGetMailsByRange.mockResolvedValue(
+      new Map([
+        ["doc-1", { message_id: "<m1>", envelope_from: envelopeFrom, envelope_to: envelopeTo }],
+      ]) as never
+    );
+
+    const store = newStore(makeUser());
+    const mails = await store.getMessages("INBOX", 1, 1, ["envelopeFrom", "envelopeTo"]);
+
+    expect(mockGetMailsByRange.mock.calls[0][6]).toEqual(["envelope_from", "envelope_to"]);
+    expect(mails.get("doc-1")?.envelopeFrom).toEqual(envelopeFrom);
+    expect(mails.get("doc-1")?.envelopeTo).toEqual(envelopeTo);
+  });
+});
+
 describe("Store.getAllUids", () => {
   beforeEach(() => {
     mockGetAllUids.mockClear();

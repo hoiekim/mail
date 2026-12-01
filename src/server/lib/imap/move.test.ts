@@ -73,6 +73,8 @@ mock.module("server/lib/postgres/pool", pgMock);
 
 const { moveMessageTyped } = await import("./message-ops");
 const { resetPool } = await import("../postgres/client");
+const { PartialMailModel } = await import("../postgres/models/mail");
+const { toMailColumns } = await import("./store");
 
 beforeAll(() => {
   mock.module("server/lib/postgres/pool", pgMock);
@@ -344,6 +346,31 @@ describe("MOVE happy path — INBOX → non-INBOX dest (#453, RFC 6851 §3.2-§3
     expect(tagged).toBe(
       `A1 OK [COPYUID ${STORED_UIDVALIDITY} 5,7 101,103] MOVE completed\r\n`
     );
+  });
+});
+
+describe("MOVE source read — every requested field resolves to a mails column", () => {
+  it("asks getMessages only for fields getMailsByRange will project", async () => {
+    const { store } = makeMoveStore(["Archive"], [sourceMail({ domain: 5, account: 50 })]);
+    const requested: string[][] = [];
+    const readSource = store.getMessages;
+    store.getMessages = (async (...args: Parameters<Store["getMessages"]>) => {
+      requested.push(args[3]);
+      return readSource(...args);
+    }) as Store["getMessages"];
+
+    await runMove(
+      moveReq("Archive", { type: "uid", ranges: [{ start: 1, end: 100 }] }),
+      true,
+      store
+    );
+
+    expect(requested.length).toBe(1);
+    expect(requested[0]).toEqual(expect.arrayContaining(["envelopeFrom", "envelopeTo"]));
+    const unprojected = requested[0]
+      .flatMap(toMailColumns)
+      .filter((column) => !PartialMailModel.validFields.has(column));
+    expect(unprojected).toEqual([]);
   });
 });
 

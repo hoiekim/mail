@@ -68,6 +68,26 @@ export type StoreFetchedMail = Partial<Mail> & {
   user_id?: string;
 };
 
+const MAIL_FIELD_COLUMNS: Record<string, string[]> = {
+  messageId: ["message_id"],
+  uid: ["uid_domain", "uid_mailbox"],
+  from: ["from_address", "from_text"],
+  to: ["to_address", "to_text"],
+  cc: ["cc_address", "cc_text"],
+  bcc: ["bcc_address", "bcc_text"],
+  replyTo: ["reply_to_address", "reply_to_text"],
+  envelopeFrom: ["envelope_from"],
+  envelopeTo: ["envelope_to"],
+};
+
+/**
+ * The `mails` columns that back a `MailType` field name as `getMessages`
+ * accepts it. A name with no entry passes through unchanged, so it must
+ * already be a column name.
+ */
+export const toMailColumns = (field: string): string[] =>
+  MAIL_FIELD_COLUMNS[field] ?? [field];
+
 export interface MailboxEntry {
   name: string;
   subscribed: boolean;
@@ -465,7 +485,7 @@ export class Store {
         start,
         end,
         useUid,
-        fields.flatMap((f) => this.mapFieldName(f)),
+        fields.flatMap(toMailColumns),
         changedSince,
         this.domains
       );
@@ -573,19 +593,6 @@ export class Store {
       return new Map();
     }
   };
-
-  private mapFieldName(field: string): string[] {
-    const fieldMap: Record<string, string[]> = {
-      messageId: ["message_id"],
-      uid: ["uid_domain", "uid_mailbox"],
-      from: ["from_address", "from_text"],
-      to: ["to_address", "to_text"],
-      cc: ["cc_address", "cc_text"],
-      bcc: ["bcc_address", "bcc_text"],
-      replyTo: ["reply_to_address", "reply_to_text"],
-    };
-    return fieldMap[field] || [field];
-  }
 
   setFlags = async (
     box: string,

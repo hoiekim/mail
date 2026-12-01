@@ -78,6 +78,8 @@ mock.module("server/lib/postgres/pool", pgMock);
 
 const { copyMessageTyped } = await import("./message-ops");
 const { resetPool } = await import("../postgres/client");
+const { PartialMailModel } = await import("../postgres/models/mail");
+const { toMailColumns } = await import("./store");
 
 beforeAll(() => {
   mock.module("server/lib/postgres/pool", pgMock);
@@ -311,6 +313,31 @@ describe("COPY happy path (#520)", () => {
     expect(lines).toEqual([
       `A1 OK [COPYUID ${STORED_UIDVALIDITY} 5,7 100,102] COPY completed\r\n`,
     ]);
+  });
+});
+
+describe("COPY source read — every requested field resolves to a mails column", () => {
+  it("asks getMessages only for fields getMailsByRange will project", async () => {
+    const { store, stored } = makeCopyStore(["Archive"], [sourceMail({ domain: 5, account: 50 })]);
+    const requested: string[][] = [];
+    const readSource = store.getMessages;
+    store.getMessages = (async (...args: Parameters<Store["getMessages"]>) => {
+      requested.push(args[3]);
+      return readSource(...args);
+    }) as Store["getMessages"];
+
+    await runCopy(
+      copyReq("Archive", { type: "uid", ranges: [{ start: 1, end: 100 }] }),
+      true,
+      { store, storeMailCalls: stored }
+    );
+
+    expect(requested.length).toBe(1);
+    expect(requested[0]).toEqual(expect.arrayContaining(["envelopeFrom", "envelopeTo"]));
+    const unprojected = requested[0]
+      .flatMap(toMailColumns)
+      .filter((column) => !PartialMailModel.validFields.has(column));
+    expect(unprojected).toEqual([]);
   });
 });
 
