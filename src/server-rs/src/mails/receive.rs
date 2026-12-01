@@ -261,9 +261,13 @@ pub async fn save_mail_handler(data: &IncomingMail, options: &SaveMailHandlerOpt
     let saves = deliveries.iter().map(|delivery| save_incoming_mail(&delivery.owner_id, data, options));
     let saved = futures_util::future::join_all(saves).await;
     let mut usernames = Vec::new();
+    let mut ringing = Vec::new();
     for result in saved {
-        if let Some(username) = result? {
-            usernames.push(username);
+        if let Some(stored) = result? {
+            if !stored.is_spam {
+                ringing.push(stored.username.clone());
+            }
+            usernames.push(stored.username);
         }
     }
     let stored_count = usernames.len();
@@ -278,18 +282,25 @@ pub async fn save_mail_handler(data: &IncomingMail, options: &SaveMailHandlerOpt
 
     let mailboxes: Vec<String> =
         deliveries.iter().flat_map(|delivery| delivery.addresses.iter().map(|address| account_to_box(address))).collect();
-    push::notify_new_mails(&usernames, Some(&mailboxes)).await;
+    push::notify_new_mails(&usernames, Some(&mailboxes), &ringing).await;
     logger::info(format!("Sent push notifications to users: [{}]", usernames.join(",")), json!({}));
     Ok(stored_count)
 }
 
-/// Stores the message with `owner_id`, answering the owner's username when
-/// it was stored.
+/// Whose mailbox an incoming message was stored in, and whether it was
+/// stored as spam.
+struct StoredIncoming {
+    username: String,
+    is_spam: bool,
+}
+
+/// Stores the message with `owner_id`, answering the owner and the spam
+/// verdict when it was stored.
 async fn save_incoming_mail(
     owner_id: &str,
     incoming: &IncomingMail,
     options: &SaveMailHandlerOptions,
-) -> anyhow::Result<Option<String>> {
+) -> anyhow::Result<Option<StoredIncoming>> {
     let user = get_user(&UserQuery { id: Some(owner_id.to_string()), ..Default::default() }).await?;
     let Some((user, username)) =
         user.and_then(|user| user.username.clone().filter(|name| !name.is_empty()).map(|name| (user, name)))
@@ -326,7 +337,8 @@ async fn save_incoming_mail(
     };
 
     let saved = save_mail(&mail, user.id.as_deref(), spam_result.as_ref()).await?;
-    Ok(saved.map(|_| username))
+    let is_spam = spam_result.is_some_and(|result| result.is_spam);
+    Ok(saved.map(|_| StoredIncoming { username, is_spam }))
 }
 
 fn first_address(address: Option<&MailAddress>) -> Option<String> {

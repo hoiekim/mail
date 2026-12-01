@@ -146,12 +146,23 @@ export const createPush = (
     return repo.refreshSubscription(id, userId);
   };
 
-  const notifyNewMails = async (usernames: string[], mailboxes?: string[]) => {
+  /**
+   * Tells IDLE sessions of every user in `usernames` that a mailbox changed,
+   * and web-pushes only `pushTo`: the users who were stored a mail that rings
+   * the badge. Spam still changes the Junk view, so IDLE hears it, but the
+   * push gate's `latest` is a per-user maximum over every row, and an IMAP
+   * COPY or APPEND can move it, so a spam delivery must not reach that gate.
+   */
+  const notifyNewMails = async (
+    usernames: string[],
+    mailboxes?: string[],
+    pushTo: string[] = usernames,
+  ) => {
     idleManager.notifyNewMail(usernames, mailboxes);
 
-    if (!vapidConfigured) return;
+    if (!vapidConfigured || pushTo.length === 0) return;
 
-    const partialUsers = usernames.map((username) => ({ username }));
+    const partialUsers = pushTo.map((username) => ({ username }));
     const users = await getActiveUsers(partialUsers);
     const [notifications, storedSubscriptions] = await Promise.all([
       getNotifications(users),

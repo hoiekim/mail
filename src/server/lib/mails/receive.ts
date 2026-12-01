@@ -87,8 +87,9 @@ export const saveMailHandler = async (
   logger.info("Successfully saved an email");
 
   const usernames = storedFor.map((result) => result.username);
+  const ringing = storedFor.filter((result) => !result.isSpam).map((result) => result.username);
   const mailboxes = deliveries.flatMap(({ addresses }) => addresses.map(accountToBox));
-  await push.notifyNewMails(usernames, mailboxes);
+  await push.notifyNewMails(usernames, mailboxes, ringing);
   logger.info(`Sent push notifications to users: [${usernames.toString()}]`);
 
   return storedCount;
@@ -101,6 +102,7 @@ interface SaveIncomingMailOptions {
 interface SavedIncomingMail {
   _id: string;
   username: string;
+  isSpam: boolean;
 }
 
 const saveIncomingMail = async (
@@ -144,7 +146,7 @@ const saveIncomingMail = async (
   }
 
   const saved = await saveMail(mail, user?.id, spamResult);
-  return saved ? { ...saved, username } : undefined;
+  return saved ? { ...saved, username, isSpam: !!spamResult?.isSpam } : undefined;
 };
 
 export const saveMail = async (

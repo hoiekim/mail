@@ -269,6 +269,40 @@ describe("notifyNewMails", () => {
     expect(m.sendNotification).not.toHaveBeenCalled();
   });
 
+  it("tells IDLE about a spam-only delivery but makes no send attempt, even when latest moved past lastNotified", async () => {
+    const m = makeMocks();
+    const user = makeUser({ id: "u1", username: "alice" });
+    const subscription = makeSubscription({
+      username: "alice",
+      lastNotified: new Date("2026-05-04T00:00:00Z"),
+    });
+    m.getActiveUsers.mockResolvedValue([user] as never);
+    m.getNotifications.mockResolvedValue(
+      new Map([["alice", { count: 1, latest: new Date("2026-05-05T00:00:00Z") }]]) as never,
+    );
+    m.repo.getSubscriptions.mockResolvedValue([subscription] as never);
+    const push = m.make();
+    push.initPush();
+
+    await push.notifyNewMails(["alice"], ["INBOX"], []);
+
+    expect(m.notifyNewMail.mock.calls[0]).toEqual([["alice"], ["INBOX"]] as never);
+    expect(m.getActiveUsers).not.toHaveBeenCalled();
+    expect(m.sendNotification).not.toHaveBeenCalled();
+    expect(m.repo.updateLastNotified).not.toHaveBeenCalled();
+  });
+
+  it("tells IDLE every stored user but web-pushes only the pushTo users", async () => {
+    const m = makeMocks();
+    const push = m.make();
+    push.initPush();
+
+    await push.notifyNewMails(["alice", "bob"], ["INBOX"], ["bob"]);
+
+    expect(m.notifyNewMail.mock.calls[0]).toEqual([["alice", "bob"], ["INBOX"]] as never);
+    expect(m.getActiveUsers.mock.calls[0]).toEqual([[{ username: "bob" }]] as never);
+  });
+
   it("sends a push, then updates lastNotified, when there is fresh unread mail", async () => {
     const m = makeMocks();
     const user = makeUser({ id: "u1", username: "alice" });
