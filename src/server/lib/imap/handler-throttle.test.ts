@@ -9,42 +9,11 @@
  */
 
 import { describe, it, expect } from "bun:test";
-import { EventEmitter } from "events";
+import { makeMockSocket } from "test-helpers";
 // See handler-idle.test.ts: import push first so the idle-manager ↔ push ↔
 // server-barrel import cycle initializes in production order.
 import "../push";
 import { ImapRequestHandler } from "./handler";
-
-function makeMockSocket() {
-  const socket = new EventEmitter() as EventEmitter & {
-    writes: string[];
-    writable: boolean;
-    destroyed: boolean;
-    write: (data: string) => boolean;
-    setTimeout: () => void;
-    destroy: () => void;
-    end: () => void;
-  };
-  socket.writes = [];
-  socket.writable = true;
-  socket.destroyed = false;
-  socket.write = (data: string) => {
-    socket.writes.push(data);
-    return true;
-  };
-  socket.setTimeout = () => {};
-  socket.destroy = () => {
-    socket.destroyed = true;
-  };
-  // `end` completes the close on a socket with an empty write queue, which is
-  // every socket this fixture builds; a no-op would report a session torn down
-  // through the teardown primitive as one that was never closed.
-  socket.end = () => {
-    socket.destroyed = true;
-    socket.emit("close");
-  };
-  return socket;
-}
 
 const waitFor = async (predicate: () => boolean, timeoutMs: number) => {
   const start = Date.now();

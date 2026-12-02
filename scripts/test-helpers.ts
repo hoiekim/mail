@@ -101,3 +101,4 @@ export const createTlsEnvFixture = () => {
 };
 
 export * from "./fake-issuer";
+export * from "./mock-socket";

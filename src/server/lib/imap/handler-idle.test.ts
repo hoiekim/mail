@@ -1,6 +1,6 @@
 
 import { describe, it, expect, spyOn, beforeEach, afterAll } from "bun:test";
-import { EventEmitter } from "events";
+import { makeMockSocket } from "test-helpers";
 // idle-manager ↔ push ↔ server-barrel form a runtime import cycle: idle-manager
 // imports the `server` barrel (for `logger`), which re-exports push.ts, whose
 // top-level `createPush(realIdleManager)` needs the idleManager singleton.
@@ -39,41 +39,6 @@ afterAll(() => {
 import { ImapRequestHandler } from "./handler";
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 15));
-
-function makeMockSocket() {
-  const socket = new EventEmitter() as EventEmitter & {
-    writes: string[];
-    timeouts: number[];
-    writable: boolean;
-    destroyed: boolean;
-    write: (data: string) => boolean;
-    setTimeout: (ms: number) => void;
-    destroy: () => void;
-    end: () => void;
-  };
-  socket.writes = [];
-  socket.timeouts = [];
-  socket.writable = true;
-  socket.destroyed = false;
-  socket.write = (data: string) => {
-    socket.writes.push(data);
-    return true;
-  };
-  socket.setTimeout = (ms: number) => {
-    socket.timeouts.push(ms);
-  };
-  socket.destroy = () => {
-    socket.destroyed = true;
-  };
-  // `end` completes the close on a socket with an empty write queue, which is
-  // every socket this fixture builds; a no-op would report a session torn down
-  // through the teardown primitive as one that was never closed.
-  socket.end = () => {
-    socket.destroyed = true;
-    socket.emit("close");
-  };
-  return socket;
-}
 
 interface TestSession {
   authenticated: boolean;

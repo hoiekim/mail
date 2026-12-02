@@ -5,7 +5,7 @@
  */
 
 import { describe, it, expect, spyOn, afterEach } from "bun:test";
-import { EventEmitter } from "events";
+import { makeMockSocket, type MockSocket } from "test-helpers";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -15,45 +15,6 @@ import { SessionBuffer } from "./session-buffer";
 import { shutdownImapSessions } from "./session-registry";
 import { ImapRequest } from "./types";
 import { INCOMING_ATTACHMENT_FOLDER, logger } from "server";
-
-function makeMockSocket() {
-  const socket = new EventEmitter() as EventEmitter & {
-    writes: string[];
-    writable: boolean;
-    destroyed: boolean;
-    paused: boolean;
-    write: (data: string) => boolean;
-    setTimeout: () => void;
-    destroy: () => void;
-    end: () => void;
-    pause: () => void;
-    resume: () => void;
-  };
-  socket.writes = [];
-  socket.writable = true;
-  socket.destroyed = false;
-  socket.paused = false;
-  socket.pause = () => {
-    socket.paused = true;
-  };
-  socket.resume = () => {
-    socket.paused = false;
-  };
-  socket.write = (data: string) => {
-    socket.writes.push(data);
-    return true;
-  };
-  socket.setTimeout = () => {};
-  socket.destroy = () => {
-    socket.destroyed = true;
-    socket.emit("close");
-  };
-  socket.end = () => {
-    socket.destroyed = true;
-    socket.emit("close");
-  };
-  return socket;
-}
 
 type Dispatched = { tag: string; request: ImapRequest; message?: Buffer };
 
@@ -72,7 +33,7 @@ function makeHarness({
   realDispatch?: boolean;
 } = {}) {
   const handler = new ImapRequestHandler();
-  const socket = makeMockSocket();
+  const socket = makeMockSocket({ closeOnDestroy: true });
   const dispatched: Dispatched[] = [];
   const dispatch = handler.handleRequest.bind(handler);
   handler.handleRequest = async (tag, request) => {
@@ -92,7 +53,6 @@ function makeHarness({
   return { socket, dispatched };
 }
 
-type MockSocket = ReturnType<typeof makeMockSocket>;
 
 const settle = async () => {
   for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 5));

@@ -23,7 +23,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, spyOn } from "bun:test";
-import { EventEmitter } from "events";
+import { makeMockSocket, type MockSocket } from "test-helpers";
 import type { MailType } from "common";
 import { logger } from "server";
 import "../push";
@@ -51,39 +51,6 @@ import {
 } from "./body-budget";
 import { _resetStreamMutex } from "./stream-mutex";
 import { buildFetchResponsePart, writeFetchResponse } from "./fetch-helpers";
-
-function makeMockSocket() {
-  const socket = new EventEmitter() as EventEmitter & {
-    writes: string[];
-    writable: boolean;
-    destroyed: boolean;
-    write: (data: string) => boolean;
-    setTimeout: () => void;
-    destroy: () => void;
-    end: () => void;
-  };
-  socket.writes = [];
-  socket.writable = true;
-  socket.destroyed = false;
-  socket.write = (data: string) => {
-    socket.writes.push(data);
-    return true;
-  };
-  socket.setTimeout = () => {};
-  socket.destroy = () => {
-    socket.destroyed = true;
-  };
-  // Node's `end()` half-closes the WRITE side: `writable` clears immediately
-  // and `destroyed` stays false until the flush completes. `closeSocket` only
-  // forces `destroy()` after `CLOSE_FLUSH_TIMEOUT_MS`, so the server-initiated
-  // teardown this codebase actually performs leaves a socket in exactly that
-  // half-closed state for up to two seconds — the likeliest window for a
-  // queued command to be woken into.
-  socket.end = () => {
-    socket.writable = false;
-  };
-  return socket;
-}
 
 const waitFor = async (predicate: () => boolean, timeoutMs: number) => {
   const start = Date.now();
@@ -117,7 +84,7 @@ describe("command budget wiring through handleRequest", () => {
     expect(commandBudgetInFlight()).toBe(CAP);
 
     const handler = new ImapRequestHandler();
-    const socket = makeMockSocket();
+    const socket = makeMockSocket({ end: "half-close" });
     handler.setSocket(socket as never);
     socket.emit("data", Buffer.from("t1 SELECT INBOX\r\n"));
 
@@ -148,7 +115,7 @@ describe("command budget wiring through handleRequest", () => {
     }
 
     const handler = new ImapRequestHandler();
-    const socket = makeMockSocket();
+    const socket = makeMockSocket({ end: "half-close" });
     handler.setSocket(socket as never);
     socket.emit("data", Buffer.from("t2 NOOP\r\n"));
 
@@ -418,7 +385,7 @@ describe("command budget under saturation — diagnostics and dead peers", () =>
       debugSpy.mockClear();
 
       const handler = new ImapRequestHandler();
-      const socket = makeMockSocket();
+      const socket = makeMockSocket({ end: "half-close" });
       handler.setSocket(socket as never);
       socket.emit("data", Buffer.from("t1 SELECT INBOX\r\n"));
 
@@ -462,7 +429,7 @@ describe("command budget under saturation — diagnostics and dead peers", () =>
   // reaches the first leaves the second free to be deleted.
   const abandonsQueuedCommand = (
     name: string,
-    killPeer: (socket: ReturnType<typeof makeMockSocket>) => void,
+    killPeer: (socket: MockSocket) => void,
     expectedPeerState: { destroyed: boolean; writable: boolean }
   ) =>
     it(name, async () => {
@@ -476,7 +443,7 @@ describe("command budget under saturation — diagnostics and dead peers", () =>
         debugSpy.mockClear();
 
         const handler = new ImapRequestHandler();
-        const socket = makeMockSocket();
+        const socket = makeMockSocket({ end: "half-close" });
         handler.setSocket(socket as never);
         socket.emit("data", Buffer.from("t1 SELECT INBOX\r\n"));
 

@@ -26,54 +26,12 @@
  */
 
 import { describe, it, expect, spyOn } from "bun:test";
-import { EventEmitter } from "events";
+import { makeMockSocket, type MockSocket } from "test-helpers";
 import fs from "fs";
 import "../push";
 import { ImapRequestHandler } from "./handler";
 import { ImapRequest } from "./types";
 import { logger } from "server";
-
-function makeMockSocket() {
-  const socket = new EventEmitter() as EventEmitter & {
-    writes: string[];
-    writable: boolean;
-    destroyed: boolean;
-    write: (data: string) => boolean;
-    setTimeout: () => void;
-    destroy: () => void;
-    end: () => void;
-    paused: boolean;
-    pause: () => void;
-    resume: () => void;
-  };
-  socket.writes = [];
-  socket.writable = true;
-  socket.destroyed = false;
-  socket.paused = false;
-  socket.pause = () => {
-    socket.paused = true;
-  };
-  socket.resume = () => {
-    socket.paused = false;
-  };
-  socket.write = (data: string) => {
-    socket.writes.push(data);
-    return true;
-  };
-  socket.setTimeout = () => {};
-  socket.destroy = () => {
-    socket.destroyed = true;
-  };
-  // A teardown closes the session with `end` so a queued final `BYE` is
-  // flushed rather than discarded. Nothing is ever queued on this fixture, and
-  // a real socket with an empty write queue completes its close — so modelling
-  // `end` as a no-op would report a session that was never closed.
-  socket.end = () => {
-    socket.destroyed = true;
-    socket.emit("close");
-  };
-  return socket;
-}
 
 function makeHarness(
   onRequest?: () => Promise<void>,
@@ -962,7 +920,7 @@ describe("IMAP literal-chain ceiling", () => {
   // the APPEND cap, less the command text the markers add.
   const linksBesideMessage = 7;
 
-  const sendMessageAndLinks = async (socket: ReturnType<typeof makeMockSocket>) => {
+  const sendMessageAndLinks = async (socket: MockSocket) => {
     socket.emit("data", Buffer.from(`a1 APPEND INBOX {${message.length}+}\r\n`));
     await settle();
     socket.emit("data", Buffer.concat([message, plusLink]));

@@ -16,7 +16,7 @@
  */
 
 import { describe, it, expect, spyOn } from "bun:test";
-import { EventEmitter } from "events";
+import { makeMockSocket } from "test-helpers";
 import fs from "fs";
 // See handler-idle.test.ts: import push first so the idle-manager ↔ push ↔
 // server-barrel import cycle initializes in production order.
@@ -24,44 +24,9 @@ import "../push";
 import { ImapRequestHandler } from "./handler";
 import { ImapRequest } from "./types";
 
-function makeMockSocket() {
-  const socket = new EventEmitter() as EventEmitter & {
-    writes: string[];
-    writable: boolean;
-    destroyed: boolean;
-    paused: boolean;
-    write: (data: string) => boolean;
-    setTimeout: () => void;
-    pause: () => void;
-    resume: () => void;
-    destroy: () => void;
-    end: () => void;
-  };
-  socket.writes = [];
-  socket.writable = true;
-  socket.destroyed = false;
-  socket.paused = false;
-  socket.write = (data: string) => {
-    socket.writes.push(data);
-    return true;
-  };
-  socket.setTimeout = () => {};
-  socket.pause = () => {
-    socket.paused = true;
-  };
-  socket.resume = () => {
-    socket.paused = false;
-  };
-  socket.destroy = () => {
-    socket.destroyed = true;
-  };
-  socket.end = () => {};
-  return socket;
-}
-
 function makeHarness(authenticated = false) {
   const handler = new ImapRequestHandler();
-  const socket = makeMockSocket();
+  const socket = makeMockSocket({ end: "noop" });
   // `message` is the spooled APPEND payload, read before dispatch returns and the
   // handler removes the file.
   const dispatched: { tag: string; request: ImapRequest; message?: string }[] = [];
