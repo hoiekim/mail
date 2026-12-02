@@ -1,5 +1,4 @@
 {
- "generatedBy": "src/server-rs/tests/golden/storage/scenario.ts",
  "steps": [
   {
    "op": "sql",

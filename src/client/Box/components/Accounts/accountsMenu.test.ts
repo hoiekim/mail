@@ -39,8 +39,6 @@ describe("opensAccountsAfterFolderChange", () => {
 });
 
 describe("accounts column", () => {
-  // Stylesheets are read with Bun.file, not fs: sibling suites
-  // mock.module("fs", ...), which is process-global in Bun.
   const readStyles = (relative: string) =>
     Bun.file(path.join(import.meta.dir, relative)).text();
 

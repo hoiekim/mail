@@ -313,10 +313,8 @@ describe("useAnchoredSelectedAccount", () => {
   // guard — react-query v3's error action spreads the previous state without
   // clearing `data` (`core/query.js`), so a failed refetch leaves the last
   // payload in place, and `isSuccess` is the only expression the client has for
-  // whether what it holds is current. Read via
-  // `Bun.file` rather than `fs`: sibling suites `mock.module("fs", ...)`, which
-  // is process-global in Bun. Whitespace is stripped, not collapsed, so a
-  // rewrap is not a failure.
+  // whether what it holds is current. Whitespace is stripped, not collapsed, so
+  // a rewrap is not a failure.
   it("withholds the payload from the hook until the accounts query succeeds", async () => {
     const source = await Bun.file(
       new URL("./index.tsx", import.meta.url)

@@ -48,18 +48,6 @@ export const isReplySubject = (subject: string): boolean =>
 export const bareMessageId = (id: string): string =>
   id.trim().replace(/^</, "").replace(/>$/, "");
 
-/** Both stored spellings of each id, for matching against the columns. */
-export const storedIdForms = (ids: Iterable<string>): string[] => {
-  const forms = new Set<string>();
-  for (const id of ids) {
-    const bare = bareMessageId(id);
-    if (!bare) continue;
-    forms.add(bare);
-    forms.add(`<${bare}>`);
-  }
-  return [...forms];
-};
-
 /** Whether a mail carries either threading header. */
 export const hasThreadHeaders = (mail: ThreadCandidate): boolean =>
   !!mail.in_reply_to || !!mail.reference_ids?.length;
@@ -107,40 +95,4 @@ export const matchesBySubject = (
     if (shared.has(address)) return true;
   }
   return false;
-};
-
-/** Whether one mail names the other in its thread headers. */
-export const linkedByHeaders = (
-  a: ThreadCandidate,
-  b: ThreadCandidate
-): boolean => {
-  const ids = new Set(linkedIds(a));
-  return linkedIds(b).some((id) => ids.has(id));
-};
-
-/**
- * The mails in `candidates` connected to `seed`, the seed included, by
- * headers or (between header-less mails) by subject, following chains.
- */
-export const collectThread = <T extends ThreadCandidate>(
-  seed: T,
-  candidates: T[],
-  isOwn: IsOwnAddress
-): T[] => {
-  const thread = new Map<string, T>([[seed.mail_id, seed]]);
-  const queue: T[] = [seed];
-  while (queue.length) {
-    const current = queue.shift() as T;
-    for (const other of candidates) {
-      if (thread.has(other.mail_id)) continue;
-      if (
-        linkedByHeaders(current, other) ||
-        matchesBySubject(current, other, isOwn)
-      ) {
-        thread.set(other.mail_id, other);
-        queue.push(other);
-      }
-    }
-  }
-  return [...thread.values()];
 };

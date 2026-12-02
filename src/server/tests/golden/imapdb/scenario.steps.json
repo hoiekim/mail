@@ -1,5 +1,4 @@
 {
- "generatedBy": "src/server-rs/tests/golden/imapdb/scenario.ts",
  "steps": [
   {
    "op": "sql",

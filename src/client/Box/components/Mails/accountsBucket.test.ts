@@ -410,11 +410,10 @@ describe("accountCountForCategory", () => {
 });
 
 // Spam-view star credited to `received` goes to the one bucket the server will
-// never count it in. Read via `Bun.file` rather than `fs`: sibling suites
-// `mock.module("fs", ...)`, which is process-global in Bun. The whole source is
-// stripped of whitespace before matching, so reflow and indentation are not
-// failures; what it pins is the argument each existing call passes, not the
-// absence of an edit written without the helper at all.
+// never count it in. The whole source is stripped of whitespace before
+// matching, so reflow and indentation are not failures; what it pins is the
+// argument each existing call passes, not the absence of an edit written
+// without the helper at all.
 describe("the optimistic account edits in Mails", () => {
   it("names its buckets through bucketsForMail at every call site", async () => {
     const source = await Bun.file(
