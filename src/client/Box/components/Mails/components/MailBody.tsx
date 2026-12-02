@@ -7,8 +7,7 @@ import {
   useCallback
 } from "react";
 import { useQuery } from "react-query";
-import { AttachmentType, MailBodyData } from "common";
-import { BodyGetResponse } from "server";
+import { AttachmentType, MailBodyData, BodyGetResponse } from "common";
 import {
   Context,
   ContextType,

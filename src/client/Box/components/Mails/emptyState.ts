@@ -1,4 +1,4 @@
-import { AccountsGetResponse } from "server";
+import { AccountsGetResponse } from "common";
 import { Category } from "client";
 import { accountsForCategory } from "client/Box/components/Accounts/selectableAccounts";
 

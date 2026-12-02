@@ -5,8 +5,13 @@ import { useParams, useLocation, Link, Navigate } from "react-router-dom";
 import SignUpIcon from "./components/SignUpIcon";
 import UserEditIcon from "./components/UserEditIcon";
 
-import { SignedUser, SignedUserType } from "common";
-import { ApiResponse, SetInfoPostResponse, TokenPostResponse } from "server";
+import {
+  SignedUser,
+  SignedUserType,
+  ApiResponse,
+  SetInfoPostResponse,
+  TokenPostResponse
+} from "common";
 import { Context, call, getSignInMode } from "client";
 
 import { copyFor, statusFor, SignUpMode } from "./messages";

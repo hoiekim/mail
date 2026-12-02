@@ -1,5 +1,5 @@
 import { PushSubscription } from "web-push";
-import { PublicKeyGetResponse, RefreshGetResponse, SubscribePostBody, SubscribePostResponse } from "server";
+import { PublicKeyGetResponse, RefreshGetResponse, SubscribePostBody, SubscribePostResponse } from "common";
 import { call } from "./call";
 import { getLocalStorageItem, setLocalStorageItem } from "./cache";
 

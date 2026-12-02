@@ -8,7 +8,7 @@
  */
 
 import { MailHeaderData } from "common";
-import type { AccountsGetResponse, HeadersPageGetResponse } from "server";
+import type { AccountsGetResponse, HeadersPageGetResponse } from "common";
 import { Category, call } from "client";
 import { queryClient } from "../../../lib/queryClient";
 import { withoutPendingDeletes } from "./pendingDeletes";

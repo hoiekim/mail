@@ -6,7 +6,7 @@ import {
   AllowlistAddResponse,
   AllowlistAddBody,
   AllowlistDeleteResponse
-} from "server";
+} from "common";
 import { call, queryClient, useIsOnline } from "client";
 import {
   ALLOWLIST_PATTERN_MAX_BYTES,

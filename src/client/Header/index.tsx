@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef } from "react";
 import { useQuery } from "react-query";
-import { AccountsGetResponse } from "server";
+import { AccountsGetResponse } from "common";
 import { Category, Context, defaultDomainOf } from "client";
 import {
   accountsQueryUrl,

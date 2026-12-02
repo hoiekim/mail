@@ -1,8 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
-import { MailHeaderData } from "common";
+import { MailHeaderData, AccountsGetResponse } from "common";
 import { call } from "client";
 import { queryClient } from "../../../lib/queryClient";
-import { AccountsGetResponse } from "server";
 import { Category } from "client";
 import {
   LIST_PAGE_SIZE,

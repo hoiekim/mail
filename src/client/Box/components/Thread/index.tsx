@@ -8,14 +8,14 @@ import {
 } from "react";
 import { useQuery, useQueryClient } from "react-query";
 import { useLocation, useNavigate } from "react-router-dom";
-import { MailHeaderData } from "common";
 import {
+  MailHeaderData,
   MarkMailPostBody,
   MarkMailPostResponse,
   SpamMarkPostBody,
   SpamMarkPostResponse,
   ThreadGetResponse
-} from "server";
+} from "common";
 import {
   Context,
   call,

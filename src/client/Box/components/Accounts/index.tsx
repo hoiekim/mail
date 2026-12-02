@@ -24,12 +24,12 @@ import { EmptyStarIcon, BanIcon } from "../Mails/components";
 import { SendIcon } from "../Writer/components";
 import WriteIcon from "../../../Header/components/RightMenu/components/WriteIcon";
 
-import { Account } from "common";
 import {
+  Account,
   AccountsGetResponse,
   LoginDeleteResponse,
   SearchAccountsGetResponse
-} from "server";
+} from "common";
 import {
   Context,
   Category,

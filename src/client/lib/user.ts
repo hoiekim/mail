@@ -1,4 +1,4 @@
-import { LoginGetResponse } from "server";
+import { LoginGetResponse } from "common";
 import { call } from "./call";
 import { getLocalStorageItem, setLocalStorageItem } from "./cache";
 import { idbClearQueries } from "./idbStore";

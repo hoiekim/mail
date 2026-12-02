@@ -1,8 +1,7 @@
 import { useState, useContext, useEffect, ChangeEvent, FormEvent } from "react";
 import { useMutation } from "react-query";
 import { Link, useLocation } from "react-router-dom";
-import { SignedUser, SignedUserType } from "common";
-import { LoginPostResponse } from "server";
+import { SignedUser, SignedUserType, LoginPostResponse } from "common";
 import {
   Notifier,
   call,

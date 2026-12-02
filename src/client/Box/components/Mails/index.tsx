@@ -10,9 +10,8 @@ import {
 import { useQuery, useQueryClient } from "react-query";
 import { useNavigate } from "react-router-dom";
 import { marked } from "marked";
-import { MailHeaderData } from "common";
-
 import {
+  MailHeaderData,
   ApiResponse,
   AccountsGetResponse,
   MarkMailPostBody,
@@ -21,7 +20,7 @@ import {
   MailDeleteResponse,
   SpamMarkPostBody,
   SpamMarkPostResponse
-} from "server";
+} from "common";
 
 import {
   MailHeader,

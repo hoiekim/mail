@@ -1,5 +1,9 @@
-import { Account, MailAddressType, MailHeaderData } from "common";
-import { AccountsGetResponse } from "server";
+import {
+  Account,
+  MailAddressType,
+  MailHeaderData,
+  AccountsGetResponse
+} from "common";
 import { Category } from "client";
 
 export type AccountsBucket = "received" | "sent" | "spam";

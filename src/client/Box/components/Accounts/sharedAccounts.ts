@@ -1,4 +1,4 @@
-import { AccountsGetResponse } from "server";
+import { AccountsGetResponse } from "common";
 
 /**
  * The accounts payload with the accounts of the domains the user views folded

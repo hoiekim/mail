@@ -1,7 +1,11 @@
 import { useCallback, useContext } from "react";
 import { QueryClient, useQueryClient } from "react-query";
-import { MailBodyData, MailHeaderData, ReplyData } from "common";
-import { BodyGetResponse } from "server";
+import {
+  MailBodyData,
+  MailHeaderData,
+  ReplyData,
+  BodyGetResponse
+} from "common";
 import {
   Category,
   Context,

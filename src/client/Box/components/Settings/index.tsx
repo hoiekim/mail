@@ -1,6 +1,6 @@
 import { useContext, useMemo, useState } from "react";
 import { useQuery } from "react-query";
-import { AccountsGetResponse, TokenPostResponse } from "server";
+import { AccountsGetResponse, TokenPostResponse } from "common";
 import {
   Context,
   Density,

@@ -18,8 +18,7 @@ import {
   useLocation
 } from "react-router-dom";
 
-import { SignedUser, ReplyData } from "common";
-import { DomainGetResponse } from "server";
+import { SignedUser, ReplyData, DomainGetResponse } from "common";
 import {
   hasAccountsColumn,
   isAccountsMenuOpen
