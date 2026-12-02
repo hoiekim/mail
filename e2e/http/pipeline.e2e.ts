@@ -23,7 +23,7 @@ import {
 
 const UNSUPPORTED = { status: "error", message: "Unsupported Media Type" };
 const TOO_LARGE = { status: "error", message: "Payload Too Large" };
-const TEN_MIB = 10 * 1024 * 1024;
+const ONE_MIB = 1024 * 1024;
 
 /** A route with no rate limit that reports whether it saw the body it was sent. */
 const PROBE = "/api/users/set-info";
@@ -83,7 +83,7 @@ describe("security headers", () => {
     await add("an API path that needs a session", 401, client.post("/api/push/subscribe", {}));
     await add("a body that is not JSON", 400, client.request("POST", "/api/users/login", { body: "{", headers: { "Content-Type": "application/json" } }));
     await add("a charset it cannot read", 415, client.request("POST", "/api/users/login", { body: "{}", headers: { "Content-Type": "application/json; charset=latin1" } }));
-    await add("a body over the limit", 413, client.request("POST", "/api/users/login", { body: Buffer.alloc(TEN_MIB + 1, 0x20), headers: { "Content-Type": "application/json" } }));
+    await add("a body over the limit", 413, client.request("POST", "/api/users/login", { body: Buffer.alloc(ONE_MIB + 1, 0x20), headers: { "Content-Type": "application/json" } }));
     await add("a parameter it cannot decode", 400, client.get("/api/push/refresh/%ZZ"));
     await add("a not-modified API answer", 304, client.get("/api/ping", { headers: { "If-None-Match": "*" } }));
     await add("the entry document", 200, client.get("/"));
@@ -583,27 +583,27 @@ describe("a compressed JSON body", () => {
     expect(result.body).toEqual(BAD_REQUEST);
   });
 
-  test("is limited to 10 MiB after decompression", async () => {
+  test("is limited to 1 MiB after decompression", async () => {
     const spaces = (bytes: number) => Buffer.concat([Buffer.from(PROBE_BODY), Buffer.alloc(bytes - PROBE_BODY.length, 0x20)]);
-    const fits = await post(zlib.gzipSync(spaces(TEN_MIB)), { "Content-Encoding": "gzip" });
+    const fits = await post(zlib.gzipSync(spaces(ONE_MIB)), { "Content-Encoding": "gzip" });
     expect({ status: fits.status, answer: fits.body }).toEqual({ status: 200, answer: READ });
-    const over = await post(zlib.gzipSync(spaces(TEN_MIB + 1)), { "Content-Encoding": "gzip" });
+    const over = await post(zlib.gzipSync(spaces(ONE_MIB + 1)), { "Content-Encoding": "gzip" });
     expect({ status: over.status, answer: over.body }).toEqual({ status: 413, answer: TOO_LARGE });
     const bomb = await post(zlib.deflateSync(Buffer.alloc(64 * 1024 * 1024, 0x20)), { "Content-Encoding": "deflate" });
     expect({ status: bomb.status, answer: bomb.body }).toEqual({ status: 413, answer: TOO_LARGE });
   });
 });
 
-describe("the 10 MiB limit on a JSON body", () => {
+describe("the 1 MiB limit on a JSON body", () => {
   const padded = (bytes: number) => Buffer.concat([Buffer.from(PROBE_BODY), Buffer.alloc(bytes - PROBE_BODY.length, 0x20)]);
 
-  test("a body of exactly 10 MiB is read", async () => {
-    const result = await post(padded(TEN_MIB));
+  test("a body of exactly 1 MiB is read", async () => {
+    const result = await post(padded(ONE_MIB));
     expect({ status: result.status, answer: result.body }).toEqual({ status: 200, answer: READ });
   });
 
   test("one byte more is refused with 413", async () => {
-    const result = await post(padded(TEN_MIB + 1));
+    const result = await post(padded(ONE_MIB + 1));
     expect(result.status).toBe(413);
     expect(result.text).toBe('{"status":"error","message":"Payload Too Large"}');
     expect(result.headers.get("content-type")).toBe(JSON_TYPE);
@@ -612,7 +612,7 @@ describe("the 10 MiB limit on a JSON body", () => {
   test("a declared length over the limit is refused before the body arrives", async () => {
     const response = await rawHttp(
       dev.ports.http,
-      `POST ${PROBE} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: ${TEN_MIB + 1}\r\n\r\n{}`
+      `POST ${PROBE} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: ${ONE_MIB + 1}\r\n\r\n{}`
     );
     expect(response.status).toBe(413);
     expect(JSON.parse(response.body)).toEqual(TOO_LARGE);
@@ -632,10 +632,10 @@ describe("the 10 MiB limit on a JSON body", () => {
       });
       socket.on("connect", () => {
         socket.write(`POST ${PROBE} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n`);
-        const megabyte = Buffer.alloc(1024 * 1024, 0x20);
-        for (let i = 0; i < 11; i++) {
-          socket.write(`${megabyte.length.toString(16)}\r\n`);
-          socket.write(megabyte);
+        const chunk = Buffer.alloc(128 * 1024, 0x20);
+        for (let i = 0; i <= ONE_MIB / chunk.length; i++) {
+          socket.write(`${chunk.length.toString(16)}\r\n`);
+          socket.write(chunk);
           socket.write("\r\n");
         }
         socket.write("0\r\n\r\n");
@@ -649,18 +649,18 @@ describe("the 10 MiB limit on a JSON body", () => {
   test("the limit is checked before the content encoding, the charset before the limit", async () => {
     const encoded = await rawHttp(
       dev.ports.http,
-      `POST ${PROBE} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Encoding: br\r\nContent-Length: ${TEN_MIB + 1}\r\n\r\n{}`
+      `POST ${PROBE} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Encoding: br\r\nContent-Length: ${ONE_MIB + 1}\r\n\r\n{}`
     );
     expect(encoded.status).toBe(413);
     const charset = await rawHttp(
       dev.ports.http,
-      `POST ${PROBE} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json; charset=latin1\r\nContent-Length: ${TEN_MIB + 1}\r\n\r\n{}`
+      `POST ${PROBE} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json; charset=latin1\r\nContent-Length: ${ONE_MIB + 1}\r\n\r\n{}`
     );
     expect(charset.status).toBe(415);
   });
 
   test("a body that is not JSON is not measured", async () => {
-    const result = await post(Buffer.alloc(TEN_MIB + 4096, 0x61), { "Content-Type": "text/plain" });
+    const result = await post(Buffer.alloc(ONE_MIB + 4096, 0x61), { "Content-Type": "text/plain" });
     expect({ status: result.status, answer: result.body }).toEqual({ status: 200, answer: NOT_READ });
   });
 });
@@ -685,7 +685,7 @@ describe("body errors outside the API are answered in plain text", () => {
   );
 
   test("a body over the limit", async () => {
-    const result = await post(Buffer.alloc(TEN_MIB + 1, 0x20), {}, "/somewhere/else");
+    const result = await post(Buffer.alloc(ONE_MIB + 1, 0x20), {}, "/somewhere/else");
     expect(result.status).toBe(413);
     expect(result.text).toBe("Payload Too Large");
     expect(result.headers.get("content-type")).toBe(TEXT_TYPE);

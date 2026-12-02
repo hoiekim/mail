@@ -721,12 +721,12 @@ describe("POST /api/mails/send — validation", () => {
     expect(requests()).toEqual([]);
   });
 
-  test("a JSON body over 10 MiB is a 413; one just under is sent", async () => {
-    const over = await send({ ...BASE, html: "x".repeat(10 * 1024 * 1024) });
+  test("a JSON body over 1 MiB is a 413; one just under is sent", async () => {
+    const over = await send({ ...BASE, html: "x".repeat(1024 * 1024) });
     expect(over.status).toBe(413);
     expect(over.body).toEqual({ status: "error", message: "Payload Too Large" });
     expect(requests()).toEqual([]);
-    const html = "x".repeat(10 * 1024 * 1024 - 1024);
+    const html = "x".repeat(1024 * 1024 - 1024);
     const under = await send({ ...BASE, html });
     expect(under.body).toEqual(SUCCESS);
     expect((await latestMail(server, box.id)).html).toHaveLength(html.length);
