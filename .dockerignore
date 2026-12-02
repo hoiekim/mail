@@ -3,5 +3,5 @@
 attachments
 build
 node_modules
-src/server-rs/target
+src/server/target
 e2e

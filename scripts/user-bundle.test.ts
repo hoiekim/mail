@@ -32,9 +32,9 @@ describe("the account script bundle", () => {
     }
   }, 60_000);
 
-  it("is built by the server build, next to the server bundle", () => {
-    const pack = fs.readFileSync(path.join(root, "src", "server", "pack.ts"), "utf8");
-    expect(pack).toContain('path.resolve(root, "..", "scripts", "user.ts")');
-    expect(pack).toContain('naming: "user.js"');
+  it("is built by the build, to build/cli/user.js", async () => {
+    const { scripts } = await Bun.file(path.join(root, "package.json")).json();
+    expect(scripts["build-cli"]).toBe("bun build ./scripts/user.ts --target=bun --outfile=./build/cli/user.js");
+    expect(scripts.build.split(" && ")).toContain("bun run build-cli");
   });
 });

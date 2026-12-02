@@ -5,7 +5,7 @@ services:
   mail:
     build:
       context: ./
-      dockerfile: Dockerfile.rust
+      dockerfile: Dockerfile
     env_file:
       - ./.env.local
     ports:

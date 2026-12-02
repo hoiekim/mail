@@ -85,7 +85,8 @@ If you want to use this app only for receiving mails, skip this step.
    POSTGRES_DATABASE=mail   // PostgreSQL database name
    ```
 
-   Then run app using this command
+   Then run app using this command. It builds the server with Rust's `cargo`;
+   `src/server/README.md` lists what that build needs.
 
    ```
    bun install
@@ -147,7 +148,7 @@ terminates it as before.
 
 In development (`bun run dev`), Bun loads environment variables from `.env` and `.env.local` in the working directory, and from `.env.<NODE_ENV>` when `NODE_ENV` is set, for example `NODE_ENV=development` in your terminal on Mac/Linux, or `set NODE_ENV=development` in Windows cmd. Keep variables that differ by host, such as external API credentials, in `.env.local`, which is not committed; `.env.example` lists them.
 
-The Docker image runs the Rust server, which reads only its process environment and loads no `.env` file. `docker-compose.yml` passes `.env.local` to it with `env_file`; a container started another way needs its variables passed explicitly, for example with `docker run --env-file`.
+In the Docker image, the server reads only its process environment and loads no `.env` file. `docker-compose.yml` passes `.env.local` to it with `env_file`; a container started another way needs its variables passed explicitly, for example with `docker run --env-file`.
 
 ## 5. Enjoy!
 

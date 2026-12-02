@@ -3,8 +3,8 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 
 // html.ts's sanitizer relies on DOMParser + window.document, which bun's
 // runtime does not provide. Register happy-dom for this file only (and tear it
-// down in afterAll) so the DOM globals don't leak into the server suites, which
-// deliberately run without a DOM.
+// down in afterAll) so the DOM globals don't leak into the other suites, which
+// run without a DOM.
 beforeAll(() => GlobalRegistrator.register());
 afterAll(() => GlobalRegistrator.unregister());
 

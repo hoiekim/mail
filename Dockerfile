@@ -1,4 +1,4 @@
-FROM oven/bun:1.4.4 AS builder
+FROM oven/bun:1.4.4 AS bun
 
 WORKDIR /app
 
@@ -10,26 +10,48 @@ COPY src src
 COPY scripts scripts
 COPY public public
 COPY index.html ./
-COPY healthcheck.js ./
-COPY .env.example ./
 
 RUN bun install --frozen-lockfile
 RUN bun run typecheck
 RUN bun test
-RUN bun run build
+RUN bun run build-client
+RUN bun run build-cli
 
-# Same Bun release as the builder. 1.4 is the floor: earlier releases cannot
-# upgrade an accepted socket to TLS server-side (`new tls.TLSSocket(socket,
-# { isServer: true })`), which the SMTP server needs for port 465 and STARTTLS and
-# the IMAP server needs for STARTTLS — the handshake hangs with no error.
-FROM oven/bun:1.4.4-slim
+FROM rust:1.97.0-slim-trixie AS rust
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends pkg-config libssl-dev \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+
+COPY src/server/Cargo.toml src/server/Cargo.lock src/server/rust-toolchain.toml ./
+# Dependencies only, so a change to the server's own source reuses this layer.
+RUN mkdir src && echo 'fn main() {}' > src/main.rs && touch src/lib.rs \
+ && cargo build --release --locked \
+ && rm -rf src target/release/.fingerprint/mail-server-* target/release/deps/mail_server-* target/release/deps/libmail_server-*
+COPY src/server/ ./
+RUN cargo build --release --locked
+
+# Same Debian release as the rust stage, so the binary finds the glibc and OpenSSL it was built against.
+FROM debian:trixie-slim
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libssl3t64 \
+ && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
-COPY --from=builder /app/build ./build
-COPY healthcheck.js ./healthcheck.js
+COPY --from=rust /src/target/release/mail-server /usr/local/bin/mail-server
+COPY --from=bun /app/build/client ./build/client
+# The account script (`bun ./build/cli/user.js`) is the way to create accounts.
+COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
+COPY --from=bun /app/build/cli ./build/cli
+COPY healthcheck.sh ./healthcheck.sh
+
+EXPOSE 3004 25 465 587 143 993
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=90s --retries=3 \
-  CMD bun ./healthcheck.js
+  CMD ["/app/healthcheck.sh"]
 
-CMD ["bun", "./build/server/bundle.js"]
+CMD ["/usr/local/bin/mail-server"]

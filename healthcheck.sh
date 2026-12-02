@@ -1,5 +1,6 @@
 #!/bin/bash
-# healthcheck.js's checks in bash, so the Rust image's health does not depend on a JavaScript runtime.
+# The image's health check: /api/health answers 200 with every check "ok" (the
+# database and every mail port), and / serves the web client as text/html.
 set -uo pipefail
 
 PORT="${PORT:-3004}"

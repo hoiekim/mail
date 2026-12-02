@@ -18,16 +18,6 @@ export const freePorts = async (count: number): Promise<number[]> => {
   return [...ports];
 };
 
-let ipv6: Promise<boolean> | undefined;
-
-/** Whether this machine can bind an IPv6 socket at all. */
-export const hasIpv6 = (): Promise<boolean> =>
-  (ipv6 ??= new Promise((resolve) => {
-    const server = net.createServer();
-    server.on("error", () => resolve(false));
-    server.listen(0, "::", () => server.close(() => resolve(true)));
-  }));
-
 export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Polls `check` until it returns a value, or throws once `timeoutMs` has passed. */

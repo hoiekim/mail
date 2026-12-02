@@ -11,8 +11,8 @@
 # production
 /build
 
-# Rust server build output
-/src/server-rs/target
+# Server build output
+/src/server/target
 
 # misc
 .DS_Store

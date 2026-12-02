@@ -7,7 +7,7 @@ import { startServer } from "./core-helpers";
 import { TEXT_TYPE, expectedSecurityHeaders, rawRequest, securityHeadersOf, sessionIdOf, sessionIdOfValue, parseSetCookie } from "./core-helpers";
 
 /**
- * Both servers serve `build/client`. The files a build produces are few and
+ * The server serves `build/client`. The files a build produces are few and
  * of few kinds, so these tests add a directory of their own to it for the
  * run — names and types a build would not have — and remove it afterwards.
  */

@@ -2,21 +2,26 @@
 
 - `src`: Source code
   - `src/client`: React components. Subdirectories follow mounting order.
-  - `src/server`: All component modules that powers backend server
-    - `src/server/lib/http`: Express server, middleware and API route handlers (`src/server/lib/http/routes`).
-    - `src/server/lib/imap`: IMAP server implementation.
-    - `src/server/lib/mails`: Mail processing and Mailgun integration.
-    - `src/server/lib/postgres`: Database layer (client, models, repositories).
-    - `src/server/lib/spam`: Spam classification.
-    - `src/server/lib/smtp.ts`: SMTP server (single file).
+  - `src/common`: TypeScript shared by the client and the scripts: models and the API's request and response types.
+  - `src/server`: The backend server, in Rust (see `src/server/README.md`)
+    - `src/server/src/http`: HTTP server, request pipeline and API route handlers (`src/server/src/http/routes`).
+    - `src/server/src/imap`: IMAP server implementation.
+    - `src/server/src/smtp`: SMTP server.
+    - `src/server/src/mails`: Mail processing and Mailgun integration.
+    - `src/server/src/postgres`: Database layer (pool, schema, repositories).
+    - `src/server/src/spam`: Spam classification.
+- `scripts`: The account script (`scripts/user.ts`, with its modules in `scripts/lib`) and the black-box suite's runner.
+- `e2e`: The black-box suite, which drives a running server.
 - `public`: Static assets served by the client build.
 
 # CLI scripts
 
 - `bun start`: Builds and runs (production mode)
-- `bun run build`: Builds server & client
-- `bun run dev`: Runs server & client separately without building (development mode)
+- `bun run build`: Builds server, client & account script
+- `bun run dev`: Runs server & client separately (development mode)
 - `bun run dev-server`: Runs backend server only in development mode
 - `bun run dev-client`: Runs frontend server only in development mode
 - `bun run typecheck`: Type-check the codebase without emitting
-- `bun test`: Run the test suite
+- `bun test`: Run the client and script tests
+- `cd src/server && cargo test`: Run the server tests
+- `bun run test:e2e`: Run the black-box suite

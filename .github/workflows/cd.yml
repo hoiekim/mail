@@ -40,14 +40,14 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            src/server-rs/target
-          key: cargo-debug-${{ hashFiles('src/server-rs/Cargo.lock', 'src/server-rs/rust-toolchain.toml') }}
+            src/server/target
+          key: cargo-debug-${{ hashFiles('src/server/Cargo.lock', 'src/server/rust-toolchain.toml') }}
           restore-keys: cargo-debug-
       - name: Rust toolchain from rust-toolchain.toml
-        working-directory: src/server-rs
+        working-directory: src/server
         run: rustup show active-toolchain || rustup toolchain install
       - name: Rust unit and integration tests
-        working-directory: src/server-rs
+        working-directory: src/server
         env:
           MAIL_TEST_POSTGRES: "1"
         run: cargo test --locked
@@ -73,7 +73,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: ./Dockerfile.rust
+          file: ./Dockerfile
           push: true
           tags: |
             ${{ secrets.DOCKER_HUB_USERNAME }}/mail:latest

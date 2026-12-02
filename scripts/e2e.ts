@@ -1,11 +1,9 @@
 /**
- * Runs the black-box suite in `e2e/` against the Bun server, the Rust server,
- * or both — the same test files each time.
+ * Runs the black-box suite in `e2e/` against the server.
  *
- *   bun scripts/e2e.ts                      # both servers
- *   bun scripts/e2e.ts --server bun         # one of them
- *   bun scripts/e2e.ts --server rust users  # only files whose path contains "users"
- *   bun scripts/e2e.ts --debug              # Rust debug build (faster to compile)
+ *   bun scripts/e2e.ts                      # every file
+ *   bun scripts/e2e.ts users                # only files whose path contains "users"
+ *   bun scripts/e2e.ts --debug              # debug build (faster to compile)
  *
  * Needs a reachable Postgres (see `e2e/README.md`). Everything after the
  * recognized flags that starts with `-` is passed to `bun test`.
@@ -15,25 +13,15 @@ import path from "path";
 
 const root = path.resolve(import.meta.dir, "..");
 const e2eDir = path.join(root, "e2e");
-const crateDir = path.join(root, "src", "server-rs");
+const crateDir = path.join(root, "src", "server");
 
 const args = process.argv.slice(2);
-let servers = ["bun", "rust"];
 let debugBuild = false;
 const filters: string[] = [];
 const passthrough: string[] = [];
 
-for (let i = 0; i < args.length; i++) {
-  const arg = args[i]!;
-  if (arg === "--server") {
-    const value = args[++i];
-    if (value === "both") servers = ["bun", "rust"];
-    else if (value === "bun" || value === "rust") servers = [value];
-    else {
-      console.error(`--server takes bun, rust or both, not "${value}"`);
-      process.exit(2);
-    }
-  } else if (arg === "--debug") debugBuild = true;
+for (const arg of args) {
+  if (arg === "--debug") debugBuild = true;
   else if (arg.startsWith("-")) passthrough.push(arg);
   else filters.push(arg);
 }
@@ -59,33 +47,22 @@ if (!files.length) {
   process.exit(2);
 }
 
-// Both servers serve the built web client, and the static-file tests read it.
+// The server serves the built web client, and the static-file tests read it.
 if (!fs.existsSync(path.join(root, "build", "client", "index.html"))) {
   console.info("Building the web client for the static-file tests…");
   if ((await run(["bun", "run", "build-client"], root)) !== 0) process.exit(1);
 }
 
-let rustBinary: string | undefined;
-if (servers.includes("rust")) {
-  const profile = debugBuild ? "debug" : "release";
-  const build = ["cargo", "build", "--locked", ...(debugBuild ? [] : ["--release"])];
-  console.info(`Building the Rust server (${profile})…`);
-  if ((await run(build, crateDir)) !== 0) process.exit(1);
-  rustBinary = path.join(crateDir, "target", profile, "mail-server");
-}
+const profile = debugBuild ? "debug" : "release";
+const build = ["cargo", "build", "--locked", ...(debugBuild ? [] : ["--release"])];
+console.info(`Building the server (${profile})…`);
+if ((await run(build, crateDir)) !== 0) process.exit(1);
 
-let failed = false;
-for (const server of servers) {
-  console.info(`\n━━━ ${files.length} file(s) against the ${server} server ━━━`);
-  const exitCode = await run(
-    ["bun", "test", "--timeout", "30000", ...passthrough, ...files],
-    e2eDir,
-    {
-      MAIL_E2E_SERVER: server,
-      ...(server === "rust" && !process.env.MAIL_E2E_RUST_BIN ? { MAIL_E2E_RUST_BIN: rustBinary } : {}),
-    }
-  );
-  if (exitCode !== 0) failed = true;
-}
+console.info(`\n━━━ ${files.length} file(s) ━━━`);
+const exitCode = await run(["bun", "test", "--timeout", "30000", ...passthrough, ...files], e2eDir, {
+  ...(!process.env.MAIL_E2E_SERVER_BIN
+    ? { MAIL_E2E_SERVER_BIN: path.join(crateDir, "target", profile, "mail-server") }
+    : {}),
+});
 
-process.exit(failed ? 1 : 0);
+process.exit(exitCode === 0 ? 0 : 1);

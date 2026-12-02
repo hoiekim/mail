@@ -1,6 +1,6 @@
 /**
  * Allowlist pattern validation — mirrors the server-side checks in
- * `src/server/lib/http/routes/mails/post-allowlist.ts` so the client rejects
+ * `src/server/src/http/routes/mails/spam.rs` so the client rejects
  * malformed input before it ever hits the network.
  *
  * Valid shapes:

@@ -6,7 +6,7 @@
  * functions (icon components, barrels) — so no per-file threshold above ~0
  * can pass. The gate lives here instead, against the weighted total over
  * `src/`, which is the contract these thresholds were written for. Files
- * outside `src/` (test helpers, the bundles some tests write and import) are
+ * outside `src/` (the scripts, the bundles some tests write and import) are
  * left out so they cannot move the number either way.
  *
  * Ratchet the thresholds up as coverage improves.

@@ -7,7 +7,8 @@
 bun install
 
 # Run tests
-bun test
+bun test                        # web client and scripts
+(cd src/server && cargo test)   # server
 
 # Run development server (requires PostgreSQL)
 bun run dev
@@ -28,20 +29,23 @@ src/
 │   ├── ErrorBoundary/ # Error handling
 │   ├── lib/          # Client utilities
 │   └── App.tsx       # Root component
-├── server/           # Backend services
-│   ├── lib/
-│   │   ├── http/     # Express server + API routes
+├── server/           # Backend in Rust (see "The server" below)
+│   ├── src/
+│   │   ├── http/     # HTTP server + API routes
 │   │   │   └── routes/ # API endpoints
 │   │   ├── imap/     # IMAP server implementation
+│   │   ├── smtp/     # SMTP server
 │   │   ├── mails/    # Mail processing utilities
 │   │   ├── postgres/ # Database layer
 │   │   ├── spam/     # Spam classification (rules + Naive Bayes)
-│   │   └── smtp.ts   # SMTP server (single file)
-│   └── start.ts      # Server entry point
-├── server-rs/        # The same backend in Rust (see "The Rust server" below)
+│   │   └── main.rs   # Server entry point
+│   ├── tests/        # Integration tests and golden fixtures
+│   └── schema.json   # The database schema
 └── common/           # Shared code
-    └── models/       # Data models
-e2e/                  # Black-box suite, run against either backend
+    ├── models/       # Data models
+    └── api.ts        # API request and response types
+scripts/              # The account script (user.ts, lib/) and the e2e runner
+e2e/                  # Black-box suite, run against the server
 ```
 
 ## Services
@@ -68,7 +72,7 @@ The IMAP/SMTP port env vars exist primarily to let non-root sandboxes bind high 
 | `MAILGUN_KEY` | For sending | Mailgun API key. Required to send outgoing mail. |
 | `MAILGUN_URL` | Optional | Root of Mailgun's HTTP API. Defaults to `https://api.mailgun.net`; set `https://api.eu.mailgun.net` for an EU-region domain. |
 | `DISCORD_ALARM_WEBHOOK` | Optional | Discord webhook URL for server error alarms (unhandled exceptions, 5xx errors). |
-| `AUTH_ISSUER` | Optional | Turns on single sign-on through an OpenID Connect provider, with the other `AUTH_*` settings. Code in `src/server/lib/sso/`; see "Single sign-on (optional)" in `docs/how_to_setup.md`. |
+| `AUTH_ISSUER` | Optional | Turns on single sign-on through an OpenID Connect provider, with the other `AUTH_*` settings. Code in `src/server/src/sso/`; see "Single sign-on (optional)" in `docs/how_to_setup.md`. |
 
 ### `APP_HOSTNAME` vs `EMAIL_DOMAIN`
 
@@ -83,23 +87,26 @@ These two env vars serve different purposes and are **not always the same**:
 
 If `APP_HOSTNAME` is not set, it falls back to `EMAIL_DOMAIN`. This works when both names are the same, but IMAP/SMTP TLS handshakes will fail if the cert doesn't match the domain.
 
-See PR #374 (autoconfig XML) for the implementation in `src/server/lib/http/index.ts`.
+See PR #374 (autoconfig XML); the implementation is in `src/server/src/http/mod.rs`.
 
 ## API Patterns
 
 ### Route Definition
 
-Routes use Express router with a custom `Route` class:
+Each router under `src/server/src/http/routes/` lists its routes as `Route`
+entries, each with an async handler:
 
-```typescript
-import { Route } from "../route";
+```rust
+Route::new("GET", "/domain", |req| Box::pin(get_domain(req))),
 
-export const myRoute = new Route<ResponseType>("POST", "/path", async (req, res) => {
-  return { status: "success", body: data };
-});
+pub async fn get_domain(_req: &mut HttpRequest) -> anyhow::Result<Reply> {
+    Ok(ApiResponse::success_with(domain()).into())
+}
 ```
 
 ### Response Format
+
+The shape the client reads (`src/common/api.ts`):
 
 ```typescript
 interface ApiResponse<T> {
@@ -136,39 +143,33 @@ Check coverage with `bun run test:coverage`. Coverage thresholds are enforced by
 ### Running Tests
 
 ```bash
-bun run test               # All tests (use this — not bare `bun test`)
+bun run test               # Web client and script tests
 bun test --watch           # Watch mode
 bun test src/path/file.test.ts  # Single file
 bun run test:coverage      # With coverage report
+cd src/server && cargo test     # Server tests; MAIL_TEST_POSTGRES=1 adds the database-backed ones
 ```
-
-> **Always use `bun run test`, not bare `bun test`.** The `test` npm script runs client and server tests in separate passes with correct preload setup. Bare `bun test` mixes client and server contexts and can cause spurious failures from mock leakage.
 
 ### Black-box suite (`e2e/`)
 
 `e2e/` drives a running server from outside — over HTTP, SMTP and IMAP — and
-asserts on what it answers and what it leaves in the database. The same files
-run against the Bun server and the Rust server; a behaviour is only "done"
-when both pass.
+asserts on what it answers and what it leaves in the database.
 
 ```bash
-bun run test:e2e        # both servers, one after the other
-bun run test:e2e:bun    # the Bun server only
-bun run test:e2e:rust   # builds the Rust server, then tests it
-bun scripts/e2e.ts --server rust --debug mails-   # debug build, files whose path contains "mails-"
+bun run test:e2e        # builds the server, then tests it
+bun scripts/e2e.ts --debug mails-   # debug build, files whose path contains "mails-"
 ```
 
 It needs a PostgreSQL it may create databases on and `openssl` on the path;
 everything else (Mailgun, the alarm webhook, the identity provider) is stubbed.
-See `e2e/README.md`. Tests never branch on which server is under test, and a
-Bun behaviour that looks wrong is pinned as it is, with a `// NOTE:` saying
-why, rather than skipped.
+See `e2e/README.md`. A behaviour that looks wrong is pinned as it is, with a
+`// NOTE:` saying why, rather than skipped.
 
 ### Test Location
 
 Tests are adjacent to source files:
-- `src/server/lib/imap/util.test.ts`
-- `src/server/lib/imap/index.test.ts`
+- `src/client/lib/html.test.ts`
+- `src/server/src/http/request.rs` (a `#[cfg(test)]` module), with integration tests in `src/server/tests/`
 
 ### IMAP Parser Tests
 
@@ -179,28 +180,7 @@ Security-critical parsers have dedicated test coverage:
 
 ### Bun `mock.module` — Global Scope Warning
 
-**`mock.module()` replaces modules globally for the entire test run**, not just the current test file. This has caused repeated CI failures.
-
-**Rules:**
-1. **Mock only what the module under test actually imports.** Don't mock extra exports "just in case" — they leak into other test files.
-2. **Never mock utility functions** (`getDomain`, `getUserDomain`, `isValidEmail`) unless the code under test directly calls them.
-3. **If a mock must override a barrel** (`'server'`), re-export everything the barrel normally exports to avoid breaking downstream tests.
-4. **Restore what you mock in `afterAll`**, from the snapshot `scripts/test-preload.ts` took before any file ran (`__REAL_SERVER`, `__REAL_ALARM`, `__REAL_FS`, …; `restoreLeaves()` for the pool driver / `web-push`). Mocking `"server"` writes through the barrel's re-exports into the source module, so a stub `logger` on the barrel replaces `lib/logger.ts`'s export for every importer. A snapshot taken inside the test file is not enough: it can capture an earlier file's leaked stub.
-
-**Example of the bug pattern:**
-```typescript
-// ❌ smtp.test.ts mocked 'server' with getDomain: () => 'test.com'
-// → mails/util.test.ts also imports getDomain from 'server'
-// → getDomain resolves to the mock stub, 4 tests fail
-
-// ✅ Only mock what smtp.ts actually uses
-mock.module("server", () => ({
-  getUser: mockGetUser,
-  saveMailHandler: mockSave,
-  sendMail: mockSend,
-  // Don't include getDomain — smtp.ts doesn't import it
-}));
-```
+**`mock.module()` replaces modules globally for the entire test run**, not just the current test file, and Bun has no way to undo it. Prefer `spyOn` on the object a module exports, restored in `afterAll`; when a module must be mocked, mock only what the module under test imports.
 
 ### React Component Cleanup
 
@@ -214,33 +194,29 @@ useEffect(() => {
 }, []);
 ```
 
-## The Rust server (`src/server-rs`)
+## The server (`src/server`)
 
-`src/server-rs` is the whole backend — HTTP API, IMAP and SMTP — in Rust,
-built to replace the Bun server without anything else noticing: the same
+`src/server` is the whole backend — HTTP API, IMAP and SMTP — in Rust. It
+replaced the original Bun server without anything else noticing: the same
 environment variables, ports, database schema, session cookies, password
-digests and attachment directory. Its module tree follows `src/server/lib`
-file for file, so a change on one side is easy to find on the other.
+digests and attachment directory.
 
-Keeping the two in step:
-
-- **Schema.** The Rust server embeds `src/server-rs/schema.json`, the DDL the
-  Bun server issues at boot. After changing a table in
-  `src/server/lib/postgres/models`, run `bun run schema:snapshot`; the unit
-  test `scripts/schema-snapshot.test.ts` fails until you do.
+- **Schema.** The server embeds `src/server/schema.json`, the DDL it issues at
+  boot. It is edited by hand; see "Schema" in `src/server/README.md` for the
+  hashes a change needs.
 - **Behaviour.** A change to what a route, IMAP command or SMTP reply does
-  needs a test in `e2e/` and the same change in both servers.
-- **Golden fixtures.** Several Rust modules are checked against fixtures
-  recorded from the TypeScript (`src/server-rs/tests/golden/`). Changing the
-  TypeScript they mirror means re-running the generator next to the fixtures.
+  needs a test in `e2e/`.
+- **Golden fixtures.** Several modules are checked against fixtures recorded
+  from the Bun server's TypeScript (`src/server/tests/golden/`). They are
+  edited by hand now: a deliberate change of behaviour changes the fixture
+  with it.
 
-`cargo test`, run in `src/server-rs` (its `rust-toolchain.toml` pins the
-compiler), runs the Rust unit and integration tests; set
-`MAIL_TEST_POSTGRES=1` to include the database-backed ones. Conventions for Rust code are in `src/server-rs/README.md`.
+`cargo test`, run in `src/server` (its `rust-toolchain.toml` pins the
+compiler), runs the unit and integration tests; set
+`MAIL_TEST_POSTGRES=1` to include the database-backed ones. Conventions for Rust code are in `src/server/README.md`.
 
-`Dockerfile.rust` builds the Rust server's image, the one production runs; its
-healthcheck is `healthcheck.sh`. `Dockerfile` builds the Bun server's image,
-kept for rolling back. See "Docker" in `src/server-rs/README.md`.
+`Dockerfile` builds the image production runs; its healthcheck is
+`healthcheck.sh`. See "Docker" in `src/server/README.md`.
 
 ## Code Style
 
@@ -252,17 +228,9 @@ kept for rolling back. See "Docker" in `src/server-rs/README.md`.
 
 ### Error Handling
 
-Server routes wrap handlers with try/catch:
-
-```typescript
-try {
-  const result = await callback(req, res, stream);
-  if (result) res.json(result);
-} catch (error: any) {
-  console.error(error);
-  res.status(500).json({ status: "error", message: error?.message });
-}
-```
+A route answers a client mistake with a `failed` body (`ApiResponse::failed`);
+an `Err` from its handler becomes the generic 500 (see "Errors" in
+`src/server/README.md`).
 
 ### Async Error Propagation
 
@@ -308,16 +276,15 @@ Trash                          ← user-created mailbox (if present)
 
 **Unified INBOX** (`INBOX`) aggregates mail from all accounts belonging to the user. Selecting it returns messages regardless of which account received them.
 
-**Per-account sub-folders** (`INBOX/accounts/{name}`) are generated dynamically from `accountToBox()` in `src/server/lib/imap/util.ts`:
+**Per-account sub-folders** (`INBOX/accounts/{name}`) are generated dynamically from `account_to_box()` in `src/server/src/imap/util.rs`:
 
-```typescript
-export const accountToBox = (accountName: string): string => {
-  const localPart = accountName.split("@")[0]; // strip domain
-  return `INBOX/accounts/${localPart}`;
-};
+```rust
+pub fn account_to_box(account_name: &str) -> String {
+    format!("{ACCOUNTS_FOLDER}/{}", local_part(account_name))
+}
 ```
 
-Only accounts with existing mail appear in `LIST` output — `listMailboxes()` in `store.ts` queries `getAccountStats()` and adds sub-folders only for addresses with data.
+Only accounts with existing mail appear in `LIST` output — `list_mailboxes()` in `store.rs` queries the account stats and adds sub-folders only for addresses with data.
 
 **NAMESPACE advertisement** — the server responds per RFC 2342 with a single personal namespace using `/` as delimiter and empty prefix:
 
@@ -369,34 +336,30 @@ Sent Messages                     ← Unified sent mail
 Sent Messages/accounts/user@...   ← Per-account sent mail
 ```
 
-Key implementation details (see `src/server/lib/imap/util.ts`):
-- `accountToBox()` / `boxToAccount()` map between email addresses and IMAP mailbox names
-- `isSentBox()` detects sent-mail mailboxes at any level
+Key implementation details (see `src/server/src/imap/util.rs`):
+- `account_to_box()` / `box_to_account()` map between email addresses and IMAP mailbox names
+- `is_sent_box()` detects sent-mail mailboxes at any level
 - Mailboxes are filtered by user domain — only addresses belonging to the server's domain are exposed
 - NAMESPACE response declares `("" "/")` as the personal namespace
 
 ### IMAP Parser Implementation Rules
 
-**Always call `skipWhitespace(context)` before parsing an argument.** After parsing a keyword atom (e.g., `FROM`), the context cursor is positioned at the space separator. Argument parsers (`parseAtom`, `parseDate`, `parseNumber`, etc.) do not skip leading whitespace themselves — calling them without first skipping the space causes them to return empty/fail immediately.
+**Always call `skip_whitespace(context)` before parsing an argument.** After parsing a keyword atom (e.g., `FROM`), the context cursor is positioned at the space separator. Argument parsers (`parse_atom`, `parse_date`, `parse_number`, etc.) do not skip leading whitespace themselves — calling them without first skipping the space causes them to return empty/fail immediately.
 
-```typescript
-// ❌ Bug — cursor is at " user@example.com" (space before value)
-case "FROM": {
-  const value = parseAtom(context); // returns "" — space not skipped
-  return { type: "FROM", value };
-}
-
-// ✅ Correct — skip the separator first
-case "FROM": {
-  skipWhitespace(context);           // cursor now at "user@example.com"
-  const value = parseAtom(context);  // returns "user@example.com"
-  return { type: "FROM", value };
-}
+```rust
+// ✅ Every text-valued SEARCH key goes through this: skip the separator first
+let text = |context: &mut ParseContext, build: fn(String) -> C| {
+    skip_whitespace(context); // cursor now at "user@example.com"
+    match parse_string(context).into_result() {
+        Ok(value) => KeyOutcome::Key(build(value)),
+        Err(_) => KeyOutcome::Failed(format!("Expected text value after {name}")),
+    }
+};
 ```
 
-This was the root cause of all SEARCH criteria with arguments silently failing (PR #416). Applies to every argument-taking case in `search-parsers.ts`, `fetch-parsers.ts`, and any future parser.
+This was the root cause of all SEARCH criteria with arguments silently failing (PR #416). Applies to every argument-taking case in `search_parsers.rs`, `fetch_parsers.rs`, and any future parser.
 
-**Rule:** After parsing a keyword, always call `skipWhitespace(context)` before parsing its argument.
+**Rule:** After parsing a keyword, always call `skip_whitespace(context)` before parsing its argument.
 
 
 ### IMAP Parser-to-Consumer Contract
@@ -435,7 +398,7 @@ The IMAP server targets compatibility with standard mail clients (Apple Mail, iO
 
 - **BODYSTRUCTURE must match BODY[] encoding**: If BODYSTRUCTURE declares `base64`, the corresponding `BODY[n]` fetch must return base64-encoded content (not raw UTF-8)
 - **RFC822.SIZE must account for encoding**: Size should reflect the encoded (wire-format) message size
-- **CAPABILITY response must match TLS mode and cert availability**: Implicit-TLS connections must NOT advertise STARTTLS; plain connections advertise it only when a certificate is actually readable, since a client that honours the advertisement would otherwise drive the upgrade into an ENOENT (RFC 2595 §3 — do not advertise what the server cannot honour). (`getCapabilities(isTls)` in `src/server/lib/imap/capabilities.ts`, gated on `isTlsAvailable()` from `src/server/lib/tls.ts`.)
+- **CAPABILITY response must match TLS mode and cert availability**: Implicit-TLS connections must NOT advertise STARTTLS; plain connections advertise it only when a certificate is actually readable, since a client that honours the advertisement would otherwise drive the upgrade into an ENOENT (RFC 2595 §3 — do not advertise what the server cannot honour). (`get_capabilities(is_tls, sso_enabled)` in `src/server/src/imap/capabilities.rs`, gated on `is_tls_available()` from `src/server/src/tls.rs`.)
 - **AUTHENTICATE PLAIN**: Support both inline initial response and challenge-response flow (some clients omit the initial response)
 - **Supported extensions**: NAMESPACE (RFC 2342), ENABLE (RFC 5161), UNSELECT (RFC 3691); GETQUOTAROOT returns NO (not supported)
 - **Flags on sub-mailboxes**: Per-account mailboxes should NOT have `\Noselect` — clients need to be able to select them
@@ -453,18 +416,11 @@ When fixing IMAP bugs, always test with the affected client and document which c
 Shutdown must follow this order to avoid connection errors:
 
 1. Stop accepting new connections (HTTP, IMAP, SMTP servers)
-2. Close idle IMAP connections via `idleManager.shutdown()`
+2. Close idle IMAP connections via `idle_manager::shutdown()`
 3. Wait for in-flight requests to complete
 4. Close database pool
 
-```typescript
-// Correct order (see start.ts)
-httpServer.close();
-imapServer.close();
-smtpServer.close();
-await idleManager.shutdown();
-await pool.end();
-```
+See `src/server/src/main.rs` for the order the server follows.
 
 Closing DB before servers causes "connection terminated" errors on active requests.
 
@@ -481,50 +437,13 @@ Configure via environment variables:
 
 ### Repository Pattern
 
-Database operations are in `src/server/lib/postgres/repositories/`:
+Database operations are in `src/server/src/postgres/repositories/`; "Database" in `src/server/README.md` describes the pool and how statements bind their parameters.
 
-```typescript
-import { getMails, saveMail } from "./repositories/mails";
-```
-
-### Table Class Methods (IMPORTANT)
-
-**Always use table class methods instead of direct SQL/pool operations.**
-
-```typescript
-// ✓ Correct - use table methods
-import { sessionsTable } from "./models";
-await sessionsTable.deleteByIds(sessionIds);
-await sessionsTable.insertOne(sessionData);
-
-// ✗ Avoid - direct pool/SQL usage
-import { pool } from "./client";
-await pool.query("DELETE FROM sessions WHERE ...");
-```
-
-This pattern ensures consistent transaction handling, logging, and type safety.
-
-**Exception — use direct SQL when table methods are inefficient:**
-
-When the generic table method would require fetching all rows and filtering in JavaScript (e.g., fetching all user mailboxes to find one by name), use a targeted SQL query or a specialized repository method instead. Fetching N rows to find 1 is unacceptable at scale.
-
-```typescript
-// ❌ Bad - fetches everything, filters in JS
-const boxes = await mailboxesTable.findAll({ user_id });
-const target = boxes.find(b => b.name === name);
-
-// ✅ Good - single targeted query
-const result = await pool.query(
-  "SELECT * FROM mailboxes WHERE user_id = $1 AND name = $2",
-  [userId, name]
-);
-```
-
-Alternatively, add a specialized method to the Table class for the pattern and reuse it.
+Never fetch N rows to find 1: when a lookup would read every row and filter in code (e.g., every mailbox of a user to find one by name), write a targeted query or a specialized repository function instead.
 
 ### Migrations
 
-Schema migrations run automatically on startup via `src/server/lib/postgres/migrate.ts`.
+Schema migrations run automatically on startup (`src/server/src/postgres/initialize.rs` and `migration.rs`), from `src/server/schema.json`.
 
 ### Data Integrity Constraints
 
@@ -592,7 +511,7 @@ See `src/client/Box/components/Mails/index.tsx` for the implementation (PR #174)
 
 Additional defense layers:
 - **HTML sanitization** — `sanitizeEmailHtml()` in `src/client/lib/html.ts` runs before email HTML reaches the iframe. It strips `<script>`/`<iframe>`/`<object>`/`<embed>`/`<applet>`/`<base>` elements, `on*` event-handler attributes, `javascript:`/`vbscript:` URIs in URL-bearing attributes (`href`, `src`, `action`, `xlink:href`, `formaction`), and `data:` URIs in the same set minus `src` (kept on `<img src>` since inline data images are harmless). It also adds `referrerpolicy="no-referrer"` and `loading="lazy"` to every `<img>` so external images load without leaking the app origin and only when scrolled into view.
-- **CSP headers** — set in `src/server/lib/http/index.ts`. `img-src 'self' data: blob: https:` allows external email images while blocking plain `http:` to avoid mixed content. `script-src 'self'`, `object-src 'none'`, `base-uri 'self'`, and `frame-src 'self'` (combined with the email-iframe `sandbox`) keep emails from executing code or framing hostile content.
+- **CSP headers** — set in `src/server/src/http/mod.rs`. `img-src 'self' data: blob: https:` allows external email images while blocking plain `http:` to avoid mixed content. `script-src 'self'`, `object-src 'none'`, `base-uri 'self'`, and `frame-src 'self'` (combined with the email-iframe `sandbox`) keep emails from executing code or framing hostile content.
 
 ### Data Deletion Strategy
 
@@ -662,7 +581,7 @@ const startTimer = (id: string) => {
 
 ### Process Lifecycle Handlers
 
-Process-level handlers (`SIGINT`, `SIGTERM`, `unhandledRejection`, `uncaughtException`) belong in the application entry point (`start.ts`), not in library modules. Shutdown should drain resources in order:
+Process-level handlers (`SIGINT`, `SIGTERM`, the panic alarm) belong in the application entry point (`src/server/src/main.rs`), not in library modules. Shutdown should drain resources in order:
 
 1. Stop accepting new connections (close HTTP/IMAP/SMTP servers)
 2. Close database pool
@@ -760,42 +679,41 @@ Rate limit counters should be shared across HTTP/IMAP/SMTP to prevent protocol-s
 
 - ESLint linting
 - Unit tests
-- The Rust server's image, `Dockerfile.rust`, builds (nothing is pushed)
+- The image, `Dockerfile`, builds (nothing is pushed)
 
 > **TypeScript type checking runs in the Dockerfile builder stage**, not in CI. This prevents accidentally bypassing type checks via a PR that skips the Docker build. Do **not** add a separate `typecheck` step to GitHub Actions workflows.
 
 ### Deployment
 
-Merges to `main` trigger Docker image build and deployment. The image is `Dockerfile.rust`, the Rust server; its Bun stage runs `bun run typecheck`, `bun run test`, and `bun run build`. Before the image is built, CD's `rust-test` job runs the Rust unit and integration tests against PostgreSQL (`cargo test --locked` with `MAIL_TEST_POSTGRES=1`, as `e2e.yml`'s `rust-unit` does) — the deployment fails if any of these fail. CD does not wait for a CI run; the black-box suite (`e2e/`) runs on pull requests only.
+Merges to `main` trigger Docker image build and deployment. The image is `Dockerfile`; its Bun stage runs `bun run typecheck` and `bun test`, and builds the web client and the account script. Before the image is built, CD's `rust-test` job runs the Rust unit and integration tests against PostgreSQL (`cargo test --locked` with `MAIL_TEST_POSTGRES=1`, as `e2e.yml`'s `rust-unit` does) — the deployment fails if any of these fail. CD does not wait for a CI run; the black-box suite (`e2e/`) runs on pull requests only.
 
-`Dockerfile` still builds the Bun server's image, for rolling back: point CD's `file:` back at it, and point a compose healthcheck override (this repository's `docker-compose.yml` has one) back at `bun ./healthcheck.js`, since the Bun image has no `healthcheck.sh`. That image runs the server bundle on Bun (`oven/bun:<version>-slim`), the same release its builder stage, `Dockerfile.rust`'s Bun stage and CI use. Keep them pinned to one version, and do not go below Bun 1.4.4: releases before 1.4 cannot upgrade an accepted socket to TLS server-side (`new tls.TLSSocket(socket, { isServer: true })`), so SMTP port 465, SMTP STARTTLS and IMAP STARTTLS hang during the handshake without raising an error, and before 1.4.4 `Bun.SQL` returns no column metadata, which the database pool needs to shape its results (it refuses to run without it).
+The image's Bun stage (`oven/bun:<version>`) and CI use one Bun release. Keep them pinned to one version, and do not go below Bun 1.4.4: before it `Bun.SQL` returns no column metadata, which the account script's database pool needs to shape its results (it refuses to run without it).
 
 ## Common Tasks
 
 ### Adding a New API Route
 
-1. Create file in `src/server/lib/http/routes/<domain>/`
-2. Define route with `new Route<T>(method, path, handler)`
-3. Add to domain index file
-4. Export response type
+1. Write the handler in `src/server/src/http/routes/<domain>.rs` (or its directory)
+2. Add `Route::new(method, path, handler)` to that router's route list
+3. Add the response type the client reads to `src/common/api.ts`
 
 ### Adding IMAP Commands
 
-After PR #424, `session.ts` was decomposed into focused modules. The correct module depends on the command type:
+The IMAP session is split into focused modules. The correct module depends on the command type:
 
 | Command type | Module |
 |---|---|
-| Mailbox ops (CREATE, DELETE, RENAME, SELECT, LIST, etc.) | `src/server/lib/imap/mailbox-ops.ts` |
-| Message ops (FETCH, SEARCH, STORE, COPY, APPEND, EXPUNGE) | `src/server/lib/imap/message-ops.ts` |
-| Auth / capability / state transitions | `src/server/lib/imap/session.ts` |
-| Shared utilities (e.g. `shouldMarkAsRead`) | `src/server/lib/imap/session-utils.ts` |
-| Request dispatch | `src/server/lib/imap/handler.ts` |
+| Mailbox ops (CREATE, DELETE, RENAME, SELECT, LIST, etc.) | `src/server/src/imap/mailbox_ops.rs` |
+| Message ops (FETCH, SEARCH, STORE, COPY, APPEND, EXPUNGE) | `src/server/src/imap/message_ops.rs` |
+| Auth / capability / state transitions | `src/server/src/imap/session.rs` |
+| Shared utilities (e.g. `should_mark_as_read`) | `src/server/src/imap/session_format.rs` |
+| Request dispatch | `src/server/src/imap/handler.rs` |
 
 Steps to add a new IMAP command:
 
-1. Add parser in `src/server/lib/imap/parsers/`
+1. Add parser in `src/server/src/imap/parsers/`
 2. Add handler in the appropriate module above
-3. Wire dispatch in `src/server/lib/imap/handler.ts`
+3. Wire dispatch in `src/server/src/imap/handler.rs`
 4. Add tests for parser and handler
 5. Update capabilities if needed
 
@@ -856,11 +774,8 @@ To prevent denial-of-service from unbounded FETCH requests, limits are tiered by
 
 ### Sequence Number ↔ UID Mapping
 
-The session maintains bidirectional mappings (`seqToUid[]` and `uidToSeq` Map) rebuilt on SELECT. All FETCH/SEARCH/STORE commands must translate between sequence numbers and UIDs:
+The session maintains bidirectional mappings (`seq_to_uid` and `uid_to_seq`) rebuilt on SELECT. All FETCH/SEARCH/STORE commands must translate between sequence numbers and UIDs:
 - `FETCH` (non-UID): client sends sequence numbers → translate to UIDs for DB query → respond with sequence numbers
 - `UID FETCH`: client sends UIDs → query directly → respond with UIDs
 - `SEARCH`: returns sequence numbers; `UID SEARCH` returns UIDs
 
-### Avoiding Duplicate Switch Cases
-
-`session.ts` uses large switch statements. TypeScript/JavaScript allows duplicate `case` labels without error — only the first match executes. Always search for existing cases before adding new ones. The `/* eslint-disable no-case-declarations */` at file scope masks warnings; prefer scoping it to individual cases.

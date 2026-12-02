@@ -1,15 +1,12 @@
 # Black-box suite
 
-Tests that drive a running Mail server from outside — over HTTP, SMTP and
-IMAP — and assert on what it answers and what it leaves in the database.
-The same files run against the Bun server (`src/server`) and the Rust server
-(`src/server-rs`); a behaviour is only "done" when both pass.
+Tests that drive a running Mail server (`src/server`) from outside — over
+HTTP, SMTP and IMAP — and assert on what it answers and what it leaves in the
+database.
 
 ```bash
-bun run test:e2e            # both servers, one after the other
-bun run test:e2e:bun        # the Bun server only
-bun run test:e2e:rust       # builds and tests the Rust server
-bun scripts/e2e.ts --server rust --debug users   # debug build, files matching "users"
+bun run test:e2e                     # builds and tests the server
+bun scripts/e2e.ts --debug users     # debug build, files matching "users"
 ```
 
 These files end in `.e2e.ts` so the unit-test run (`bun run test`) never
@@ -21,7 +18,7 @@ picks them up.
   `postgres:postgres@127.0.0.1:5432`; override with
   `MAIL_E2E_POSTGRES_HOST`, `_PORT`, `_USER`, `_PASSWORD`.
 - **`openssl`** on the path, for the TLS tests' throwaway certificate.
-- **A Rust toolchain** for the Rust run.
+- **A Rust toolchain** to build the server.
 
 Nothing else: Mailgun, the Discord alarm webhook and the single sign-on
 provider are stubs the harness starts, and every server gets its own empty
@@ -63,8 +60,6 @@ test("an unread mail is counted", async () => {
   the way a relay would. Scripted protocol clients live in `harness/smtp.ts`
   and `harness/imap.ts`, and a fake OpenID Connect provider in
   `harness/issuer.ts`; import them by path.
-- Never branch on which server is under test. If the two differ, one of them
-  is wrong.
 
 Set `MAIL_E2E_LOGS=1` to stream the server's output while a test runs, or
 print `server.logs()`. `bun run typecheck:e2e` type-checks the suite.

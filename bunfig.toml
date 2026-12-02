@@ -1,10 +1,4 @@
 [test]
-# Preload runs once before any test file. Snapshots the real pool driver / `web-push`
-# exports onto `globalThis.__REAL_*` so `scripts/test-helpers.ts#restoreLeaves`
-# can re-mock leaf deps back to their real exports in test files'
-# `afterAll`. Mirrors budget's pattern.
-preload = ["./scripts/test-preload.ts"]
-
 # Exclude test files themselves from the coverage report
 coverageSkipTestFiles = true
 

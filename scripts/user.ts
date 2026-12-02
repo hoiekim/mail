@@ -14,15 +14,15 @@
  *   printf '%s\n' "$PASSWORD" | bun run user create bob
  */
 
-import { initializePostgres, initializeDomains } from "../src/server/lib/postgres/initialize";
-import { pool } from "../src/server/lib/postgres/client";
+import { initializePostgres, initializeDomains } from "./lib/initialize";
+import { pool } from "./lib/client";
 import {
   addDomain,
   createUser,
   disableUser,
   setPassword,
   UserAdminError,
-} from "../src/server/lib/user-admin";
+} from "./lib/user-admin";
 
 const USAGE = `Usage:
   bun run user create <username> [--email <address>] [--domain <name>]...
@@ -132,8 +132,6 @@ main()
     console.error(error instanceof UserAdminError ? error.message : error);
     process.exitCode = 1;
   })
-  // The server modules this imports keep timers of their own, so the process
-  // is ended explicitly once the pool has closed.
   .finally(async () => {
     await pool.end();
     process.exit();

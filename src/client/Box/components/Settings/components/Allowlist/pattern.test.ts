@@ -1,10 +1,10 @@
 import { describe, it, expect } from "bun:test";
+import path from "path";
 import {
   ALLOWLIST_PATTERN_MAX_BYTES,
   exceedsAllowlistPatternBytes,
   isValidAllowlistPattern
 } from "./pattern";
-import { ALLOWLIST_PATTERN_MAX_BYTES as SERVER_MAX_BYTES } from "server/lib/postgres/models/spam_allowlist";
 
 describe("isValidAllowlistPattern", () => {
   it("accepts an exact email address", () => {
@@ -53,8 +53,16 @@ describe("isValidAllowlistPattern", () => {
 describe("allowlist pattern byte ceiling", () => {
   const underCap = (bytes: number) => `${"a".repeat(bytes - "@example.com".length)}@example.com`;
 
-  it("mirrors the server ceiling — the client refuses exactly what the server would", () => {
-    expect(ALLOWLIST_PATTERN_MAX_BYTES).toBe(SERVER_MAX_BYTES);
+  const serverMaxBytes = async () => {
+    const source = await Bun.file(
+      path.join(process.cwd(), "src/server/src/postgres/repositories/spam_allowlists.rs")
+    ).text();
+    const match = source.match(/^pub const ALLOWLIST_PATTERN_MAX_BYTES: usize = (\d+);$/m);
+    return match ? Number(match[1]) : undefined;
+  };
+
+  it("mirrors the server ceiling — the client refuses exactly what the server would", async () => {
+    expect(ALLOWLIST_PATTERN_MAX_BYTES).toBe(await serverMaxBytes());
   });
 
   it("accepts a pattern exactly at the ceiling", () => {

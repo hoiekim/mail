@@ -17,7 +17,7 @@ jobs:
           # File-name checks: key/cert files by extension, env files by name.
           # .gitignore does not stop `git add -f`, so CI re-checks the name on
           # every PR. The committed `.env.example` and source modules named
-          # like env (src/server/lib/env.ts is a real module) stay allowed.
+          # like env (scripts/lib/env.ts is a real module) stay allowed.
           CHANGED_FILES=$(git diff --name-only origin/${{ github.base_ref }}...HEAD)
           echo "Changed files:"
           echo "$CHANGED_FILES"
@@ -125,19 +125,19 @@ jobs:
           restore-keys: bun-
       - name: Install dependencies
         run: bun install --frozen-lockfile
-      - name: Build
-        run: bun run build
+      - name: Build the web client and the account script
+        run: bun run build-client && bun run build-cli
 
-  rust-image:
+  image:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
-      - name: Build Dockerfile.rust
+      - name: Build Dockerfile
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: ./Dockerfile.rust
+          file: ./Dockerfile
           push: false

@@ -4,19 +4,9 @@ import os from "os";
 import path from "path";
 import type { Subprocess } from "bun";
 
-import {
-  BUN_ENTRY,
-  CLIENT_DIR,
-  DOMAIN,
-  IMPL,
-  POSTGRES,
-  REPO_ROOT,
-  RUST_BINARY,
-  STREAM_LOGS,
-  type ServerImpl,
-} from "./config";
+import { CLIENT_DIR, DOMAIN, POSTGRES, REPO_ROOT, SERVER_BINARY, STREAM_LOGS } from "./config";
 import { ApiClient, type ClientOptions } from "./client";
-import { freePorts, hasIpv6, sleep } from "./net";
+import { freePorts, sleep } from "./net";
 import { createTestDatabase, type TestDatabase } from "./postgres";
 import { startAlarmStub, startMailgunStub, type AlarmStub, type MailgunStub } from "./stubs";
 import { generateCertificate, type TestCertificate } from "./tls";
@@ -56,7 +46,6 @@ export interface ServerPorts {
 
 /** One running server under test, with everything a test needs to drive it. */
 export interface TestServer {
-  impl: ServerImpl;
   /** `http://127.0.0.1:<port>` */
   url: string;
   ports: ServerPorts;
@@ -96,20 +85,14 @@ const baseEnv = (): Record<string, string> => {
   return env;
 };
 
-const command = async (): Promise<string[]> => {
-  if (IMPL === "rust") {
-    if (!fs.existsSync(RUST_BINARY)) {
-      throw new Error(
-        `The Rust server binary is missing at ${RUST_BINARY}. Build it with ` +
-          "`bun run test:e2e:rust`, or point MAIL_E2E_RUST_BIN at one."
-      );
-    }
-    return [RUST_BINARY];
+const command = (): string[] => {
+  if (!fs.existsSync(SERVER_BINARY)) {
+    throw new Error(
+      `The server binary is missing at ${SERVER_BINARY}. Build it with ` +
+        "`bun run test:e2e`, or point MAIL_E2E_SERVER_BIN at one."
+    );
   }
-  const preload = (await hasIpv6())
-    ? []
-    : ["--preload", path.join(import.meta.dir, "ipv4-listen.preload.ts")];
-  return [process.execPath, ...preload, BUN_ENTRY];
+  return [SERVER_BINARY];
 };
 
 const pump = async (stream: ReadableStream<Uint8Array>, sink: string[], label: string) => {
@@ -142,16 +125,16 @@ const launch = async ({
   failFastOnPortClash,
 }: Launch): Promise<Subprocess> => {
   const from = output.length;
-  const child = Bun.spawn(await command(), { cwd, env, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+  const child = Bun.spawn(command(), { cwd, env, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
   live.add(child);
-  void pump(child.stdout as ReadableStream<Uint8Array>, output, IMPL);
-  void pump(child.stderr as ReadableStream<Uint8Array>, output, IMPL);
+  void pump(child.stdout as ReadableStream<Uint8Array>, output, "server");
+  void pump(child.stderr as ReadableStream<Uint8Array>, output, "server");
   void child.exited.then(() => live.delete(child));
 
   const deadline = Date.now() + startupTimeoutMs;
   for (;;) {
     if (child.exitCode !== null) {
-      throw new Error(`The ${IMPL} server exited with ${child.exitCode} during startup:\n${output.join("")}`);
+      throw new Error(`The server exited with ${child.exitCode} during startup:\n${output.join("")}`);
     }
     try {
       // /api/health is 200 only once the database answers and every mail
@@ -165,11 +148,11 @@ const launch = async ({
     if (failFastOnPortClash && isPortClash(output.slice(from).join(""))) {
       child.kill("SIGKILL");
       await child.exited;
-      throw new Error(`The ${IMPL} server could not bind one of its ports:\n${output.slice(from).join("")}`);
+      throw new Error(`The server could not bind one of its ports:\n${output.slice(from).join("")}`);
     }
     if (Date.now() > deadline) {
       child.kill("SIGKILL");
-      throw new Error(`The ${IMPL} server was not healthy after ${startupTimeoutMs}ms:\n${output.join("")}`);
+      throw new Error(`The server was not healthy after ${startupTimeoutMs}ms:\n${output.join("")}`);
     }
     await sleep(50);
   }
@@ -220,8 +203,6 @@ const buildEnv = (
     MAILGUN_KEY,
     MAILGUN_URL: mailgun.url,
     DISCORD_ALARM_WEBHOOK: alarms.url,
-    // The Rust server reads where the built client lives; the Bun server
-    // resolves the same directory from its own source location.
     CLIENT_DIR,
   };
   if (certificate) {
@@ -239,7 +220,7 @@ const buildEnv = (
 };
 
 /**
- * Boots the server under test (Bun or Rust, per `MAIL_E2E_SERVER`) on its own
+ * Boots the server under test on its own
  * empty database, free ports and working directory, with Mailgun and the
  * alarm webhook stubbed. Resolves once `/api/health` reports every listener up.
  *
@@ -290,7 +271,6 @@ export const startServer = async (options: ServerOptions = {}): Promise<TestServ
   }
 
   const server: TestServer = {
-    impl: IMPL,
     url,
     ports,
     domain: env.EMAIL_DOMAIN ?? "mydomain",
@@ -351,11 +331,11 @@ export const bootExpectingExit = async (
   const alarms = startAlarmStub();
   const env = buildEnv(options, { ports, db, mailgun, alarms });
   const output: string[] = [];
-  const child = Bun.spawn(await command(), { cwd, env, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+  const child = Bun.spawn(command(), { cwd, env, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
   live.add(child);
   const pumps = [
-    pump(child.stdout as ReadableStream<Uint8Array>, output, IMPL),
-    pump(child.stderr as ReadableStream<Uint8Array>, output, IMPL),
+    pump(child.stdout as ReadableStream<Uint8Array>, output, "server"),
+    pump(child.stderr as ReadableStream<Uint8Array>, output, "server"),
   ];
   const exitCode = await Promise.race([child.exited, sleep(waitMs).then(() => null)]);
   if (exitCode === null) child.kill("SIGKILL");

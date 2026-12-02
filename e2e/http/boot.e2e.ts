@@ -25,8 +25,8 @@ import {
   userRow,
 } from "./core-helpers";
 
-/** What both servers must agree the schema is: generated from the Bun server's table definitions. */
-const schema = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "src", "server-rs", "schema.json"), "utf8")) as {
+/** The schema the server creates. */
+const schema = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "src", "server", "schema.json"), "utf8")) as {
   schemaHash: string;
   maintenanceHash: string;
   tables: { name: string; columns: [string, string][] }[];

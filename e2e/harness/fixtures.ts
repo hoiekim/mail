@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import type { TestServer } from "./server";
 
-/** A bcrypt digest both servers verify; cost 4 keeps a test run fast. */
+/** A bcrypt digest the server verifies; cost 4 keeps a test run fast. */
 export const hashPassword = (password: string): Promise<string> =>
   Bun.password.hash(new TextEncoder().encode(password).subarray(0, 72), {
     algorithm: "bcrypt",

@@ -11,12 +11,12 @@
 
 Run tests with:
 ```bash
-bun test
+bun test                       # the web client and the scripts
+cd src/server && cargo test    # the server
 ```
 
-The black-box suite in `e2e/` runs the same tests against the Bun server and
-the Rust server (`src/server-rs`); it needs a local PostgreSQL. See
-`e2e/README.md`:
+The black-box suite in `e2e/` runs against the server (`src/server`); it
+needs a local PostgreSQL. See `e2e/README.md`:
 ```bash
 bun run test:e2e
 ```
@@ -92,7 +92,7 @@ Required for full functionality:
 - `SECRET` — Express session secret
 - `EMAIL_DOMAIN` — The served zone: each account receives mail at `*@<username>.<EMAIL_DOMAIN>`
 
-Accounts are created with `bun run user create <username>` (without single sign-on), or `bun ./build/cli/user.js create <username>` from the built files, as in the Docker image; nothing creates one at boot. `bun run build-server` bundles both the server and that script.
+Accounts are created with `bun run user create <username>` (without single sign-on), or `bun ./build/cli/user.js create <username>` from the built files, as in the Docker image; nothing creates one at boot. `bun run build-cli` bundles that script.
 
 Optional:
 - `APP_HOSTNAME` — Server hostname for IMAP/SMTP TLS (falls back to `EMAIL_DOMAIN`)
