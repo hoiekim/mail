@@ -10,6 +10,9 @@ COPY src src
 COPY scripts scripts
 COPY public public
 COPY index.html ./
+# `bun test` checks .env.example against what the server, the account script
+# and the healthcheck read (scripts/env-example.test.ts).
+COPY .env.example healthcheck.sh ./
 
 RUN bun install --frozen-lockfile
 RUN bun run typecheck

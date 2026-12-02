@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, afterAll } from "bun:test";
 import path from "path";
 
+import { accountScriptSources } from "../sources";
 import { isProduction, nodeEnv } from "./env";
 
 const originalNodeEnv = process.env.NODE_ENV;
@@ -54,10 +55,7 @@ describe("account script source", () => {
   it("reads NODE_ENV only through env.ts", async () => {
     const scriptsDir = path.resolve(import.meta.dir, "..");
     const envModule = path.resolve(import.meta.dir, "env.ts");
-    const candidates = [
-      path.join(scriptsDir, "user.ts"),
-      ...new Bun.Glob("*.ts").scanSync({ cwd: import.meta.dir, absolute: true }),
-    ].filter((file) => file !== envModule && !/\.test\.ts$/.test(file));
+    const candidates = accountScriptSources().filter((file) => file !== envModule);
 
     const offenders: string[] = [];
     for (const file of candidates) {

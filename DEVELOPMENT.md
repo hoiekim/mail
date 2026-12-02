@@ -206,6 +206,9 @@ digests and attachment directory.
   hashes a change needs.
 - **Behaviour.** A change to what a route, IMAP command or SMTP reply does
   needs a test in `e2e/`.
+- **Environment.** `.env.example` lists every variable the server, the web
+  client and the account script read, and `scripts/env-example.test.ts`
+  checks it both ways; see "Environment" in `src/server/README.md`.
 - **Golden fixtures.** Several modules are checked against fixtures recorded
   from the Bun server's TypeScript (`src/server/tests/golden/`). They are
   edited by hand now: a deliberate change of behaviour changes the fixture

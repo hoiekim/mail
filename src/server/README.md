@@ -157,7 +157,13 @@ client mistake with a `failed` body; an `Err` becomes the generic 500.
 `alarm::spawn_alarm(title, detail)` for a Discord alarm nobody waits on.
 
 **Environment.** Read settings through `env::var` / `env::non_empty` when they
-are needed, not once at start.
+are needed, not once at start, and name the variable with a string literal at
+the call. `scripts/env-example.test.ts`, part of `bun test`, finds those calls
+and fails on a variable `.env.example` does not list, on an entry nothing
+reads, and on a read whose name it cannot see. A function that reads the
+variable its caller names, as `port_setting` does, is declared in its
+`NAME_TAKING_READERS`; code under `#[cfg(test)]` and in `tests/` is not
+scanned.
 
 ## Known differences from the Bun server
 
