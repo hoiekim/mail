@@ -37,7 +37,7 @@ impl MailHeadersDelta {
     }
 }
 
-/// The full list's page size (the unpaged list's `Pagination`).
+/// The full list's page size: the unpaged list returns up to this many headers.
 const FULL_LIST_SIZE: i64 = 10_000;
 
 fn column<'a>(row: &'a Map<String, Value>, key: &str) -> &'a Value {

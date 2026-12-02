@@ -1,4 +1,4 @@
-//! A sliding-window request counter (common/throttler.ts).
+//! A sliding-window request counter.
 
 use std::collections::VecDeque;
 

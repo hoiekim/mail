@@ -43,9 +43,10 @@ export const ownAddressesFor = (domains: string[]): IsOwnAddress => (address) =>
 
 /**
  * Groups a list into conversations by the same rules as the conversation
- * page (common/threading.ts): thread headers link messages, and header-less
- * messages are matched by subject and a shared correspondent. Conversations
- * come in the order of their newest message, as the list is (newest first).
+ * page (`src/server/src/mails/threading.rs`): thread headers link messages,
+ * and header-less messages are matched by subject and a shared
+ * correspondent. Conversations come in the order of their newest message,
+ * as the list is (newest first).
  */
 export const groupConversations = (
   mails: MailHeaderData[],

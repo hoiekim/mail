@@ -1,4 +1,4 @@
-//! Which stored mails form one conversation (common/threading.ts).
+//! Which stored mails form one conversation.
 //!
 //! Mail that carries `In-Reply-To`/`References` is threaded by those headers
 //! alone: two mails are in one thread when one's Message-ID appears in the
