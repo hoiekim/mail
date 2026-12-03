@@ -1,4 +1,4 @@
-//! Sender alignment checks (spam/alignment.ts).
+//! Sender alignment checks.
 //!
 //! SMTP authenticates neither the `From:` header nor the envelope `MAIL FROM`,
 //! so a match on either one alone records a claim rather than an identity.

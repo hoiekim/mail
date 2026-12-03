@@ -1,5 +1,4 @@
-//! The authenticated SMTP connections this process holds, by username
-//! (`smtp-registry.ts`).
+//! The authenticated SMTP connections this process holds, by username.
 
 use std::sync::{Arc, Mutex};
 

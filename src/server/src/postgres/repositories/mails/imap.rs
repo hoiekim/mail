@@ -1,5 +1,5 @@
-//! Mail queries for the IMAP server (repositories/mails/imap.ts): counts,
-//! range reads, SEARCH, STORE, EXPUNGE and the chunked body readers.
+//! Mail queries for the IMAP server: counts, range reads, SEARCH, STORE,
+//! EXPUNGE and the chunked body readers.
 //!
 //! A mailbox argument is the raw IMAP box path for a mapped box
 //! (`INBOX/accounts/sales`, `Sent Messages/accounts/sales`, a user-created
@@ -9,8 +9,8 @@
 //! stores in `mail_mailbox_uid.mailbox`.
 //!
 //! Most of these absorb a database fault: they log it and answer as if the
-//! mailbox were empty, as the Bun server does. `expunge_mails_by_uid` and the
-//! chunk readers report theirs.
+//! mailbox were empty. `expunge_mails_by_uid` and the chunk readers report
+//! theirs.
 //!
 //! ```ignore
 //! let mails = get_mails_by_range(user_id, None, false, 1.0, 50.0, true, &["mail_id", "read"], None, None).await;
@@ -48,8 +48,8 @@ use crate::imap::types::{json_number, json_string, StoreOperation};
 use crate::postgres::{DbError, DbResult, Param};
 use crate::{logger, params};
 
-// Part of this module's surface in the Bun server; the definitions live
-// beside the queries that consume them.
+// Part of this module's surface; the definitions live beside the queries
+// that consume them.
 pub use super::imap_query::{build_criterion_clause, MATCH_NONE};
 
 // ---------------------------------------------------------------------------
@@ -529,10 +529,9 @@ fn to_updated_mail_flags(row: &Record) -> UpdatedMailFlags {
     }
 }
 
-/// The two range parameters of a STORE, as the Bun server binds them.
-/// `build_set_mail_flags_queries` takes integers; a wire number outside their
-/// range has to reach PostgreSQL the way JavaScript prints it, so the STORE
-/// fails there exactly as it does for the Bun server.
+/// The two range parameters of a STORE. `build_set_mail_flags_queries` takes
+/// integers; a wire number outside their range reaches PostgreSQL the way
+/// JavaScript prints it, and the STORE fails there. Kept as is on purpose.
 fn store_range_params(start: f64, end: f64, use_uid: bool) -> [Param; 2] {
     if use_uid {
         [Param::from(start), Param::from(end)]
@@ -919,10 +918,9 @@ mod tests {
     const MAIL: &str = "22222222-2222-4222-8222-222222222222";
     const OTHER_MAIL: &str = "33333333-3333-4333-8333-333333333333";
 
-    // imap.test.ts — "STORE operation types"
+    // STORE operation types
     //
-    // The Bun test simulates the clause on a row of flags; here the clause
-    // itself is applied.
+    // The clause itself is applied to a row of flags.
 
     #[derive(Debug, Clone, Copy, PartialEq)]
     struct Flags {
@@ -1031,7 +1029,7 @@ mod tests {
         assert!(result.read);
     }
 
-    // imap.test.ts — "buildFlagSetClause — empty/unknown-only STORE is a no-op (#671)"
+    // build_flag_set_clause — empty/unknown-only STORE is a no-op (#671)
 
     #[test]
     fn returns_nothing_for_add_or_remove_with_an_empty_flag_list() {
@@ -1084,7 +1082,7 @@ mod tests {
         assert_eq!(StoreOperationType::parse("FLAGS.SILENT"), None);
     }
 
-    // imap.test.ts — "setMailFlags — no-op STORE skips the UPDATE (#671)"
+    // set_mail_flags — no-op STORE skips the UPDATE (#671)
 
     fn flag_row(uid: i64, modseq: i64) -> Value {
         json!({ "mail_id": MAIL, "uid": uid, "read": true, "saved": false, "deleted": false, "draft": false, "answered": true, "modseq": modseq })
@@ -1209,7 +1207,7 @@ mod tests {
         assert_eq!(result, SetMailFlagsResult::default());
     }
 
-    // pg-text-chunks.test.ts — "pageByCodePoints reassembles the column exactly (#765)"
+    // page_by_code_points reassembles the column exactly (#765)
 
     /// `SUBSTRING(col FROM offset FOR take)` over a string: 1-indexed,
     /// counting characters, empty once the offset is past the end.

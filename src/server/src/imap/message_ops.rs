@@ -1,5 +1,5 @@
-//! Message operations (imap/message-ops.ts): FETCH, SEARCH, STORE, COPY,
-//! MOVE, APPEND and EXPUNGE, and the mailbox reads IDLE notifications make.
+//! Message operations: FETCH, SEARCH, STORE, COPY, MOVE, APPEND and EXPUNGE,
+//! and the mailbox reads IDLE notifications make.
 //!
 //! Every command resolves its sequence set against the session's mapping,
 //! reads and writes through the [`Store`], and answers on the session.

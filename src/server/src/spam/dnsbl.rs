@@ -1,4 +1,4 @@
-//! DNS blocklist lookups (spam/dnsbl.ts).
+//! DNS blocklist lookups.
 //!
 //! Layer 1: the connecting address is looked up in DNS blocklists. A listing
 //! marks a known spam source.
@@ -213,8 +213,7 @@ pub trait DnsLookup: Send + Sync {
 //
 // A verdict depends on more than the DNS answer: on which name server was
 // asked, on how long it was given, on whether an earlier answer was reused.
-// The Bun server left all of that to its runtime's resolver (c-ares, as Bun
-// builds and drives it), so that resolver's conduct is reproduced here.
+// The resolver's conduct is therefore pinned:
 // `tests/golden/spam/resolver.json` records it against scripted name servers
 // and `tests/spam_golden.rs` replays the record to this code. In short:
 //
@@ -271,8 +270,7 @@ struct LatencyBucket {
     previous_total_ms: u64,
 }
 
-/// A name server's response times, kept the way the Bun server's resolver
-/// keeps them.
+/// A name server's response times.
 #[derive(Debug, Clone, Copy, Default)]
 struct Latency {
     buckets: [LatencyBucket; 5],
@@ -537,9 +535,9 @@ impl Resolver {
     }
 }
 
-/// The code Node's resolver has for a response code. Bun's reads the
-/// remaining codes of the header's four bits as a failed server from 12 up,
-/// and below that as an answer that happens to hold no address.
+/// The code Node's resolver has for a response code. The remaining codes of
+/// the header's four bits read as a failed server from 12 up, and below that
+/// as an answer that happens to hold no address.
 fn response_code_name(code: ResponseCode) -> &'static str {
     match code {
         ResponseCode::NXDomain => "ENOTFOUND",
@@ -573,8 +571,8 @@ fn transport_code(error: &ResolveError) -> Option<&'static str> {
 }
 
 /// `options timeout:N` of resolv.conf or of `RES_OPTIONS`, in milliseconds;
-/// the default when neither sets one. (`attempts` is not read: the Bun
-/// server's resolver sends four times whatever it says.)
+/// the default when neither sets one. (`attempts` is not read: a question is
+/// sent [`TRIES`] times whatever it says.)
 fn configured_timeout_ms() -> u64 {
     let resolv_conf = std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
     let from_file = resolv_conf
@@ -592,8 +590,8 @@ fn configured_timeout_ms() -> u64 {
     }
 }
 
-/// DNS over the network, through the system's name servers, asked the way
-/// the Bun server's resolver asks them (see the notes above).
+/// DNS over the network, through the system's name servers, asked as the
+/// notes above describe.
 pub struct SystemDnsLookup {
     resolver: Arc<Resolver>,
 }
@@ -634,12 +632,12 @@ impl SystemDnsLookup {
     }
 }
 
-/// The characters the Bun server's resolver accepts in a name.
+/// The characters the resolver accepts in a name.
 fn is_hostname_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'/' | b'*')
 }
 
-/// The labels the Bun server's resolver puts on the wire for a name, or
+/// The labels the resolver puts on the wire for a name, or
 /// `None` for a name it refuses to ask: an empty label, a label over 63
 /// bytes, a name over 255 characters, or a character outside
 /// `[A-Za-z0-9-._/*]`. A backslash escapes the next character, or three
@@ -692,10 +690,10 @@ impl DnsLookup for SystemDnsLookup {
     fn resolve4<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Vec<String>, DnsLookupError>> {
         Box::pin(async move {
             let Some(labels) = wire_labels(name) else {
-                // The Bun server's resolver reports a name it cannot ask as not
-                // found, which the blocklist check reads as "not listed". A
-                // malformed blocklist hostname therefore clears every address
-                // there, and has to here.
+                // A name the resolver cannot ask is reported as not found,
+                // which the blocklist check reads as "not listed". A
+                // malformed blocklist hostname therefore clears every
+                // address; kept as is on purpose.
                 return Err(DnsLookupError::new(Some("ENOTFOUND"), format!("queryA ENOTFOUND {name}")));
             };
             let key = labels
@@ -707,8 +705,8 @@ impl DnsLookup for SystemDnsLookup {
                 return outcome;
             }
             // Absolute, so no search list ever applies. A name of 254 or 255
-            // characters is one the Bun server's resolver sends although DNS
-            // has no room for it; this one will not.
+            // characters passes `wire_labels` although DNS has no room for
+            // it; it is not sent.
             let mut query =
                 Name::from_labels(labels).map_err(|error| DnsLookupError::new(None, error.to_string()))?;
             query.set_fqdn(true);
@@ -870,9 +868,9 @@ mod tests {
         }
     }
 
-    // The next three reach the network, as they do in the Bun suite. Each
-    // uses a resolver of its own: a test's runtime ends with the test, and a
-    // shared resolver would keep sockets that belong to an ended one.
+    // The next three reach the network. Each uses a resolver of its own: a
+    // test's runtime ends with the test, and a shared resolver would keep
+    // sockets that belong to an ended one.
 
     #[tokio::test]
     async fn uses_the_default_dnsbls_on_a_public_address() {
@@ -1131,7 +1129,7 @@ mod tests {
         );
     }
 
-    // --- Beyond the TypeScript suite: the lookup seam and the resolver ---
+    // --- The lookup seam and the resolver ---
 
     /// Answers by query name and records what was asked.
     #[derive(Default)]
@@ -1237,8 +1235,8 @@ mod tests {
     }
 
     #[test]
-    fn names_go_on_the_wire_as_the_bun_servers_resolver_puts_them() {
-        // Observed from Bun's resolver against a name server that logs its questions.
+    fn names_go_on_the_wire_as_the_resolver_puts_them() {
+        // Recorded against a name server that logs its questions.
         let labels = |name: &str| {
             wire_labels(name).map(|labels| {
                 labels.iter().map(|label| String::from_utf8_lossy(label).to_string()).collect::<Vec<_>>()
@@ -1315,8 +1313,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_name_that_cannot_be_asked_reads_as_not_listed() {
-        // What the Bun server does with a malformed blocklist hostname: its
-        // resolver reports ENOTFOUND without asking anyone.
+        // A malformed blocklist hostname is reported as ENOTFOUND without
+        // asking anyone.
         let lookup = SystemDnsLookup::with_name_servers(&["127.0.0.1:9".parse().unwrap()]);
         for hostname in ["bad..test", "has space.test", "bücher.test"] {
             let error = lookup.resolve4(&format!("7.100.51.198.{hostname}")).await.unwrap_err();
@@ -1339,8 +1337,8 @@ mod tests {
 
     #[test]
     fn a_name_server_is_given_five_times_its_average_response_time() {
-        // The waits Bun's resolver was measured to give a server that had
-        // answered in so many milliseconds, before moving on from its silence.
+        // The waits a server that had answered in so many milliseconds is
+        // given, before the resolver moves on from its silence.
         let server = NameServer::new("127.0.0.1:9".parse().unwrap());
         let wait = |server: &NameServer| server.wait(DEFAULT_TIMEOUT_MS, 0, 0).as_millis();
         // Never heard from, or heard from twice: the default.

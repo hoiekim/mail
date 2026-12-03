@@ -1,16 +1,14 @@
-//! Tests of the connection driver: handler-literal, handler-literal-cap,
-//! handler-literal-chain-pacing, handler-append-spool, handler-throttle,
-//! handler-serial-drain, handler-idle, handler-socket-error,
-//! handler-command-diag, starttls-pipelining and session-close-flush.
+//! Tests of the connection driver: literals and their ceilings, the APPEND
+//! spool, command bursts, one command at a time, IDLE, socket errors, the
+//! per-command diagnostic, STARTTLS pipelining and the final flush.
 //!
 //! A connection runs over an in-memory duplex stream, with a dispatch that
 //! records each parsed command instead of (or before) running it. What the
-//! Bun fixtures read off a mock socket's `writes` is read here off the
-//! client end of the stream.
+//! server writes is read off the client end of the stream.
 //!
-//! Where the Bun handler pauses its socket, this one stops reading: a fixture
-//! sees that as the client's writes no longer being taken, so those tests
-//! run over a small stream and watch how much a background writer got in.
+//! When the handler stops reading, a fixture sees the client's writes no
+//! longer being taken, so those tests run over a small stream and watch how
+//! much a background writer got in.
 
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -385,7 +383,7 @@ const TRACE_LINE_CAP: usize = 512;
 const TAG_CAP: usize = 128;
 
 // ---------------------------------------------------------------------------
-// Literal continuation (handler-literal.test.ts)
+// Literal continuation
 // ---------------------------------------------------------------------------
 
 mod literal_continuation {
@@ -800,7 +798,7 @@ mod literal_continuation {
 }
 
 // ---------------------------------------------------------------------------
-// Credential logging (handler-literal.test.ts)
+// Credential logging
 // ---------------------------------------------------------------------------
 
 mod credential_logging {
@@ -843,8 +841,8 @@ mod credential_logging {
 
     // A credential that non-conformant framing strands on a line of its own is
     // a bare astring, with no LOGIN prefix for the anchored redactor to key
-    // on, so it reaches the journal and the wire verbatim. Pinned as the Bun
-    // server has it.
+    // on, so it reaches the journal and the wire verbatim. Pinned so that a
+    // change to it is deliberate.
     #[tokio::test]
     async fn leaves_a_credential_stranded_on_its_own_line_un_redacted() {
         let wire = Wire::open(Recorder::default()).await;
@@ -857,7 +855,7 @@ mod credential_logging {
 }
 
 // ---------------------------------------------------------------------------
-// Literal ceilings (handler-literal-cap.test.ts)
+// Literal ceilings
 // ---------------------------------------------------------------------------
 
 fn toobig(tag: &str, cap: usize) -> String {
@@ -1247,7 +1245,7 @@ mod literal_ceiling {
 }
 
 // ---------------------------------------------------------------------------
-// Unread command text (handler-literal-cap.test.ts)
+// Unread command text
 // ---------------------------------------------------------------------------
 
 /// The stream size the reading-stops tests run over: small, so a server
@@ -1423,7 +1421,7 @@ mod unread_command_text_ceiling {
 }
 
 // ---------------------------------------------------------------------------
-// The literal chain (handler-literal-cap.test.ts)
+// The literal chain
 // ---------------------------------------------------------------------------
 
 mod literal_chain_ceiling {
@@ -1548,7 +1546,7 @@ mod literal_chain_ceiling {
 }
 
 // ---------------------------------------------------------------------------
-// A pipelined literal declaration (handler-literal-cap.test.ts)
+// A pipelined literal declaration
 // ---------------------------------------------------------------------------
 
 mod pipelined_literal_declaration {
@@ -1589,7 +1587,7 @@ mod pipelined_literal_declaration {
 }
 
 // ---------------------------------------------------------------------------
-// Chained literal pacing (handler-literal-chain-pacing.test.ts)
+// Chained literal pacing
 // ---------------------------------------------------------------------------
 
 mod chained_literal_pacing {
@@ -1654,7 +1652,7 @@ mod chained_literal_pacing {
 }
 
 // ---------------------------------------------------------------------------
-// The APPEND literal spool (handler-append-spool.test.ts)
+// The APPEND literal spool
 // ---------------------------------------------------------------------------
 
 mod append_literal_spool {
@@ -1948,7 +1946,7 @@ mod append_literal_spool {
 }
 
 // ---------------------------------------------------------------------------
-// Command bursts (handler-throttle.test.ts)
+// Command bursts
 // ---------------------------------------------------------------------------
 
 mod command_bursts {
@@ -2008,7 +2006,7 @@ mod command_bursts {
 }
 
 // ---------------------------------------------------------------------------
-// One command at a time (handler-serial-drain.test.ts)
+// One command at a time
 // ---------------------------------------------------------------------------
 
 mod serial_drain {
@@ -2058,7 +2056,7 @@ mod serial_drain {
 }
 
 // ---------------------------------------------------------------------------
-// IDLE on the wire (handler-idle.test.ts)
+// IDLE on the wire
 // ---------------------------------------------------------------------------
 
 mod idle_done {
@@ -2148,7 +2146,7 @@ mod idle_done {
 }
 
 // ---------------------------------------------------------------------------
-// Socket errors (handler-socket-error.test.ts)
+// Socket errors
 // ---------------------------------------------------------------------------
 
 mod socket_errors {
@@ -2184,7 +2182,7 @@ mod socket_errors {
                 "{reason}"
             );
         }
-        // The OpenSSL wording the Bun server matches on.
+        // The same alert in upper-case, underscored wording.
         let openssl = io::Error::other("error:10000412:SSL routines:OPENSSL_internal:SSLV3_ALERT_BAD_CERTIFICATE");
         assert!(is_peer_cert_rejection(&openssl));
     }
@@ -2201,7 +2199,7 @@ mod socket_errors {
 }
 
 // ---------------------------------------------------------------------------
-// The per-command diagnostic (handler-command-diag.test.ts)
+// The per-command diagnostic
 // ---------------------------------------------------------------------------
 
 mod command_diagnostic {
@@ -2309,7 +2307,6 @@ mod command_diagnostic {
 
 // ---------------------------------------------------------------------------
 // A final BYE on a connection whose peer stopped reading
-// (session-close-flush.test.ts)
 // ---------------------------------------------------------------------------
 
 mod close_flush {
@@ -2463,8 +2460,7 @@ mod close_flush {
 }
 
 // ---------------------------------------------------------------------------
-// STARTTLS (starttls-pipelining.test.ts, and the STARTTLS cases of
-// proxy.test.ts and shutdown.test.ts)
+// STARTTLS, with pipelining, behind a proxy and at shutdown
 // ---------------------------------------------------------------------------
 
 mod starttls_pipelining {
@@ -2646,7 +2642,7 @@ mod starttls_pipelining {
 }
 
 // ---------------------------------------------------------------------------
-// The AUTHENTICATE continuation line (auth.test.ts)
+// The AUTHENTICATE continuation line
 // ---------------------------------------------------------------------------
 
 mod sasl_continuation_line {
@@ -2704,7 +2700,7 @@ mod sasl_continuation_line {
 }
 
 // ---------------------------------------------------------------------------
-// The command budget, wired (command-budget-wiring.test.ts)
+// The command budget, wired
 // ---------------------------------------------------------------------------
 
 mod command_budget_wiring {

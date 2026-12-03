@@ -1,4 +1,4 @@
-//! STORE arguments (imap/parsers/store-parsers.ts), and COPY and MOVE.
+//! STORE arguments, and COPY and MOVE.
 
 use super::primitive_parsers::{
     parse_atom, parse_flag, parse_modifier_group, parse_sequence_set, parse_string, peek_is, skip_whitespace,

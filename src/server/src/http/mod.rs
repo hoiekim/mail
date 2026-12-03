@@ -215,9 +215,9 @@ impl HttpApp {
                     Ok(response) => response,
                     Err(error) => failed(Some(req.session.session_id()), &error),
                 };
-                // A body the route never read is read out before the answer,
-                // as the Bun server does: closing on a client that is still
-                // sending would reset the connection under its reply.
+                // A body the route never read is read out before the answer:
+                // closing on a client that is still sending would reset the
+                // connection under its reply.
                 drain_unread(std::mem::replace(&mut req.raw, RawBody::Taken)).await;
                 (response, req.session)
             }
@@ -296,11 +296,10 @@ enum ByteRange {
     Partial { start: u64, end: u64 },
 }
 
-/// Reads a `Range` header the way the Bun server's own file serving does:
-/// one range of the form `bytes=a-b`, `bytes=a-` or `bytes=-n`, the unit in
-/// any letter case, spaces and tabs allowed between the parts, the numbers
-/// plain digits that fit 64 bits. Anything else, several ranges included, is
-/// not a range request at all.
+/// Reads a `Range` header: one range of the form `bytes=a-b`, `bytes=a-` or
+/// `bytes=-n`, the unit in any letter case, spaces and tabs allowed between
+/// the parts, the numbers plain digits that fit 64 bits. Anything else,
+/// several ranges included, is not a range request at all.
 fn parse_range(header: &str, size: u64) -> ByteRange {
     let bytes = header.as_bytes();
     let mut at = 0;
@@ -371,8 +370,8 @@ fn parse_range(header: &str, size: u64) -> ByteRange {
     }
 }
 
-/// Whether a browser shows a body of this type itself. The Bun server offers
-/// every other file body as a download by naming it in `Content-Disposition`.
+/// Whether a browser shows a body of this type itself. Every other file body
+/// is offered as a download by naming it in `Content-Disposition`.
 fn is_viewable_type(content_type: &str) -> bool {
     let essence = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
     match essence.split_once('/') {
@@ -382,10 +381,10 @@ fn is_viewable_type(content_type: &str) -> bool {
     }
 }
 
-/// `filename="<base name>"` for a file body that is not viewable, as the Bun
-/// server adds it. A name that would break the header (a quote, a line
-/// break) gets none; nor does one this server's HTTP library cannot send (a
-/// control character, or bytes that are not UTF-8).
+/// `filename="<base name>"` for a file body that is not viewable. A name that
+/// would break the header (a quote, a line break) gets none; nor does one
+/// this server's HTTP library cannot send (a control character, or bytes that
+/// are not UTF-8).
 fn content_disposition(path: &std::path::Path, content_type: Option<&str>) -> Option<String> {
     let content_type = content_type.unwrap_or_else(|| static_files::content_type_of(path));
     if is_viewable_type(content_type) {
@@ -396,9 +395,9 @@ fn content_disposition(path: &std::path::Path, content_type: Option<&str>) -> Op
     (!name.is_empty() && sendable).then(|| format!("filename=\"{name}\""))
 }
 
-/// Bodies built in pieces are streamed: below this many bytes the Bun server
-/// has the whole body before it writes anything and sends its length, from
-/// here on it sends chunks and no length.
+/// Bodies built in pieces are streamed: below this many bytes the server has
+/// the whole body before it writes anything and sends its length, from here
+/// on it sends chunks and no length.
 const STREAM_BUFFER_BYTES: u64 = 256;
 
 fn full(bytes: Bytes) -> WireBody {
@@ -539,8 +538,8 @@ async fn into_wire(request: &WireRequest<'_>, mut response: Response) -> hyper::
     })
 }
 
-/// The request methods the Bun server's HTTP parser knows. A request with
-/// any other is not answered at all: the connection is closed.
+/// The request methods the server knows, kept as is. A request with any
+/// other is not answered at all: the connection is closed.
 const KNOWN_METHODS: [&str; 35] = [
     "ACL", "BIND", "CHECKOUT", "CONNECT", "COPY", "DELETE", "GET", "HEAD", "LINK", "LOCK", "M-SEARCH", "MERGE",
     "MKACTIVITY", "MKCALENDAR", "MKCOL", "MOVE", "NOTIFY", "OPTIONS", "PATCH", "POST", "PROPFIND", "PROPPATCH",
@@ -560,7 +559,7 @@ impl std::fmt::Display for UnknownMethod {
 
 impl std::error::Error for UnknownMethod {}
 
-/// The request's headers as the Bun server's `Headers` object presents them:
+/// The request's headers as a Fetch API `Headers` object presents them:
 /// the lines of a repeated header are one value, joined with `, ` — or with
 /// `; ` for `Cookie`.
 fn joined_headers(headers: &http::HeaderMap) -> http::HeaderMap {
@@ -602,7 +601,7 @@ async fn serve(
         return Ok(response);
     }
     // A declared body past the largest the server reads is refused before
-    // any of it is read, as the Bun server's `maxRequestBodySize` refuses it.
+    // any of it is read.
     let declared = parts.headers.get(http::header::CONTENT_LENGTH).and_then(|value| value.to_str().ok());
     let declared = declared.and_then(|value| value.trim().parse::<u64>().ok());
     if declared.is_some_and(|length| length > upload::MAX_REQUEST_BODY_SIZE) {
@@ -716,7 +715,7 @@ mod tests {
     }
 
     #[test]
-    fn ranges_as_the_bun_server_reads_them() {
+    fn reads_a_range_header_leniently() {
         // The unit in any letter case, blanks between the parts.
         for header in ["BYTES=1-2", "Bytes=1-2", "bytes = 1 - 2", "bytes=\t1-2", "bytes=1 -2", "bytes=1- 2", " bytes=1-2 ", "bytes=01-02"] {
             assert!(matches!(parse_range(header, 10), ByteRange::Partial { start: 1, end: 2 }), "{header:?}");

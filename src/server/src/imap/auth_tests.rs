@@ -1,4 +1,4 @@
-//! Tests of LOGIN and AUTHENTICATE PLAIN (auth.test.ts), against a fake
+//! Tests of LOGIN and AUTHENTICATE PLAIN, against a fake
 //! connection and a fake credential backend.
 //!
 //! The assertions are on the exact wire line: the status word and the
@@ -308,8 +308,7 @@ mod handle_authenticate {
     fn decodes_base64_the_way_buffer_from_does() {
         // Characters outside the alphabet are skipped, the URL-safe alphabet
         // is accepted, `=` ends the data, a partial group keeps its octets.
-        // The expected octets are what Bun's `Buffer.from(text, "base64")`
-        // gives.
+        // The expected octets are what `Buffer.from(text, "base64")` gives.
         assert_eq!(decode_base64_lenient("AGFsaWNlAHB3"), b"\0alice\0pw");
         assert_eq!(decode_base64_lenient("YW Jj\nZGVm"), b"abcdef");
         assert_eq!(decode_base64_lenient("YWJj*ZGVm"), b"abcdef");
@@ -370,7 +369,7 @@ mod handle_login {
         let _ = login("B4", &["admin", "\"hunter2\""], &backend).await;
 
         assert!(backend.called(|call| *call == Call::GetUser("admin".into())));
-        // One pair of surrounding quotes comes off, as the Bun server's
+        // One pair of surrounding quotes comes off, and only one, as
         // `replace(/^"(.*)"$/, "$1")` takes it off.
         let compared = backend.compared();
         assert_eq!(compared.len(), 1);

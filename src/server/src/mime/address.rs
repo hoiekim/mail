@@ -1,4 +1,4 @@
-//! RFC 5322 address lists (mime/address.ts).
+//! RFC 5322 address lists.
 
 use serde::{Deserialize, Serialize};
 

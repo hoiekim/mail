@@ -1,5 +1,5 @@
 //! `GET /headers/:account` and `GET /unified`: the mail lists, whole, paged
-//! or as a delta (http/routes/mails/get-headers.ts, get-unified-headers.ts).
+//! or as a delta.
 
 use super::list_page::{encode_list_cursor, parse_list_page_params, ListPageParams};
 use super::reader::resolve_mail_reader;

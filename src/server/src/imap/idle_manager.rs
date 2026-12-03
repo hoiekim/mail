@@ -1,4 +1,4 @@
-//! IDLE sessions waiting for mailbox changes (imap/idle-manager.ts).
+//! IDLE sessions waiting for mailbox changes.
 
 use std::collections::HashSet;
 use std::future::Future;

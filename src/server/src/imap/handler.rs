@@ -1,9 +1,7 @@
-//! One IMAP connection (imap/handler.ts): reading command lines and literals
-//! off the socket, and handing each parsed command to the session.
+//! One IMAP connection: reading command lines and literals off the socket,
+//! and handing each parsed command to the session.
 //!
-//! The Bun server appends every TCP segment to a buffer as it arrives and
-//! pauses the socket once too much is held unread. This reads only when the
-//! drain needs more, which bounds the same thing: a connection never holds
+//! This reads only when the drain needs more, so a connection never holds
 //! more than one command's worth of octets plus one read.
 
 use std::future::Future;
@@ -39,9 +37,9 @@ use crate::{js, logger, sso};
 #[path = "handler_tests.rs"]
 mod tests;
 
-/// The largest whole RFC 5322 message the process will hold at once
-/// (`lib/message-size.ts`): every surface that materializes a message shares
-/// this ceiling, SMTP DATA and the IMAP APPEND literal alike.
+/// The largest whole RFC 5322 message the process will hold at once: every
+/// surface that materializes a message shares this ceiling, SMTP DATA and the
+/// IMAP APPEND literal alike.
 pub const MAX_MESSAGE_BYTES: u64 = 35 * 1024 * 1024;
 
 /// Whether a command goes through the global command budget.

@@ -1,4 +1,4 @@
-//! The OpenID Connect provider client (auth-client.ts).
+//! The OpenID Connect provider client.
 //!
 //! The app side of single sign-on. It speaks the standard parts (discovery,
 //! the code flow with PKCE, JWKS) to any OpenID Connect provider, plus the
@@ -1144,10 +1144,9 @@ impl AuthClient {
     }
 }
 
-/// Names `Object.prototype` gives every JavaScript object. The Bun server
-/// looks an event type up in a plain object, so these names find something
-/// that is not a list of fields and the event fails as a server fault rather
-/// than being acknowledged as unknown.
+/// Names `Object.prototype` gives every JavaScript object. An event type with
+/// one of these names fails as a server fault rather than being acknowledged
+/// as unknown; kept as is on purpose.
 const OBJECT_PROTOTYPE_NAMES: [&str; 12] = [
     "constructor",
     "hasOwnProperty",
@@ -1676,7 +1675,7 @@ mod tests {
     }
 
     #[test]
-    fn event_types_named_like_object_members_are_a_fault_as_they_are_for_bun() {
+    fn event_types_named_like_object_members_are_a_fault() {
         assert_eq!(event_fields("session.ended"), Ok(Some(&["sid"][..])));
         assert_eq!(event_fields("something.new"), Ok(None));
         assert!(matches!(event_fields("constructor"), Err(AuthError::Other(_))));

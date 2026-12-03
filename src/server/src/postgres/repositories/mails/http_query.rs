@@ -1,6 +1,6 @@
 //! Every SQL statement the HTTP mail reads issue, built with no pool
 //! involved so the emitted string and its bound parameters can be asserted
-//! directly (repositories/mails/http-query.ts).
+//! directly.
 //!
 //! ```ignore
 //! let PreparedQuery { sql, values } = build_mail_headers_query(user_id, address, &options, None);

@@ -1,4 +1,4 @@
-//! HTML character references (mails/entities.ts).
+//! HTML character references.
 //!
 //! Decoding for text content, following the HTML parsing rules: named
 //! references with a semicolon, the legacy names that also decode without one

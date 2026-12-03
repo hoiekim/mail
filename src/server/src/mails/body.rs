@@ -1,4 +1,4 @@
-//! One mail's body for the viewer (mails/body.ts).
+//! One mail's body for the viewer.
 
 use serde_json::{Map, Value};
 

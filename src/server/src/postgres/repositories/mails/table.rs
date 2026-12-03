@@ -1,9 +1,8 @@
-//! Statement builders and the table wrapper the mail and mailbox
-//! repositories write through: the parts of `postgres/database.ts` and
-//! `models/base.ts` (`Table`) those repositories use.
+//! Statement builders and the table wrapper (`Table`) the mail and mailbox
+//! repositories write through.
 //!
 //! The builders are pure, so the SQL text and the bound parameters can be
-//! compared with what the Bun server issues.
+//! compared with what the golden fixtures record.
 //!
 //! ```ignore
 //! let rows = mails_table()
@@ -611,7 +610,7 @@ mod tests {
         resolve_mutation_filters(method, filters).expect_err("the filters are refused").message
     }
 
-    // models.test.ts — "resolveMutationFilters rejects an undefined filter value"
+    // resolve_mutation_filters rejects an undefined filter value
 
     #[test]
     fn refuses_rather_than_dropping_the_predicate_and_widening_the_statement() {
@@ -648,7 +647,7 @@ mod tests {
         assert!(refusal("deleteWhere", &[]).contains("deleteWhere requires at least one filter"));
     }
 
-    // models.test.ts — "resolveMutationFilters keeps every legitimate filter shape"
+    // resolve_mutation_filters keeps every legitimate filter shape
 
     #[test]
     fn accepts_the_scoped_id_and_owner_case() {
@@ -714,7 +713,7 @@ mod tests {
         assert_eq!(clauses.values.len(), 4);
     }
 
-    // models.test.ts — "Table wires both mutation builders through the guard"
+    // Table wires both mutation builders through the guard
 
     #[tokio::test]
     async fn update_where_and_delete_where_both_run_the_guard_before_any_statement() {

@@ -1,8 +1,6 @@
-//! The content type the Bun server gives a file, by extension.
+//! The content type a file is served with, by extension.
 //!
-//! Recorded from the Bun runtime the TypeScript server ran on: every
-//! extension it knew, asked through `Bun.file(name).type`. Edited by hand
-//! now, together with `tests/golden/fixtures/mime-types.json`.
+//! Edited by hand, together with `tests/golden/fixtures/mime-types.json`.
 
 /// `(extension, content type)`, sorted by extension for binary search.
 #[rustfmt::skip]

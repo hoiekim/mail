@@ -1,6 +1,5 @@
-//! The SELECT / UPDATE pair one IMAP STORE runs
-//! (repositories/mails/set-flags-query.ts), built without touching the pool
-//! so the parameter numbering can be asserted directly.
+//! The SELECT / UPDATE pair one IMAP STORE runs, built without touching the
+//! pool so the parameter numbering can be asserted directly.
 //!
 //! ```ignore
 //! let queries = build_set_mail_flags_queries(user_id, mailbox, sent, start, end, true, "read = TRUE", false, None);
@@ -270,7 +269,7 @@ mod tests {
         &sql[sql.find(" FROM ").expect("the statement has a FROM")..]
     }
 
-    // set-flags-query.test.ts — "the emitted match"
+    // the emitted match
 
     #[test]
     fn never_addresses_expunged_mail() {
@@ -315,7 +314,7 @@ mod tests {
         }
     }
 
-    // set-flags-query.test.ts — "the emitted range"
+    // the emitted range
 
     #[test]
     fn slices_the_one_based_range_as_offset_limit() {
@@ -354,7 +353,7 @@ mod tests {
         }
     }
 
-    // set-flags-query.test.ts — "placeholder numbering"
+    // placeholder numbering
 
     #[test]
     fn numbers_the_match_contiguously_from_one() {

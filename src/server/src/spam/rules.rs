@@ -1,9 +1,9 @@
-//! Rule-based spam scoring (spam/rules.ts).
+//! Rule-based spam scoring.
 //!
 //! Layer 2: configurable rules over the mail's content and headers. Every
-//! comparison here is on text the Bun server lowercases with
-//! `String.prototype.toLowerCase`; `str::to_lowercase` applies the same
-//! Unicode mappings, which `tests/spam_golden.rs` holds it to.
+//! comparison here is on lowercased text; `str::to_lowercase` applies the
+//! same Unicode mappings as JavaScript's `String.prototype.toLowerCase`,
+//! which `tests/spam_golden.rs` holds it to.
 
 use std::borrow::Cow;
 use std::sync::LazyLock;
@@ -439,8 +439,6 @@ mod tests {
         assert_eq!(result.score, 0);
         assert!(result.matched_rules.is_empty());
     }
-
-    // Beyond the TypeScript suite: the seams this port adds.
 
     #[test]
     fn a_failing_rule_is_skipped_and_the_others_still_run() {

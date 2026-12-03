@@ -1,4 +1,4 @@
-//! APPEND arguments (imap/parsers/append-parser.ts).
+//! APPEND arguments.
 
 use super::primitive_parsers::{parse_flag, parse_message_literal, parse_string, skip_whitespace};
 use crate::imap::types::{AppendRequest, ImapRequest, ParseContext, ParseResult};

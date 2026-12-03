@@ -1,5 +1,4 @@
-//! Which of an owner's mail rows belong to one of their domains
-//! (repositories/mails/domain-scope.ts).
+//! Which of an owner's mail rows belong to one of their domains.
 //!
 //! A domain's mail is stored with its owner, beside the mail of the owner's
 //! other domains, so reading one domain (a viewer of it, or a login scoped to

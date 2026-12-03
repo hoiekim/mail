@@ -1,4 +1,4 @@
-//! FETCH data items (imap/parsers/fetch-parsers.ts).
+//! FETCH data items.
 
 use super::primitive_parsers::{parse_atom, parse_modifier_group, parse_sequence_set, peek, peek_is, skip_whitespace};
 use crate::imap::types::{
@@ -196,7 +196,7 @@ fn match_partial(remainder: &str) -> Option<PartialRange> {
 /// Parses a `BODY…` expression, already upper-cased up to its first space.
 ///
 /// Anything after the section that is not a well-formed `<start.length>` is
-/// ignored, as the Bun parser ignores it.
+/// ignored.
 pub fn parse_body_fetch(body_expr: &str) -> ParseResult<FetchDataItem> {
     // Bare `BODY` is the non-extensible form of BODYSTRUCTURE (RFC 3501
     // §6.4.5): a structure line, not content, and it never sets \Seen.

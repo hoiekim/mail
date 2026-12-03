@@ -1,5 +1,5 @@
-//! The mailboxes table (repositories/mailboxes.ts, models/mailbox.ts): the
-//! boxes a user created over IMAP, beside the views the server derives.
+//! The mailboxes table: the boxes a user created over IMAP, beside the views
+//! the server derives.
 //!
 //! ```ignore
 //! match create_mailbox(&CreateMailboxInput { user_id, name: "Archive".into(), ..Default::default() }).await? {
@@ -145,8 +145,8 @@ impl MailboxModel {
     }
 }
 
-/// `a.localeCompare(b)`: the Bun server's default locale is `en-US`, whose
-/// collation is the CLDR root order at its default (tertiary) strength.
+/// `a.localeCompare(b)` in the `en-US` locale, whose collation is the CLDR
+/// root order at its default (tertiary) strength.
 pub fn locale_compare(a: &str, b: &str) -> Ordering {
     static COLLATOR: OnceLock<CollatorBorrowed<'static>> = OnceLock::new();
     COLLATOR
@@ -349,7 +349,7 @@ mod tests {
         MailboxModel::from_value(&mailbox_data(overrides))
     }
 
-    // models.test.ts — "MailboxModel construction"
+    // MailboxModel construction
 
     #[test]
     fn constructs_from_valid_data() {
@@ -380,7 +380,7 @@ mod tests {
         assert!(mailbox(json!({ "subscribed": "true" })).is_err());
     }
 
-    // models.test.ts — "MailboxModel.toJSON"
+    // MailboxModel::to_json
 
     #[test]
     fn json_returns_all_expected_fields() {
@@ -461,7 +461,7 @@ mod tests {
     }
 
     #[test]
-    fn names_sort_the_way_the_bun_server_lists_them() {
+    fn names_sort_in_en_us_collation_order() {
         let mut names = vec!["work", "Archive", "archive", "Zebra", "étoile", "10", "9", "_x", "Etoile"];
         names.sort_by(|a, b| locale_compare(a, b));
         assert_eq!(names, vec!["_x", "10", "9", "archive", "Archive", "Etoile", "étoile", "work", "Zebra"]);

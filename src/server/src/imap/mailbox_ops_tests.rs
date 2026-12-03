@@ -1,12 +1,9 @@
-//! LIST / LSUB and the guards that answer before the store
-//! (mailbox-list, mailbox-lsub-subscription, utility-mailboxes,
-//! inbox-case-insensitive and mailbox-name-limit .test.ts).
+//! LIST / LSUB and the guards that answer before the store.
 //!
-//! The Bun suites drive `listMailboxes` / `listSubscribedMailboxes` with a
-//! fake store; here the same listings go to `list_response` /
-//! `lsub_response`, the part of each command after the store read. The
-//! CREATE / DELETE / RENAME refusals run the real commands on a session: they
-//! answer before any database work, which a unit test could not reach.
+//! The listings go to `list_response` / `lsub_response`, the part of each
+//! command after the store read. The CREATE / DELETE / RENAME refusals run the
+//! real commands on a session: they answer before any database work, which a
+//! unit test could not reach.
 
 use std::time::Instant;
 
@@ -131,7 +128,7 @@ mod list_pattern_matcher {
         assert!(!matches("", "", "INBOX"));
     }
 
-    // inbox-case-insensitive.test.ts: RFC 3501 §5.1 for the pattern too.
+    // RFC 3501 §5.1: INBOX is case-insensitive in the pattern too.
     #[test]
     fn matches_any_casing_of_inbox_against_the_canonical_name() {
         assert!(matches("", "inbox", "INBOX"));
@@ -419,7 +416,7 @@ mod list_quotes_mailbox_names {
     }
 }
 
-// mailbox-lsub-subscription.test.ts
+// LSUB and subscription state
 mod lsub {
     use super::*;
 
@@ -574,7 +571,7 @@ mod lsub {
         assert!(lines.contains(&"* LSUB (\\HasChildren \\Noselect) \"/\" \"Projects/Work\"\r\n".to_string()));
     }
 
-    // A Bun oddity, pinned as the Bun suite pins it: two rows for what RFC
+    // An oddity, kept as is (clients may depend on it): two rows for what RFC
     // 3501 §5.1 calls one mailbox, `INBOX` selectable and `inbox` \Noselect.
     #[test]
     fn keeps_its_own_two_inbox_spellings_self_consistent_wrong_as_the_pair_is() {
@@ -587,7 +584,7 @@ mod lsub {
     }
 }
 
-// utility-mailboxes.test.ts: LIST attributes
+// Utility mailboxes: LIST attributes
 mod utility_attributes {
     use super::*;
 

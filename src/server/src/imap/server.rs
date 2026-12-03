@@ -1,5 +1,5 @@
-//! The IMAP listeners (imap/index.ts): the plain port, with STARTTLS when a
-//! certificate is readable, and the implicit-TLS port.
+//! The IMAP listeners: the plain port, with STARTTLS when a certificate is
+//! readable, and the implicit-TLS port.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -27,8 +27,7 @@ use crate::{env, js, logger};
 /// its handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The same for a direct client: the default the Bun server's TLS listener
-/// applies.
+/// The same for a direct client.
 const DIRECT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Connections one port serves at once. One more is closed as it arrives,
@@ -42,8 +41,7 @@ const IMAP_MAX_CONNECTIONS: u32 = 100;
 pub const IMAP_SHUTDOWN_TIMEOUT_MS: u64 = CLOSE_FLUSH_TIMEOUT_MS + 1000;
 
 /// `Number(value) || fallback`, as a port to listen on: unset, empty, zero
-/// or not a number is the fallback. A number that is no port is an error, as
-/// it is when the Bun server is told to listen on it.
+/// or not a number is the fallback. A number that is no port is an error.
 fn port_setting(value: Option<&str>, fallback: u16) -> Result<u16> {
     let Some(value) = value else {
         return Ok(fallback);
@@ -112,8 +110,8 @@ async fn accept_connection(
         let Ok(acceptor) = tls() else {
             return;
         };
-        // Bun serves this port with its own TLS listener, which picks a TLS
-        // 1.2 suite by its order; everywhere else it takes the client's.
+        // This port picks a TLS 1.2 suite by the server's order; everywhere
+        // else the client's order wins. Kept as is on purpose.
         let acceptor = acceptor.with_preference(Preference::Server);
         if let Ok(Ok(stream)) = tokio::time::timeout(DIRECT_HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
             serve(Box::new(stream), peer, true).await;
@@ -228,8 +226,7 @@ pub async fn initialize_imap() -> Result<ImapServers> {
             );
         }
         TlsCredentials::Available { .. } => {
-            // A pair that is there but is not a key pair stops the start,
-            // as it does when the Bun server builds its TLS listener.
+            // A pair that is there but is not a key pair stops the start.
             crate::tls::acceptor().context("IMAP could not load its TLS certificate")?;
             let port = get_imap_tls_port()?;
             servers.push(listen(port, Some(Arc::new(crate::tls::acceptor))).await?);

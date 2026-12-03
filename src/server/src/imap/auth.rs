@@ -1,4 +1,4 @@
-//! IMAP authentication (imap/auth.ts): LOGIN and AUTHENTICATE PLAIN.
+//! IMAP authentication: LOGIN and AUTHENTICATE PLAIN.
 //!
 //! These are free functions. They take the connection and the credential
 //! backend as parameters and return what the session should become, rather
@@ -140,7 +140,7 @@ impl AuthBackend for ServerAuthBackend {
     }
 }
 
-/// `undefined` fields are left out of a Bun log line; `null` stands for them here.
+/// A field with no value is left out of a log line; `null` stands for it here.
 trait WithoutNulls {
     fn without_nulls(self) -> Self;
 }

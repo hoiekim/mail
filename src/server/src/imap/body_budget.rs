@@ -1,5 +1,4 @@
-//! The global bound on message bodies being fetched at once
-//! (imap/body-budget.ts).
+//! The global bound on message bodies being fetched at once.
 
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};

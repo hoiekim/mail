@@ -1,4 +1,4 @@
-//! Tests of the listeners: index.test.ts, proxy.test.ts and shutdown.test.ts.
+//! Tests of the listeners: their ports, the PROXY protocol and shutdown.
 
 use std::pin::Pin;
 use std::sync::Mutex;
@@ -129,7 +129,7 @@ impl AsyncWrite for HeaderInFront {
 }
 
 // ---------------------------------------------------------------------------
-// index.test.ts
+// Ports and listening
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -153,7 +153,7 @@ mod index_parsers {
 
     use super::super::super::parsers::command_parser::parse_command;
 
-    /// The parsed command as the Bun server's JSON has it, with its tag.
+    /// The parsed command as JSON, with its tag.
     fn parsed(line: &str) -> (String, Value, usize) {
         let result = parse_command(line, None);
         assert!(result.success, "{line}");
@@ -300,7 +300,7 @@ async fn the_connection_past_the_limit_is_closed_without_a_greeting() {
 }
 
 // ---------------------------------------------------------------------------
-// proxy.test.ts
+// The PROXY protocol
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -442,7 +442,7 @@ async fn an_implicit_tls_listener_serves_imap_inside_tls() {
 }
 
 // ---------------------------------------------------------------------------
-// shutdown.test.ts
+// Shutdown
 // ---------------------------------------------------------------------------
 
 #[tokio::test]

@@ -1,9 +1,7 @@
 //! The schema this server creates and maintains.
 //!
-//! `schema.json` holds the statements, recorded from the Bun server's table
-//! definitions when this server replaced it and edited by hand since (see
-//! `README.md`). Its two hashes are what a boot compares with the
-//! `schema_meta` markers.
+//! `schema.json` holds the statements, edited by hand (see `README.md`). Its
+//! two hashes are what a boot compares with the `schema_meta` markers.
 
 use std::sync::OnceLock;
 

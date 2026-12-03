@@ -1,5 +1,5 @@
 //! Storing mail: an incoming message into each local recipient's mailbox,
-//! and the sender's copy of a sent one (mails/receive.ts).
+//! and the sender's copy of a sent one.
 //!
 //! The SMTP server builds an [`IncomingMail`] from the parsed message with
 //! [`incoming_mail_from_parsed`], adds the envelope, and hands it to

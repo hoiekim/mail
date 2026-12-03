@@ -1,10 +1,11 @@
-//! The spam_allowlist table (repositories/spam_allowlists.ts, models/spam_allowlist.ts).
+//! The spam_allowlist table.
 //!
 //! Per-user allowlist entries for trusted senders. A pattern is an exact
 //! address (`user@example.com`) or a domain wildcard (`*@example.com`), stored
 //! lowercased.
 //!
-//! The statements are the Bun server's, text for text.
+//! The statements are pinned text for text by
+//! `tests/golden/spam/sql_allowlist.json`.
 
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -24,7 +25,7 @@ pub const ALLOWLIST_PATTERN_MAX_BYTES: usize = 320;
 /// user is scanned — the row count is what bounds that scan.
 pub const ALLOWLIST_COUNT_MAX: i64 = 1000;
 
-/// A row of `spam_allowlist`. Serializes as the Bun model's `toJSON()` does.
+/// A row of `spam_allowlist`. Serializes with its column names as keys.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SpamAllowlistModel {
     pub allowlist_id: String,
@@ -62,7 +63,7 @@ pub enum AddAllowlistEntryResult {
 }
 
 impl AddAllowlistEntryResult {
-    /// The Bun server's `status` discriminant: `created`, `exists`, `at_limit` or `too_long`.
+    /// The `status` discriminant: `created`, `exists`, `at_limit` or `too_long`.
     pub fn status(&self) -> &'static str {
         match self {
             AddAllowlistEntryResult::Created(_) => "created",
@@ -442,7 +443,7 @@ mod tests {
 
         #[tokio::test]
         async fn reads_a_count_the_driver_left_as_text() {
-            // The Bun suite plants the count as the string a raw driver returns.
+            // The count is planted as the string a raw driver returns.
             let db = Recorder::with(vec![
                 rows(vec![json!({ "count": "1" })]),
                 rows(vec![json!({ "count": "0" })]),
@@ -548,7 +549,7 @@ mod tests {
     }
 
     #[test]
-    fn the_model_serializes_as_the_bun_model_does() {
+    fn the_model_serializes_with_its_column_names() {
         let model = SpamAllowlistModel::from_map(created_row("u").as_object().unwrap());
         assert_eq!(
             serde_json::to_string(&model).unwrap(),
@@ -556,10 +557,9 @@ mod tests {
         );
     }
 
-    /// The statements the Bun server issued, recorded from its table object
-    /// before it was retired; the fixture is edited by hand now.
+    /// The statements, as the fixture records them; it is edited by hand.
     #[tokio::test]
-    async fn statements_match_the_bun_server_text_for_text() {
+    async fn statements_match_the_fixture_text_for_text() {
         let fixture: Value =
             serde_json::from_str(include_str!("../../../tests/golden/spam/sql_allowlist.json"))
                 .expect("the fixture is JSON");

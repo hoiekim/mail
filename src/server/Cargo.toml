@@ -74,7 +74,7 @@ hkdf = "0.12"
 aes-gcm = "0.10"
 
 # TLS for the mail listeners: the system OpenSSL, which takes the legacy
-# TLS 1.2 handshakes Bun's BoringSSL takes and rustls refuses (`tls.rs`).
+# TLS 1.2 handshakes deployed clients make and rustls refuses (`tls.rs`).
 openssl = "0.10"
 openssl-sys = "0.9"
 foreign-types = "0.3"

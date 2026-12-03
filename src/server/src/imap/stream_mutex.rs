@@ -1,4 +1,4 @@
-//! Per-key mutex for streaming a message body (imap/stream-mutex.ts).
+//! Per-key mutex for streaming a message body.
 //!
 //! IMAP clients (notably iOS Mail) pipeline several fetches of the SAME mail.
 //! Each would start its own stream of the body, all doing the same database

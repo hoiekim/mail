@@ -1,4 +1,4 @@
-//! Header parsing and RFC 2047 words (mime/header.ts).
+//! Header parsing and RFC 2047 words.
 
 use std::collections::{HashMap, HashSet};
 
@@ -88,7 +88,7 @@ fn base64_value(byte: u8) -> Option<u32> {
 
 /// `Buffer.from(text, "base64")`: both alphabets are read, anything else is
 /// skipped, `=` ends the input and a lone trailing character is dropped.
-/// Each UTF-16 code unit counts by its low byte, as Bun reads it.
+/// Each UTF-16 code unit counts by its low byte.
 fn buffer_from_base64(text: &str, out: &mut Vec<u8>) {
     let mut quantum = 0u32;
     let mut filled = 0;

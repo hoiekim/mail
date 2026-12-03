@@ -1,5 +1,4 @@
-//! How many DATA transactions may materialize a message at once
-//! (`smtp-data-budget.ts`).
+//! How many DATA transactions may materialize a message at once.
 
 use std::fmt;
 use std::future::Future;

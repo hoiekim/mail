@@ -1,6 +1,5 @@
 //! The SMTP listeners of this server: which ports open, with which options,
-//! and what becomes of the failures they report (the transport half of
-//! `smtp.ts`).
+//! and what becomes of the failures they report.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,7 +27,7 @@ pub const SMTP_MAX_CLIENTS: usize = 100;
 /// sender, so the bound costs a redelivery, never a message.
 pub const SMTP_CLOSE_TIMEOUT_MS: u64 = 5 * 1000;
 
-/// The largest message accepted (`message-size.ts`): advertised as `SIZE` and
+/// The largest message accepted: advertised as `SIZE` and
 /// enforced against a `MAIL FROM ... SIZE=` declaration.
 pub const MAX_MESSAGE_BYTES: u64 = 35 * 1024 * 1024;
 
@@ -53,7 +52,7 @@ fn asked_for_a_served_host(error: &SmtpServerError) -> bool {
     error.server_name.as_deref().is_some_and(|name| crate::domains::is_in_served_zone(name.trim_end_matches('.')))
 }
 
-/// Whether the peer refused this server's certificate (`peer-cert-rejection.ts`).
+/// Whether the peer refused this server's certificate.
 pub fn is_peer_cert_rejection(error: &SmtpServerError) -> bool {
     let text = format!("{} {}", error.reason.as_deref().unwrap_or(""), error.message).to_uppercase().replace(' ', "_");
     PEER_CERT_REJECTION_ALERTS.iter().any(|alert| text.contains(alert))
@@ -86,8 +85,8 @@ fn is_peer_drop_error(error: &SmtpServerError) -> bool {
 }
 
 // Noise from external port scanners and misconfigured clients, by what the
-// message says. The OpenSSL function names are what the Bun server matches on
-// Node; they stay so an error worded that way is treated the same here.
+// message says. The OpenSSL function names stay so that an error worded that
+// way is treated the same.
 const SUPPRESSED_MESSAGE_FRAGMENTS: [&str; 17] = [
     "tls_early_post_process_client_hello", // ClientHello stage rejections
     "tls_post_process_client_hello",       // post-ClientHello cipher/extension failures
@@ -186,7 +185,7 @@ async fn start_listener(options: SmtpServerOptions, port: u16) -> Result<SmtpSer
     });
 
     if let Err(error) = server.listen(port).await {
-        // The Bun server reports a failed listen like any other server error.
+        // A failed listen is reported like any other server error.
         report_server_error(port, secure, &SmtpServerError::from_io("listen", &error));
         unregister_smtp_server(&server);
         return Err(anyhow!(error)).with_context(|| format!("SMTP server could not listen on port {port}"));
@@ -240,9 +239,9 @@ pub async fn initialize_smtp(listeners: SmtpListeners) -> Result<Vec<SmtpServer>
             None
         }
         TlsCredentials::Available { .. } => {
-            // The Bun server builds its TLS context here and does not start
-            // with a certificate it cannot use. Each handshake then reads the
-            // certificate again, so a renewed one is served without a restart.
+            // A certificate that cannot be used stops the start. Each
+            // handshake then reads the certificate again, so a renewed one is
+            // served without a restart.
             crate::tls::acceptor().context("SMTP: the SSL certificate could not be loaded")?;
             Some(Arc::new(crate::tls::acceptor))
         }
@@ -282,7 +281,7 @@ pub async fn close_smtp_servers(servers: &[SmtpServer]) {
 
 #[cfg(test)]
 mod tests {
-    //! The cases of "registerListeners error handler" in `smtp.test.ts`.
+    //! The listeners' error handler.
 
     use super::*;
     use crate::smtp::server::HandshakeErrorMeta;
@@ -293,7 +292,7 @@ mod tests {
         SmtpServerError::new(message)
     }
 
-    /// An errno error as Bun words it: `ECONNRESET: connection reset by peer, read`.
+    /// An errno error, worded `ECONNRESET: connection reset by peer, read`.
     fn errno(code: &str, description: &str, syscall: &str) -> SmtpServerError {
         SmtpServerError {
             code: Some(code.to_string()),
@@ -361,7 +360,7 @@ mod tests {
     }
 
     #[test]
-    fn suppresses_the_alarm_for_peer_drop_errno_codes_in_buns_message_format() {
+    fn suppresses_the_alarm_for_peer_drop_errno_codes_in_the_errno_message_format() {
         for dropped in [
             errno("ETIMEDOUT", "connection timed out", "read"),
             errno("ECONNRESET", "connection reset by peer", "read"),
@@ -545,7 +544,7 @@ mod tests {
     }
 
     #[test]
-    fn sorts_what_openssl_reports_the_way_the_bun_server_does() {
+    fn sorts_what_openssl_reports() {
         // A client that speaks no TLS, or none this server shares: noise.
         let garbage = openssl_error("wrong version number");
         assert_eq!(garbage.library.as_deref(), Some("SSL routines"));

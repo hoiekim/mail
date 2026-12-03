@@ -69,8 +69,8 @@ pub async fn search_session(session_id: &str) -> Result<Option<SessionModel>, Db
 
 /// What a `cookie_secure` or `cookie_same_site` column holds: JSON text, read
 /// with `JSON.parse`. NULL and the empty string are no value at all. Text
-/// that is not JSON is a fault of the store, as it is to the Bun server,
-/// where the parse throws and the request carrying that session fails.
+/// that is not JSON is a fault of the store, and the request carrying that
+/// session fails.
 fn parse_cookie_json(column: &str, stored: Option<&str>) -> Result<Option<serde_json::Value>, DbError> {
     match stored.filter(|text| !text.is_empty()) {
         None => Ok(None),

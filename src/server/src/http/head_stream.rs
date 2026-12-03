@@ -1,6 +1,6 @@
 //! `Transfer-Encoding: chunked` on the answer to a HEAD request.
 //!
-//! The Bun server answers HEAD for a streamed body (a mail list) with
+//! The server answers HEAD for a streamed body (a mail list) with
 //! `Transfer-Encoding: chunked` and no `Content-Length`, as it would GET. The
 //! HTTP library used here drops that header from every HEAD answer before it
 //! writes one, and offers no way to keep it. So the answer carries a stand-in

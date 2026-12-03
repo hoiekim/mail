@@ -1,4 +1,4 @@
-//! Full-text search over the user's mail (mails/search.ts).
+//! Full-text search over the user's mail.
 
 use serde_json::{Map, Value};
 

@@ -1,4 +1,4 @@
-//! Base64 and quoted-printable decoding (mime/transfer-decoder.ts).
+//! Base64 and quoted-printable decoding.
 
 /// Incremental Content-Transfer-Encoding decoder. `write` appends whatever is
 /// already decodable to `out` and keeps only the few bytes that are not, so a

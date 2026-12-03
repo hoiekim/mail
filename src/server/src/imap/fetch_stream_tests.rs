@@ -1,11 +1,10 @@
 //! The streaming half of a FETCH response, run through `write_fetch_response`
-//! to an in-memory socket (the streaming cases of fetch-helpers.test.ts and
-//! session-utils.test.ts, and block 2 of command-budget-wiring.test.ts).
+//! to an in-memory socket.
 //!
 //! The pure half, what a part announces, is pinned in `tests/imap/fetch.rs`.
 //! These hold the emitters to it: every literal carries exactly the octets
 //! it announced, the octets are the materialized message's, and a body takes
-//! its stream lock and budget slot the way the Bun server's generators do.
+//! its stream lock and budget slot.
 //! Database bodies (`LazyText`) need PostgreSQL and are covered by the e2e
 //! suite.
 
@@ -707,8 +706,8 @@ mod slots {
         drop(fill_body_budget().await);
     }
 
-    // command-budget-wiring.test.ts, block 2: the command slot is given up
-    // only while the fetch waits on another limit, and held for every chunk.
+    // The command budget, wired: the command slot is given up only while
+    // the fetch waits on another limit, and held for every chunk.
 
     #[tokio::test]
     async fn the_command_slot_is_released_while_queued_on_the_body_budget_and_held_for_the_drain() {

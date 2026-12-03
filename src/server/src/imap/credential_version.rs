@@ -1,5 +1,4 @@
-//! The credential generation a grant is checked against
-//! (imap/credential-version.ts).
+//! The credential generation a grant is checked against.
 
 use anyhow::Result;
 

@@ -1,4 +1,4 @@
-//! `/api/mails/*` (http/routes/mails/index.ts).
+//! `/api/mails/*`.
 
 mod headers;
 pub mod list_page;

@@ -1,5 +1,4 @@
-//! Writing a large payload at the pace the peer reads it
-//! (imap/chunked-write.ts).
+//! Writing a large payload at the pace the peer reads it.
 
 use std::future::Future;
 

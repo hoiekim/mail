@@ -1,4 +1,4 @@
-//! The conversation a mail belongs to (mails/thread.ts).
+//! The conversation a mail belongs to.
 
 use std::collections::{HashMap, HashSet};
 

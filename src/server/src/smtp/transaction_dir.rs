@@ -1,5 +1,5 @@
 //! The working directories a DATA transaction (or an IMAP APPEND) parses its
-//! attachments into, beside the attachments they become (`smtp.ts`).
+//! attachments into, beside the attachments they become.
 
 use std::io;
 use std::path::{Path, PathBuf};

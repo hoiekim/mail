@@ -1,4 +1,4 @@
-//! Text body decoding (mime/text.ts).
+//! Text body decoding.
 
 use super::address::{OneOrMany, ParsedAddress, ParsedAddressValue};
 use super::charset::jsstr;

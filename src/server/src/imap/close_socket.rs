@@ -1,4 +1,4 @@
-//! Closing an IMAP connection (imap/close-socket.ts).
+//! Closing an IMAP connection.
 
 use std::time::Duration;
 

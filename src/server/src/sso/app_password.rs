@@ -1,4 +1,4 @@
-//! App passwords for IMAP and SMTP (sso/app-password.ts).
+//! App passwords for IMAP and SMTP.
 
 use std::future::Future;
 

@@ -1,22 +1,21 @@
 //! One client connection: the command loop, AUTH, STARTTLS and the DATA
-//! transfer (`smtp/connection.ts`).
+//! transfer.
 //!
-//! The Bun server is a set of socket event handlers around one piece of
-//! state; this is the same state driven by one task. Commands are handled
-//! strictly one at a time. The connection is paused while a command waits on
-//! a hook, while the DATA consumer is behind, or while the client is not
-//! reading its replies, so a pipelining client is held by TCP backpressure
-//! rather than buffered.
+//! One task drives the connection's state. Commands are handled strictly one
+//! at a time. The connection is paused while a command waits on a hook, while
+//! the DATA consumer is behind, or while the client is not reading its
+//! replies, so a pipelining client is held by TCP backpressure rather than
+//! buffered.
 //!
-//! Four things are carried over from how Bun's sockets behave, because a
-//! client can see them:
+//! Four behaviours are kept as they are on purpose, because a client can see
+//! them:
 //!
 //! - Closing is two steps. `close` ends the writing side (after QUIT, a 421,
 //!   or the client's own FIN) and replies after it are dropped, but lines
 //!   keep being read and handled until the client has closed too.
-//! - A hook whose answer needs no outside event is answered on the spot, as
-//!   a hook calling back synchronously is there; the lines behind it are then
-//!   handled before anything else is read off the socket.
+//! - A hook whose answer needs no outside event is answered on the spot; the
+//!   lines behind it are then handled before anything else is read off the
+//!   socket.
 //! - A paused connection still takes in a socket buffer's worth: what
 //!   arrives meanwhile counts as activity for the idle timeout, and waits
 //!   its turn.
@@ -72,16 +71,16 @@ const MAX_RECIPIENTS: usize = 100;
 
 const MAX_UNRECOGNIZED_COMMANDS: u32 = 10;
 
-/// The most one read takes off the socket: what Bun hands a `data` listener
-/// at once. It is what "the same read" means where the Bun server acts on
-/// one, as when it drops what was pipelined behind STARTTLS.
+/// The most one read takes off the socket. It is what "the same read" means
+/// where the connection acts on one, as when it drops what was pipelined
+/// behind STARTTLS.
 const READ_CHUNK_BYTES: usize = 512 * 1024;
 
-/// What a paused connection still takes in: the read buffer of a Bun socket.
+/// What a paused connection still takes in: a socket's read buffer.
 const HELD_BACK_BYTES: usize = 64 * 1024;
 
 /// Replies queued past this stop the command loop until the client has read
-/// them: the high-water mark of a Bun socket.
+/// them: the socket's high-water mark.
 const REPLY_HIGH_WATER_MARK: usize = 64 * 1024;
 
 /// `/^(OPTIONS|GET|HEAD|POST|PUT|DELETE|TRACE|CONNECT) \/.* HTTP\/\d\.\d$/i`:
@@ -186,10 +185,10 @@ impl DotUnstuffer {
     }
 }
 
-/// `Buffer.from(text, "base64")` as Bun decodes it: either alphabet, anything
-/// else skipped, the first `=` ends the input, and a dangling sextet is
-/// dropped. A character outside Latin-1 counts as the low byte of each of its
-/// UTF-16 code units, so `Ł` (U+0141) reads as `A`.
+/// Lenient base64, as `Buffer.from(text, "base64")` decodes it: either
+/// alphabet, anything else skipped, the first `=` ends the input, and a
+/// dangling sextet is dropped. A character outside Latin-1 counts as the low
+/// byte of each of its UTF-16 code units, so `Ł` (U+0141) reads as `A`.
 pub fn decode_base64_lenient(text: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len() / 4 * 3 + 2);
     let mut accumulator: u32 = 0;
@@ -682,10 +681,10 @@ impl Connection {
             self.pending.extend_from_slice(&chunk);
             self.pump();
         }
-        // Bun hands over what piled up while the socket was paused in one
-        // go: a FIN behind the last of it is acted on before anything that
-        // waited on the data continues. Read as it arrives, the data is
-        // finished with first.
+        // What piled up while the socket was paused is handled in one go: a
+        // FIN behind the last of it is acted on before anything that waited
+        // on the data continues. Read as it arrives, the data is finished
+        // with first.
         if held_back && self.held_back.is_empty() && self.upgrading.is_none() && !self.closed && !self.eof {
             if self.fin_held_back {
                 self.on_end();
@@ -1600,7 +1599,7 @@ mod tests {
     }
 
     #[test]
-    fn recognizes_an_http_request_line_as_the_bun_server_does() {
+    fn recognizes_an_http_request_line() {
         for line in ["GET / HTTP/1.1", "post /submit http/1.0", "OPTIONS /a b c HTTP/2.0", "CONNECT /x:443 HTTP/1.1"] {
             assert!(HTTP_REQUEST.is_match(line), "{line}");
         }

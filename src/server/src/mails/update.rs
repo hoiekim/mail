@@ -1,4 +1,4 @@
-//! Read, saved and delete operations on one mail (mails/update.ts).
+//! Read, saved and delete operations on one mail.
 //! Authorization is enforced at the repository layer via `user_id`.
 
 use crate::postgres::repositories::mails;

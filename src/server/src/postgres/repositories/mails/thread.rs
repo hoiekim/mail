@@ -1,5 +1,4 @@
-//! The reads behind the conversation view and reply threading
-//! (repositories/mails/thread.ts).
+//! The reads behind the conversation view and reply threading.
 
 use serde_json::Value;
 

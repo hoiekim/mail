@@ -1,5 +1,4 @@
-//! Which mapped-utility pivot rows a save keeps in step with a mail's flags
-//! (repositories/mails/pivot-decisions.ts).
+//! Which mapped-utility pivot rows a save keeps in step with a mail's flags.
 
 /// The two mapped-utility mailbox names, in the spelling the wire boundary
 /// canonicalizes to before any pivot decision runs.
@@ -47,7 +46,7 @@ mod tests {
         MappedPivotDecision { mailbox, present }
     }
 
-    // core-decisions.test.ts — "decideMappedPivots"
+    // decide_mapped_pivots
 
     #[test]
     fn an_unset_flag_skips_its_pivot() {

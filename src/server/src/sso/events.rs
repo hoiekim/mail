@@ -1,4 +1,4 @@
-//! Provider events (sso/events.ts).
+//! Provider events.
 
 use std::future::Future;
 

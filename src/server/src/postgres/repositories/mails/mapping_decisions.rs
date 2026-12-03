@@ -1,5 +1,4 @@
-//! Which `mail_mailbox_uid` rows a save records for one `mails` row
-//! (repositories/mails/mapping-decisions.ts).
+//! Which `mail_mailbox_uid` rows a save records for one `mails` row.
 
 /// Which UID space a mapping row's `uid` was drawn from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,7 +69,7 @@ mod tests {
         MappingWrite { mailbox: mailbox.to_string(), uid, scope }
     }
 
-    // mapping-decisions.test.ts — "decideMappingWrites"
+    // decide_mapping_writes
 
     #[test]
     fn records_the_mapped_destination_and_the_domain_view_as_separate_rows() {

@@ -1,5 +1,4 @@
-//! Who an authenticated submission is sent as, and to whom in which field
-//! (the pure half of `onDataOutgoing` in `smtp.ts`).
+//! Who an authenticated submission is sent as, and to whom in which field.
 
 use std::collections::HashSet;
 
@@ -23,7 +22,7 @@ fn normalize(address: &str) -> String {
 }
 
 /// Every address an address header names, groups flattened, empty ones
-/// dropped (`addressList` in `smtp.ts`).
+/// dropped.
 pub fn address_list(header: Option<&OneOrMany<ParsedAddress>>) -> Vec<String> {
     fn flatten(entries: &[ParsedAddressValue], into: &mut Vec<String>) {
         for entry in entries {
@@ -164,8 +163,7 @@ pub fn split_envelope_recipients(
 
 #[cfg(test)]
 mod tests {
-    //! The cases of `resolveOutgoingSender` and `splitEnvelopeRecipients` in
-    //! `smtp.test.ts`.
+    //! `resolve_outgoing_sender` and `split_envelope_recipients`.
 
     use super::*;
     use crate::mime::address::parse_address_header;

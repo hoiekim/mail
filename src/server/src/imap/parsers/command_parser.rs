@@ -1,4 +1,4 @@
-//! The command line dispatcher (imap/parsers/command-parser.ts).
+//! The command line dispatcher.
 
 use super::append_parser::parse_append;
 use super::auth_parsers::{parse_authenticate, parse_login};
@@ -14,9 +14,9 @@ use crate::imap::types::{ImapRequest, Literal, ParseContext, ParseResult, ParseT
 use crate::imap::util::js_trim_start;
 
 /// How many `UID` prefixes one command may stack (`UID UID … FETCH`) before
-/// the Bun parser runs out of stack. Like [`MAX_SEARCH_DEPTH`] this is a
-/// point inside the range Bun's own limit moves in, 26,000 to 35,000. The
-/// most that fits in one 64 KiB command line is 16,000, which always parses.
+/// it is refused with [`STACK_EXHAUSTED`]. Like [`MAX_SEARCH_DEPTH`] this is
+/// kept as is. The most that fits in one 64 KiB command line is 16,000, which
+/// always parses.
 pub const MAX_UID_DEPTH: usize = 27_000;
 
 /// Parses a complete IMAP command line: a tag, a command name and its arguments.
@@ -67,9 +67,9 @@ fn bare(request: ImapRequest, context: &ParseContext) -> ParseResult<ImapRequest
 
 /// Parses the arguments of `command`, an upper-cased command name.
 ///
-/// `UID` wraps whatever command follows it, itself included, and the Bun
-/// parser recurses once per `UID`. The prefixes are counted here and wrapped
-/// around the innermost request afterwards.
+/// `UID` wraps whatever command follows it, itself included. The prefixes are
+/// counted here, not recursed through, and wrapped around the innermost
+/// request afterwards.
 fn parse_imap_request(command: &str, context: &mut ParseContext) -> Result<ParseResult<ImapRequest>, ParseThrow> {
     let mut command = command.to_string();
     // The sub-command name each `UID` read, outermost first.

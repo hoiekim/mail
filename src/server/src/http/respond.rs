@@ -288,7 +288,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn etags_match_the_bun_server() {
+    fn etags_are_stable() {
         let response = json(&serde_json::json!({ "status": "success" }), 200);
         assert_eq!(response.header("etag"), Some("W/\"14-Y53wuE/mmbSikKcT/WualL1N65U\""));
         assert_eq!(text("Not Found", 404).header("ETag"), Some("W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""));

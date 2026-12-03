@@ -1,6 +1,6 @@
 //! The parts of the message commands that need no store
-//! (message-ops.test.ts: resolveSeqSearchKeys, resolveDestContext; the
-//! COPYUID / MODIFIED set formatting; the FETCH range merge).
+//! (`resolve_seq_search_keys`, `resolve_dest_context`, the COPYUID /
+//! MODIFIED set formatting, the FETCH range merge).
 
 use super::*;
 use crate::imap::types::MAX_SAFE_INTEGER;
@@ -210,8 +210,8 @@ mod format_message_set_tests {
     }
 }
 
-// The concurrent FETCH range reads merge as the Bun server's Map does: a
-// mail read twice keeps its first position and takes the later read.
+// The concurrent FETCH range reads merge: a mail read twice keeps its first
+// position and takes the later read.
 mod merge_fetched_tests {
     use super::*;
 

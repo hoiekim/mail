@@ -1,4 +1,4 @@
-//! One-line body previews (mails/snippet.ts).
+//! One-line body previews.
 //!
 //! Built from the stored plain-text body: the headers query selects a bounded
 //! prefix of the `text` column and this strips quoted history from it.

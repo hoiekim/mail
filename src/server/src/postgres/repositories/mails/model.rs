@@ -1,10 +1,9 @@
-//! Row types of the mail tables and their validation: `mails`
-//! (models/mail.ts), `mail_uid_counters` (models/mail_uid_counter.ts) and
-//! `mail_mailbox_uid` (models/mail_mailbox_uid.ts).
+//! Row types of the mail tables and their validation: `mails`,
+//! `mail_uid_counters` and `mail_mailbox_uid`.
 //!
 //! A row is checked against its table's column types before it becomes a
-//! model, as the Bun server checks it: a column of the wrong type is an
-//! error, never a silently defaulted field.
+//! model: a column of the wrong type is an error, never a silently defaulted
+//! field.
 //!
 //! ```ignore
 //! let mail = MailModel::from_record(&record)?;          // a whole `mails` row
@@ -706,7 +705,7 @@ mod tests {
 
     const CHECKER: [(&str, FieldType); 2] = [("name", FieldType::String), ("age", FieldType::Number)];
 
-    // models.test.ts — "validateObject"
+    // validate_object
 
     #[test]
     fn validate_object_returns_nothing_for_a_valid_object() {
@@ -745,7 +744,7 @@ mod tests {
         assert!(validate_object(&json!({ "anything": true }), &[], &[]).is_empty());
     }
 
-    // models.test.ts — "ModelValidationError"
+    // ModelValidationError
 
     #[test]
     fn validation_error_names_the_model_and_its_errors() {
@@ -766,7 +765,7 @@ mod tests {
         assert_eq!(error.to_string(), "M validation failed:\n");
     }
 
-    // models.test.ts — "MailModel construction"
+    // MailModel construction
 
     #[test]
     fn mail_carries_the_threading_headers_and_accepts_rows_without_them() {
@@ -853,7 +852,7 @@ mod tests {
         assert!(mail(json!({ "text_line_count": "12" })).is_err());
     }
 
-    // models.test.ts — "MailModel.toJSON"
+    // MailModel::to_json
 
     #[test]
     fn mail_json_returns_all_expected_fields() {
@@ -876,7 +875,7 @@ mod tests {
         assert!(mail(json!({})).unwrap().to_json().get("search_vector").is_none());
     }
 
-    // models.test.ts — "PartialMailModel"
+    // PartialMailModel
 
     fn partial(fields: &[&str], data: Value) -> Result<PartialMailModel, ModelValidationError> {
         PartialMailModel::from_value(fields, &data)
@@ -962,7 +961,7 @@ mod tests {
         assert!(partial(&["html_octets"], json!({ "html_octets": null })).is_err());
     }
 
-    // models.test.ts — "Model base class"
+    // Model validation
 
     #[test]
     fn a_bad_row_is_a_validation_error() {

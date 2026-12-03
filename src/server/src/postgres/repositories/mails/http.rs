@@ -1,5 +1,4 @@
-//! The reads behind the HTTP mail lists, search and the account sidebar
-//! (repositories/mails/http.ts).
+//! The reads behind the HTTP mail lists, search and the account sidebar.
 
 use std::collections::HashMap;
 

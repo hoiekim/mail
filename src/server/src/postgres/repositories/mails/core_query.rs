@@ -1,6 +1,5 @@
-//! The mutation SQL the core mail routes issue (repositories/mails/core-query.ts),
-//! built with no pool involved so the emitted string and its bound parameters
-//! can be asserted directly.
+//! The mutation SQL the core mail routes issue, built with no pool involved
+//! so the emitted string and its bound parameters can be asserted directly.
 //!
 //! ```ignore
 //! let update = build_mark_mail_spam_query(user_id, mail_id, is_spam, modseq);
@@ -43,7 +42,7 @@ mod tests {
     const USER: &str = "11111111-1111-1111-1111-111111111111";
     const MAIL: &str = "22222222-2222-2222-2222-222222222222";
 
-    // core-query.test.ts — "buildMarkMailSpamQuery"
+    // build_mark_mail_spam_query
 
     #[test]
     fn mark_spam_stamps_the_mod_sequence_the_caller_reserved() {
@@ -79,7 +78,7 @@ mod tests {
         assert!(build_mark_mail_spam_query(USER, MAIL, true, 1).sql.contains("RETURNING mail_id"));
     }
 
-    // core-query.test.ts — "buildMailExistsQuery"
+    // build_mail_exists_query
 
     #[test]
     fn exists_probes_one_row_scoped_to_the_owner() {

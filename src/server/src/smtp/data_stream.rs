@@ -1,11 +1,9 @@
 //! The message of one DATA transaction, handed to `on_data` as it arrives.
 //!
-//! This is the `PassThrough` the Bun server writes the dot-unstuffed message
-//! into: the connection pushes what it reads, stops reading its socket while
-//! the consumer is behind, and tells a message that ended from one whose
-//! connection went away. It can also hold the message to the listener's size
-//! ceiling, as the Bun mail handling does with its own `PassThrough` in front
-//! of the parser (`boundMessageSize` in `smtp.ts`).
+//! The connection writes the dot-unstuffed message into it: it pushes what it
+//! reads, stops reading its socket while the consumer is behind, and tells a
+//! message that ended from one whose connection went away. It can also hold
+//! the message to the listener's size ceiling, in front of the parser.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -46,7 +44,7 @@ impl std::error::Error for SmtpDataAbandoned {}
 /// ceiling a consumer asked for with [`SmtpDataStream::enforce_size_limit`].
 /// See [`SmtpDataStream::is_too_large`].
 ///
-/// As a hook's answer it is the reply the Bun server gives such a message:
+/// As a hook's answer it is the reply such a message gets:
 /// `552 Error: message exceeds fixed maximum message size <limit>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SmtpDataTooLarge {
@@ -270,10 +268,9 @@ impl SmtpDataStream {
     /// rest of the message up to its terminator before it replies. A message
     /// of exactly `size` bytes passes.
     ///
-    /// The listener does not do this on its own, because the Bun server's
-    /// does not: there the mail handling counts the octets in front of its
-    /// parser and refuses as soon as the ceiling is crossed. Answer the hook
-    /// with the error (`SmtpHookError::from(too_large)`) for its 552.
+    /// The listener does not do this on its own: the mail handling asks for
+    /// it, to refuse as soon as the ceiling is crossed. Answer the hook with
+    /// the error (`SmtpHookError::from(too_large)`) for its 552.
     pub fn enforce_size_limit(&mut self) {
         let mut state = self.shared.state.lock().unwrap();
         state.enforce_size_limit = true;

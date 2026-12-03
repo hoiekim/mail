@@ -1,4 +1,4 @@
-//! Saving, reading and deleting mails (repositories/mails/core.ts).
+//! Saving, reading and deleting mails.
 //!
 //! A save writes one `mails` row, the `mail_mailbox_uid` rows that file it
 //! into its mailboxes, and the `Starred` / `Trash` pivots its flags imply. A
@@ -755,8 +755,7 @@ mod tests {
         })
     }
 
-    // mapping-decisions.test.ts — "recordMappings — the consumer that turns
-    // the decisions into rows"
+    // record_mappings — the consumer that turns the decisions into rows
 
     #[tokio::test]
     async fn record_mappings_writes_every_decided_row_at_its_own_uid_and_reports_the_mapped_one() {
@@ -844,8 +843,7 @@ mod tests {
         assert_eq!(*finished.lock().unwrap(), vec![INBOX.to_string(), ACCOUNT_BOX.to_string()]);
     }
 
-    // mapping-decisions.test.ts — "saveMail forwards the caller's domain view
-    // on both branches"
+    // save_mail forwards the caller's domain view on both branches
 
     fn mail_row(overrides: Value) -> Value {
         let mut row = json!({
@@ -888,7 +886,7 @@ mod tests {
         assert_eq!(trace[3].values, crate::params![USER, INBOX, OTHER_MAIL, 5]);
     }
 
-    // placement.test.ts — "saveMail — utility placement on the INSERT branch"
+    // save_mail — utility placement on the INSERT branch
 
     #[tokio::test]
     async fn save_mail_carries_the_placement_into_the_insert() {
@@ -912,7 +910,7 @@ mod tests {
         assert_eq!(saved.unwrap(), Some(SavedMail { id: MAIL.into(), uid_mailbox: None, uid_domain: None }));
     }
 
-    // placement.test.ts — "saveMail — utility placement on the 23505 merge branch"
+    // save_mail — utility placement on the 23505 merge branch
 
     #[tokio::test]
     async fn merge_issues_no_membership_update_without_a_placement() {
@@ -952,7 +950,7 @@ mod tests {
         assert_eq!(saved.unwrap().unwrap().id, OTHER_MAIL);
     }
 
-    // core.test.ts — "withoutNul"
+    // without_nul
 
     #[test]
     fn without_nul_takes_the_character_out_of_every_text_and_document() {
@@ -1016,7 +1014,7 @@ mod tests {
         assert_eq!(trace[2].values, crate::params![USER, "<id@example.com>"]);
     }
 
-    // placement.test.ts — "saveMail — 23505 code narrows the merge branch"
+    // save_mail — 23505 code narrows the merge branch
 
     #[tokio::test]
     async fn only_a_unique_violation_takes_the_merge_path() {
@@ -1026,7 +1024,7 @@ mod tests {
         assert_eq!(trace.len(), 2);
     }
 
-    // core.test.ts — "mark-mail mutations — mod-sequence reservation"
+    // mark-mail mutations — mod-sequence reservation
 
     #[tokio::test]
     async fn mark_mail_spam_stamps_a_freshly_reserved_mod_sequence_rather_than_a_constant() {
@@ -1126,8 +1124,7 @@ mod tests {
         assert_eq!(trace[3].sql, probe);
     }
 
-    // error-propagation.test.ts — "core.ts does not report a DB fault as
-    // not-found"
+    // A database fault is not reported as not-found
 
     #[tokio::test]
     async fn get_mail_by_id_swallows_no_error() {

@@ -1,5 +1,5 @@
-//! The hook cases of `smtp.test.ts` (`onAuth`, `onMailFrom`, `onRcptTo`, the
-//! relay decision of `onData`), against a stand-in directory.
+//! The hooks (`on_auth`, `on_mail_from`, `on_rcpt_to`, the relay decision of
+//! `on_data`), against a stand-in directory.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -605,7 +605,7 @@ async fn answers_a_failed_mailbox_lookup_transiently_and_charges_nothing() {
 
 #[tokio::test]
 async fn answers_a_rotated_credential_at_rcpt_to_with_451_not_421() {
-    // The Bun handler's catch-all turns the credential refusal into the
+    // The handler's catch-all turns the credential refusal into the
     // transient lookup failure.
     let (handler, _) = handler(Directory::serving("test.com").with_user(account("alice", Some(3)).await));
     let mut stale = signed_in(&fresh_ip(), "alice", Some(2));
