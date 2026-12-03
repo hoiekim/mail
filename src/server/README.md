@@ -159,9 +159,9 @@ variable its caller names, as `port_setting` does, is declared in its
 `NAME_TAKING_READERS`; code under `#[cfg(test)]` and in `tests/` is not
 scanned.
 
-## Behaviour no test pins
+## Deliberate behaviour
 
-These behaviours are deliberate or unavoidable, and no test pins them:
+These behaviours are deliberate or unavoidable:
 
 - **TLS certificate.** The certificate and key are read at every handshake
   rather than once at boot, so a renewed certificate is served without a
