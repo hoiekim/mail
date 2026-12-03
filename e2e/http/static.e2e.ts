@@ -208,10 +208,10 @@ const url = (relative: string) => `/${FIXTURE}/${relative.split("/").map(encodeU
 const raw = (method: string, target: string, headers: Record<string, string> = {}): Promise<RawResponse> =>
   rawHttp(server.ports.http, rawRequest(method, target, headers));
 
-/** GET with `fetch`, the body as bytes. */
+/** A plain-HTTP request with no cookie and only `headers`, the body as bytes. */
 const fetchBytes = async (target: string, headers: Record<string, string> = {}, method = "GET") => {
-  const response = await fetch(`${server.url}${target}`, { method, headers, redirect: "manual" });
-  return { status: response.status, headers: response.headers, bytes: Buffer.from(await response.arrayBuffer()) };
+  const response = await server.client({ forwarded: false }).request(method, target, { headers });
+  return { status: response.status, headers: response.headers, bytes: Buffer.from(response.bytes) };
 };
 
 const expectIndexDocument = (response: { status: number; headers: Headers | Record<string, string>; bytes?: Buffer; body?: string }) => {

@@ -91,13 +91,17 @@ describe("a plain-text delivery", () => {
   });
 
   test("is in the unified list, a page and a delta", async () => {
-    expect((await box.client.get("/api/mails/unified")).body.body.map((h: { id: string }) => h.id)).toEqual([row.mail_id]);
-    expect((await box.client.get("/api/mails/unified?limit=5")).body.body.headers.map((h: { id: string }) => h.id)).toEqual([row.mail_id]);
+    const listed = await listRow(box, box.address(), row.mail_id);
+    expect((await box.client.get("/api/mails/unified")).body).toEqual({ status: "success", body: [listed] });
+    expect((await box.client.get("/api/mails/unified?limit=5")).body).toEqual({
+      status: "success",
+      body: { headers: [listed], next_cursor: null },
+    });
     const since = new Date(Date.now() - 600_000).toISOString();
-    const delta = (await box.client.get(`/api/mails/headers/${box.address()}?since=${since}`)).body.body;
-    expect(delta.headers.map((h: { id: string }) => h.id)).toEqual([row.mail_id]);
-    expect(delta.expunged_ids).toEqual([]);
-    expect(delta.as_of).toMatch(ISO_MS);
+    expect((await box.client.get(`/api/mails/headers/${box.address()}?since=${since}`)).body).toEqual({
+      status: "success",
+      body: { headers: [listed], expunged_ids: [], as_of: expect.stringMatching(ISO_MS) },
+    });
   });
 
   test("is found by a word of its text, with highlights", async () => {

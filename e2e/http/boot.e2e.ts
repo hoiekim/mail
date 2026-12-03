@@ -319,7 +319,7 @@ describe("stopping and starting", () => {
   test("a graceful stop lets a request that is being answered finish", async () => {
     await withServer({}, async (server) => {
       // Health probes every mail port, which takes long enough to overlap the signal.
-      const pending = Array.from({ length: 5 }, () => fetch(`${server.url}/api/health`).then((response) => response.status));
+      const pending = Array.from({ length: 5 }, () => server.client().get("/api/health").then((response) => response.status));
       const exited = server.kill("SIGTERM");
       const statuses = await Promise.allSettled(pending);
       expect(await exited).toBe(0);

@@ -57,11 +57,9 @@ describe("GET /api/mails/attachment/:id — a stored file", () => {
     const id = "33333333-3333-4333-8333-333333333333";
     writeAttachment(server, id, bytes);
     await box.mail({ attachments: [attachment(id)] });
-    const response = await fetch(`${server.url}/api/mails/attachment/${id}`, {
-      headers: { Cookie: box.client.cookieHeader()! },
-    });
+    const response = await box.client.get(`/api/mails/attachment/${id}`);
     expect(response.status).toBe(200);
-    expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);
+    expect(response.bytes).toEqual(bytes);
   });
 
   test("an empty file is an empty 200", async () => {

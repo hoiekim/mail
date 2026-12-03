@@ -48,7 +48,10 @@ beforeAll(async () => {
     date: "2026-01-03T00:00:00Z",
   });
   const share = await owner.client.post("/api/domains/viewers", { name: SHARED, username: viewer.username });
-  expect(share.body).toMatchObject({ status: "success", body: { name: SHARED, role: "owner", viewers: [viewer.username] } });
+  expect(share.body).toEqual({
+    status: "success",
+    body: { name: SHARED, role: "owner", owner: owner.username, managedByServer: false, verifiedAt: null, viewers: [viewer.username] },
+  });
 }, 90_000);
 
 afterAll(async () => {
@@ -80,10 +83,23 @@ describe("sharing a domain", () => {
 
   test("the domain's accounts are listed apart from the viewer's own", async () => {
     const { body } = await viewer.client.get("/api/mails/accounts");
-    expect(body.body.received.map((a: { key: string }) => a.key)).not.toContain(`info@${SHARED}`);
-    expect(body.body.shared).toHaveLength(1);
-    expect(body.body.shared[0]).toMatchObject({ domain: SHARED, owner: owner.username });
-    expect(body.body.shared[0].received.map((a: { key: string }) => a.key)).toEqual([`info@${SHARED}`]);
+    expect(body).toEqual({
+      status: "success",
+      body: {
+        received: [],
+        sent: [],
+        spam: [],
+        shared: [
+          {
+            domain: SHARED,
+            owner: owner.username,
+            // Counted over the envelope on the shared domain: the forged mail is the owner's alone.
+            received: [{ key: `info@${SHARED}`, doc_count: 1, unread_doc_count: 1, saved_doc_count: 0, updated: "2026-01-02T00:00:00.000Z" }],
+            sent: [],
+          },
+        ],
+      },
+    });
   });
 
   test("only the owner shares, and only an existing account", async () => {

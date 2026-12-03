@@ -6,6 +6,7 @@ import {
   rawHttp,
   waitFor,
   type ApiClient,
+  type HeaderPolicyExemption,
   type TestServer,
   type TestUser,
 } from "../harness";
@@ -55,10 +56,10 @@ const signedIn = async (target: TestServer = server, username = "alice"): Promis
   return { client, id: sessionIdOf(client) };
 };
 
-const whoAmI = async (client: ApiClient, cookie?: string) => {
+const whoAmI = async (client: ApiClient, cookie?: string, exempt?: HeaderPolicyExemption[]) => {
   const result = await client.get(
     "/api/users/login",
-    cookie === undefined ? undefined : { headers: { Cookie: cookie }, sendCookies: false }
+    cookie === undefined ? { exempt } : { headers: { Cookie: cookie }, sendCookies: false, exempt }
   );
   return { result, user: result.body?.body?.user as Record<string, unknown> | undefined };
 };
@@ -144,7 +145,7 @@ describe("a live session is renewed on every request", () => {
   test("the row's own maximum age decides how far the expiry moves", async () => {
     const { client, id } = await signedIn();
     await server.db.query("UPDATE sessions SET cookie_original_max_age = $2 WHERE session_id = $1", [id, HOUR]);
-    const { result } = await whoAmI(client);
+    const { result } = await whoAmI(client, undefined, ["stored-cookie-attributes"]);
     const cookie = onlySetCookie(result);
     expect(isAbout(cookie.attributes.expires!, HOUR)).toBe(true);
     const row = (await sessionRow(server, id))!;
@@ -216,7 +217,8 @@ describe("the cookie's attributes are the ones stored with the session", () => {
   const renewedWith = async (column: string, value: unknown) => {
     const { client, id } = await signedIn();
     await server.db.query(`UPDATE sessions SET ${column} = $2 WHERE session_id = $1`, [id, value]);
-    const { result, user } = await whoAmI(client);
+    // These renewals are the cookies the header policy sets aside: attributes read back from an edited row.
+    const { result, user } = await whoAmI(client, undefined, ["stored-cookie-attributes"]);
     return { result, user, id, client };
   };
 

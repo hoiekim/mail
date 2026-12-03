@@ -7,3 +7,4 @@ export * from "./server";
 export * from "./stubs";
 export * from "./tls";
 export * from "./deliver";
+export type { HeaderPolicyExemption } from "./header-policy";

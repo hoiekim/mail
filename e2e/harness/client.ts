@@ -1,4 +1,5 @@
 import net from "net";
+import { checkAnswer, type AnsweredRequest, type HeaderPolicyExemption, type ReceivedAnswer } from "./header-policy";
 import type { TestServer } from "./server";
 
 export interface ClientOptions {
@@ -26,19 +27,46 @@ export interface RequestOptions {
   headers?: Record<string, string>;
   /** Set false to leave the cookie jar out of this request. */
   sendCookies?: boolean;
+  /**
+   * Documented exceptions to the header policy that this request checks on
+   * purpose (see `header-policy.ts`). Every other answer that departs from
+   * the policy fails the request. Keep these rare.
+   */
+  exempt?: HeaderPolicyExemption[];
 }
 
 /** One answer from the server, read to the end. */
 export interface ApiResult<T = any> {
   status: number;
   headers: Headers;
-  /** The raw body. */
+  /** The raw body, decoded as UTF-8. */
   text: string;
+  /** The raw body, undecoded. */
+  bytes: Uint8Array;
   /** The body parsed as JSON, or undefined when it is not JSON. */
   body: T;
   /** Each `Set-Cookie` value the response carried. */
   setCookies: string[];
 }
+
+/** http/request.rs `is_secure_request`: the first `X-Forwarded-Proto` value, from a trusted (loopback) peer. */
+const arrivedOverHttps = (headers: Headers) =>
+  (headers.get("x-forwarded-proto") ?? "").split(",")[0]!.trim() === "https";
+
+/**
+ * The header guard: throws when `answer` departs from the server's header
+ * policy (`header-policy.ts`), so the request that got it fails its test
+ * whatever the test asserts itself.
+ */
+const guard = (request: AnsweredRequest, answer: ReceivedAnswer, exempt?: HeaderPolicyExemption[]) => {
+  const problems = checkAnswer(request, answer, exempt);
+  if (problems.length) {
+    throw new Error(
+      `${request.method} ${request.pathname} got a ${answer.status} that breaks the header policy (e2e/harness/header-policy.ts):\n` +
+        problems.map((problem) => `  - ${problem}`).join("\n")
+    );
+  }
+};
 
 let nextAddress = 1;
 
@@ -125,7 +153,14 @@ export class ApiClient {
       body,
       redirect: "manual",
     });
-    const text = await response.text();
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const text = new TextDecoder().decode(bytes);
+    const target = new URL(path, this.server.url);
+    // What went on the wire: `fetch` adds the Host header itself.
+    const sent = new Headers(headers);
+    sent.set("host", target.host);
+    const answered = { method, pathname: target.pathname, headers: sent, secure: arrivedOverHttps(sent) };
+    guard(answered, { status: response.status, headers: response.headers, body: bytes }, options.exempt);
     const setCookies = response.headers.getSetCookie();
     this.store(setCookies);
 
@@ -135,7 +170,7 @@ export class ApiClient {
     } catch {
       parsed = undefined;
     }
-    return { status: response.status, headers: response.headers, text, body: parsed as T, setCookies };
+    return { status: response.status, headers: response.headers, text, bytes, body: parsed as T, setCookies };
   }
 
   get<T = any>(path: string, options?: RequestOptions) {
@@ -173,24 +208,89 @@ export interface RawResponse {
   raw: string;
 }
 
+/** A raw request's line and headers as the server reads them, or undefined when they do not parse. */
+const readRawRequest = (request: string | Uint8Array): AnsweredRequest | undefined => {
+  const text = typeof request === "string" ? request : Buffer.from(request).toString("latin1");
+  const end = text.indexOf("\r\n\r\n");
+  const [line = "", ...lines] = text.slice(0, end === -1 ? text.length : end).split("\r\n");
+  const match = /^([!#$%&'*+.^_`|~0-9A-Za-z-]+) (\S+) (HTTP\/1\.[01])$/.exec(line);
+  if (!match) return undefined;
+  try {
+    const headers = new Headers();
+    for (const header of lines) {
+      const colon = header.indexOf(":");
+      if (colon <= 0) return undefined;
+      headers.append(header.slice(0, colon), header.slice(colon + 1).trim());
+    }
+    // http/mod.rs `request_target`: the target as a URL parser resolves it.
+    const pathname = new URL(match[2]!, "http://localhost").pathname;
+    return { method: match[1]!, pathname, headers, secure: arrivedOverHttps(headers), version: match[3]! };
+  } catch {
+    return undefined;
+  }
+};
+
+/** The first answer in `raw`, its headers repeated as sent and its body cut at its length. */
+const readRawAnswer = (raw: string): ReceivedAnswer | undefined => {
+  const split = raw.indexOf("\r\n\r\n");
+  if (split === -1) return undefined;
+  const [statusLine = "", ...lines] = raw.slice(0, split).split("\r\n");
+  const status = /^HTTP\/\d\.\d (\d{3})/.exec(statusLine)?.[1];
+  if (!status) return undefined;
+  const headers = new Headers();
+  for (const line of lines) {
+    const colon = line.indexOf(":");
+    if (colon > 0) headers.append(line.slice(0, colon), line.slice(colon + 1).trim());
+  }
+  let rest = raw.slice(split + 4);
+  let body = "";
+  if (headers.get("transfer-encoding")?.toLowerCase() === "chunked") {
+    for (;;) {
+      const lineEnd = rest.indexOf("\r\n");
+      const size = lineEnd === -1 ? 0 : parseInt(rest.slice(0, lineEnd), 16);
+      if (!size) break;
+      body += rest.slice(lineEnd + 2, lineEnd + 2 + size);
+      rest = rest.slice(lineEnd + 2 + size + 2);
+    }
+  } else if (headers.has("content-length")) {
+    body = rest.slice(0, Number(headers.get("content-length")));
+  } else {
+    body = rest;
+  }
+  return { status: Number(status), headers, body: Buffer.from(body, "latin1") };
+};
+
+export interface RawOptions {
+  timeoutMs?: number;
+  /** As `RequestOptions.exempt`. */
+  exempt?: HeaderPolicyExemption[];
+}
+
 /**
  * Sends `request` byte for byte over a fresh connection and reads until the
  * server closes it. For request lines `fetch` would normalize away: an
  * undecodable escape, a path with `..`, an unusual method.
  *
+ * The first answer is held to the header policy as `ApiClient`'s are, unless
+ * the request is one the harness cannot read back (a malformed request line
+ * or header) or got no answer.
+ *
  * ```ts
  * await rawHttp(server.ports.http, "GET /api/mails/body/%E0%A4%A HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
  * ```
  */
-export const rawHttp = (port: number, request: string | Uint8Array, timeoutMs = 10_000): Promise<RawResponse> =>
+export const rawHttp = (port: number, request: string | Uint8Array, options: RawOptions = {}): Promise<RawResponse> =>
   new Promise((resolve, reject) => {
     const socket = net.createConnection({ port, host: "127.0.0.1" });
     const chunks: Buffer[] = [];
     const timer = setTimeout(() => {
       socket.destroy();
       finish();
-    }, timeoutMs);
+    }, options.timeoutMs ?? 10_000);
+    let finished = false;
     const finish = () => {
+      if (finished) return;
+      finished = true;
       clearTimeout(timer);
       const raw = Buffer.concat(chunks).toString("latin1");
       const split = raw.indexOf("\r\n\r\n");
@@ -214,6 +314,14 @@ export const rawHttp = (port: number, request: string | Uint8Array, timeoutMs = 
           body += rest.slice(lineEnd + 2, lineEnd + 2 + size);
           rest = rest.slice(lineEnd + 2 + size + 2);
         }
+      }
+      const sent = readRawRequest(request);
+      const answer = readRawAnswer(raw);
+      try {
+        if (sent && answer) guard(sent, answer, options.exempt);
+      } catch (error) {
+        reject(error);
+        return;
       }
       resolve({
         status: match ? Number(match[1]) : 0,
