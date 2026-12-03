@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { ADMIN_PASSWORD, addr, createUser, insertMail, startServer, type TestServer } from "../harness";
-import { JSON_TYPE, adminMailbox, newMailbox, type Mailbox } from "./mails-helpers";
+import { JSON_TYPE, adminMailbox, failed, newMailbox, type Mailbox } from "./mails-helpers";
+
+const NOT_YOURS = failed("Invalid request. You may not look at other users' emails.");
 
 let server: TestServer;
 
@@ -61,10 +63,10 @@ describe("GET /api/mails/domain", () => {
       expect(body.body.received.map((a: { key: string }) => a.key)).toEqual(["x@bob.post.example"]);
       const admin = other.client();
       await admin.login("admin", ADMIN_PASSWORD);
-      expect((await admin.get("/api/mails/headers/x@bob.mail.test")).body.status).toBe("success");
-      // Naming another address reads bob's own rows for it, and nobody else's.
-      expect((await client.get("/api/mails/headers/y@bob.mail.test")).body.body).toHaveLength(1);
-      expect((await admin.get("/api/mails/headers/y@bob.mail.test")).body).toEqual({ status: "success", body: [] });
+      // bob.mail.test is no domain of bob's or admin's under this zone, so neither may read it.
+      for (const reader of [client, admin]) {
+        expect((await reader.get("/api/mails/headers/y@bob.mail.test")).body).toEqual(NOT_YOURS);
+      }
     } finally {
       await other.stop();
     }

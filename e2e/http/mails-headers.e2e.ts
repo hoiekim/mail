@@ -529,7 +529,6 @@ describe("GET /api/mails/headers/:account — whose account", () => {
       `@${d}`,
       `X@${d.toUpperCase()}`,
       `a@b@${d}`,
-      `Name <${box.address()}>`,
       `${box.address()} `,
     ]) {
       const { status, body } = await box.client.get(`/api/mails/headers/${encodeURIComponent(account)}`);
@@ -537,9 +536,7 @@ describe("GET /api/mails/headers/:account — whose account", () => {
     }
   });
 
-  // Any address reads the user's own rows for it: a domain they used to own
-  // keeps its mail with them. Another user's mail is never among them.
-  test("another account's address reads only the user's own rows, which hold none of its mail", async () => {
+  test("an address on a domain the user neither owns nor used to own is refused", async () => {
     const other = await newMailbox(server);
     await other.mail({ subject: "theirs" });
     for (const account of [
@@ -549,10 +546,20 @@ describe("GET /api/mails/headers/:account — whose account", () => {
       "sender@remote.example",
       `x@sub.${box.domain}`,
       `x@${box.username}mail.test`,
+      `Name <${box.address()}>`,
     ]) {
-      const { status, body } = await box.client.get(`/api/mails/headers/${encodeURIComponent(account)}`);
-      expect({ account, status, body }).toEqual({ account, status: 200, body: { status: "success", body: [] } });
+      for (const query of ["", "?limit=5", `?since=${new Date(0).toISOString()}`]) {
+        const { status, body } = await box.client.get(`/api/mails/headers/${encodeURIComponent(account)}${query}`);
+        expect({ account, query, status, body }).toEqual({ account, query, status: 200, body: NOT_YOURS });
+      }
     }
+  });
+
+  test("a domain the user used to own still reads their rows for it", async () => {
+    const former = await newMailbox(server);
+    await server.db.query("INSERT INTO former_domains (user_id, name) VALUES ($1, $2)", [former.id, "gone.example"]);
+    await former.mail({ subject: "kept", to: [addr("info@gone.example")] });
+    expect(subjects(await list(former, "", "info@gone.example"))).toEqual(["kept"]);
   });
 
   test("an account with no domain is refused", async () => {
@@ -568,27 +575,22 @@ describe("GET /api/mails/headers/:account — whose account", () => {
     expect(text).toBe('{"status":"failed","message":"Invalid request. You may not look at other users\' emails."}');
   });
 
-  // NOTE: the owner of an account is read from the text before the first
-  // ".mail.test" of the address's domain, so a look-alike domain that merely
-  // starts with the user's own passes the check. No data leaks — the query is
-  // still bound to the session's user — but the check is looser than it reads.
-  test("a domain that only starts with the user's own passes the check", async () => {
+  test("a domain that only starts with the user's own is refused", async () => {
     for (const account of [`x@${box.domain}.evil.example`, `x@${box.domain}x`]) {
       const { body } = await box.client.get(`/api/mails/headers/${encodeURIComponent(account)}`);
-      expect({ account, body }).toEqual({ account, body: { status: "success", body: [] } });
+      expect({ account, body }).toEqual({ account, body: NOT_YOURS });
     }
   });
 
-  test("admin, like any user, names any address but only ever sees its own rows", async () => {
+  test("admin, like any user, is refused an address off its own domains", async () => {
     const admin = await adminMailbox(server);
-    const adminCopy = await admin.mail({ subject: "admin's copy", to: [addr(box.address())] });
+    await admin.mail({ subject: "admin's copy", to: [addr(box.address())] });
     for (const account of [box.address(), "sender@remote.example", "x@nouser.mail.test"]) {
       const { status, body } = await admin.client.get(`/api/mails/headers/${encodeURIComponent(account)}`);
-      expect({ account, status, outcome: body.status }).toEqual({ account, status: 200, outcome: "success" });
+      expect({ account, status, body }).toEqual({ account, status: 200, body: NOT_YOURS });
     }
-    const rows = (await admin.client.get(`/api/mails/headers/${box.address()}`)).body.body;
-    // The row's envelope names only the other user's address, none of admin's.
-    expect(rows).toEqual([headerOf(adminCopy, { envelopeTo: { value: [], text: "" } })]);
+    const { body } = await admin.client.get(`/api/mails/headers/${encodeURIComponent("hello@mail.test")}`);
+    expect(body.status).toBe("success");
   });
 
   test("an account of 5000 characters is answered", async () => {

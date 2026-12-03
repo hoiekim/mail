@@ -776,8 +776,10 @@ describe("what the HTTP API shows afterwards", () => {
     const stranger = server.client();
     await stranger.login(other.username, other.password);
     expect((await stranger.get("/api/mails/accounts")).body.body.received).toEqual([]);
-    // Naming the address reads the stranger's own rows, which hold none of it.
-    expect((await stranger.get(`/api/mails/headers/${user.at("news")}`)).body).toEqual({ status: "success", body: [] });
+    expect((await stranger.get(`/api/mails/headers/${user.at("news")}`)).body).toEqual({
+      status: "failed",
+      message: "Invalid request. You may not look at other users' emails.",
+    });
   });
 
   test("mail for the bare domain shows up for admin", async () => {
