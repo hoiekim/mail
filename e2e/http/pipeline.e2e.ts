@@ -16,7 +16,7 @@ import {
   NOT_FOUND,
   NOT_LOGGED_IN,
   TEXT_TYPE,
-  expectedSecurityHeaders,
+  SECURITY_HEADERS,
   rawRequest,
   securityHeadersOf,
 } from "./core-helpers";
@@ -33,27 +33,24 @@ const READ = { status: "failed", message: "username is required and must be a st
 /** The body was taken for `{}`: not JSON, or not read. */
 const NOT_READ = { status: "failed", message: "email is required and must be a string." };
 
-let dev: TestServer;
-let prod: TestServer;
+let server: TestServer;
 
 beforeAll(async () => {
-  dev = await startServer();
-  prod = await startServer({ production: true });
+  server = await startServer();
 }, 120_000);
 
 afterAll(async () => {
-  await dev?.stop();
-  await prod?.stop();
+  await server?.stop();
 });
 
 const raw = (method: string, target: string, headers: Record<string, string> = {}, body?: string | Uint8Array) =>
-  rawHttp(dev.ports.http, rawRequest(method, target, headers, body));
+  rawHttp(server.ports.http, rawRequest(method, target, headers, body));
 
 const post = (
   body: string | Uint8Array,
   headers: Record<string, string> = {},
   target = PROBE,
-  client: ApiClient = dev.client()
+  client: ApiClient = server.client()
 ) => client.request("POST", target, { body: body as BodyInit, headers: { "Content-Type": "application/json", ...headers } });
 
 const weakEtag = (body: string) => {
@@ -63,7 +60,7 @@ const weakEtag = (body: string) => {
 
 describe("security headers", () => {
   /** One request of each kind of response the server makes. */
-  const everyKind = async (server: TestServer) => {
+  const everyKind = async () => {
     const client = server.client();
     const signedIn = server.client();
     await signedIn.login("admin", ADMIN_PASSWORD);
@@ -102,32 +99,22 @@ describe("security headers", () => {
     return responses;
   };
 
-  test("are on every kind of response, without HSTS outside production", async () => {
-    for (const [label, status, headers] of await everyKind(dev)) {
+  test("are on every kind of response", async () => {
+    for (const [label, status, headers] of await everyKind()) {
       expect({ label, status, headers: securityHeadersOf(headers) }).toEqual({
         label,
         status,
-        headers: expectedSecurityHeaders(false),
+        headers: SECURITY_HEADERS,
       });
     }
   });
 
-  test("are on every kind of response, with HSTS in production", async () => {
-    for (const [label, status, headers] of await everyKind(prod)) {
-      expect({ label, status, headers: securityHeadersOf(headers) }).toEqual({
-        label,
-        status,
-        headers: expectedSecurityHeaders(true),
-      });
-    }
-  });
-
-  test("HSTS is sent in production however the request arrived", async () => {
-    const plain = await prod.client({ forwarded: false }).get("/api/ping");
+  test("HSTS is sent however the request arrived", async () => {
+    const plain = await server.client({ forwarded: false }).get("/api/ping");
     expect(plain.headers.get("strict-transport-security")).toBe(HSTS);
-    const http = await prod.client().get("/", { headers: { "X-Forwarded-Proto": "http" } });
+    const http = await server.client().get("/", { headers: { "X-Forwarded-Proto": "http" } });
     expect(http.headers.get("strict-transport-security")).toBe(HSTS);
-    const bare = await rawHttp(prod.ports.http, rawRequest("GET", "/api/ping"));
+    const bare = await rawHttp(server.ports.http, rawRequest("GET", "/api/ping"));
     expect(bare.headers["strict-transport-security"]).toBe(HSTS);
   });
 
@@ -138,11 +125,10 @@ describe("security headers", () => {
       .split("\r\n")
       .slice(1)
       .map((line) => line.slice(0, line.indexOf(":")).toLowerCase());
-    for (const name of ["content-security-policy", "x-content-type-options", "x-frame-options", "referrer-policy", "content-type", "etag", "content-length", "date"]) {
+    for (const name of ["content-security-policy", "x-content-type-options", "x-frame-options", "referrer-policy", "strict-transport-security", "content-type", "etag", "content-length", "date"]) {
       expect({ name, count: names.filter((entry) => entry === name).length }).toEqual({ name, count: 1 });
     }
     expect(names).not.toContain("transfer-encoding");
-    expect(names).not.toContain("strict-transport-security");
     expect(names).not.toContain("set-cookie");
   });
 });
@@ -324,7 +310,7 @@ describe("a JSON request body", () => {
   // NOTE: a NUL character reaches the database, which refuses it as text, and
   // the route fails instead of answering "not found".
   test("a NUL character in a looked-up field is a 500", async () => {
-    const result = await prod.client().request("POST", "/api/users/login", {
+    const result = await server.client().request("POST", "/api/users/login", {
       body: '{"username":"a\\u0000b","password":"x"}',
       headers: { "Content-Type": "application/json" },
     });
@@ -398,7 +384,7 @@ describe("which requests are read as JSON", () => {
         `POST ${PROBE} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 1\r\n` +
         types.map((type) => `Content-Type: ${type}\r\n`).join("") +
         "\r\n{";
-      const response = await rawHttp(dev.ports.http, head);
+      const response = await rawHttp(server.ports.http, head);
       expect({ types, status: response.status, answer: JSON.parse(response.body) }).toEqual({
         types,
         status: 200,
@@ -464,19 +450,19 @@ describe("which requests are read as JSON", () => {
     const chunks = ['{"email":', '"someone@', 'elsewhere.example"}'];
     const chunked = chunks.map((chunk) => `${chunk.length.toString(16)}\r\n${chunk}\r\n`).join("") + "0\r\n\r\n";
     const response = await rawHttp(
-      dev.ports.http,
+      server.ports.http,
       `POST ${PROBE} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n${chunked}`
     );
     expect(response.status).toBe(200);
     expect(JSON.parse(response.body)).toEqual(READ);
 
     const malformed = await rawHttp(
-      dev.ports.http,
+      server.ports.http,
       `POST ${PROBE} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n{\r\n0\r\n\r\n`
     );
     expect(malformed.status).toBe(400);
     const empty = await rawHttp(
-      dev.ports.http,
+      server.ports.http,
       `POST ${PROBE} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n`
     );
     expect(empty.status).toBe(200);
@@ -523,7 +509,7 @@ describe("a compressed JSON body", () => {
     const head =
       `POST ${PROBE} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\n` +
       `Content-Encoding: identity\r\nContent-Encoding: identity\r\nContent-Length: ${PROBE_BODY.length}\r\n\r\n${PROBE_BODY}`;
-    const response = await rawHttp(dev.ports.http, head);
+    const response = await rawHttp(server.ports.http, head);
     expect(response.status).toBe(415);
   });
 
@@ -611,7 +597,7 @@ describe("the 10 MiB limit on a JSON body", () => {
 
   test("a declared length over the limit is refused before the body arrives", async () => {
     const response = await rawHttp(
-      dev.ports.http,
+      server.ports.http,
       `POST ${PROBE} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: ${TEN_MIB + 1}\r\n\r\n{}`
     );
     expect(response.status).toBe(413);
@@ -620,7 +606,7 @@ describe("the 10 MiB limit on a JSON body", () => {
 
   test("a chunked body over the limit is refused as it passes it", async () => {
     const response = await new Promise<RawResponse>((resolve, reject) => {
-      const socket = net.createConnection({ port: dev.ports.http, host: "127.0.0.1" });
+      const socket = net.createConnection({ port: server.ports.http, host: "127.0.0.1" });
       const received: Buffer[] = [];
       socket.on("error", () => undefined);
       socket.on("data", (chunk) => received.push(Buffer.from(chunk)));
@@ -648,12 +634,12 @@ describe("the 10 MiB limit on a JSON body", () => {
 
   test("the limit is checked before the content encoding, the charset before the limit", async () => {
     const encoded = await rawHttp(
-      dev.ports.http,
+      server.ports.http,
       `POST ${PROBE} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Encoding: br\r\nContent-Length: ${TEN_MIB + 1}\r\n\r\n{}`
     );
     expect(encoded.status).toBe(413);
     const charset = await rawHttp(
-      dev.ports.http,
+      server.ports.http,
       `POST ${PROBE} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json; charset=latin1\r\nContent-Length: ${TEN_MIB + 1}\r\n\r\n{}`
     );
     expect(charset.status).toBe(415);
@@ -679,7 +665,7 @@ describe("body errors outside the API are answered in plain text", () => {
         expect({ target, status: result.status, text: result.text }).toEqual({ target, status, text });
         expect(result.headers.get("content-type")).toBe(TEXT_TYPE);
         expect(result.headers.get("etag")).toBe(etag ?? weakEtag(text));
-        expect(securityHeadersOf(result.headers)).toEqual(expectedSecurityHeaders(false));
+        expect(securityHeadersOf(result.headers)).toEqual(SECURITY_HEADERS);
       }
     }
   );
@@ -740,7 +726,7 @@ describe("unknown API paths", () => {
         expect(response.headers["content-type"]).toBe(JSON_TYPE);
         expect(response.headers.etag).toBe('W/"29-bqFQf04cP+qEAj/lqMkazPSGU3k"');
         expect(response.headers["content-length"]).toBe("41");
-        expect(securityHeadersOf(response.headers)).toEqual(expectedSecurityHeaders(false));
+        expect(securityHeadersOf(response.headers)).toEqual(SECURITY_HEADERS);
       }
     }
   );
@@ -875,32 +861,32 @@ describe("how the request target is read", () => {
 
 describe("HTTP details", () => {
   test("an HTTP/1.1 request without a Host header is refused with 400", async () => {
-    const response = await rawHttp(dev.ports.http, "GET /api/ping HTTP/1.1\r\nConnection: close\r\n\r\n");
+    const response = await rawHttp(server.ports.http, "GET /api/ping HTTP/1.1\r\nConnection: close\r\n\r\n");
     expect(response.status).toBe(400);
-    const posted = await rawHttp(dev.ports.http, "POST /api/users/login HTTP/1.1\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    const posted = await rawHttp(server.ports.http, "POST /api/users/login HTTP/1.1\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
     expect(posted.status).toBe(400);
   });
 
   test("an HTTP/1.0 request needs none, and an empty or repeated one will do", async () => {
-    const old = await rawHttp(dev.ports.http, "GET /api/ping HTTP/1.0\r\n\r\n");
+    const old = await rawHttp(server.ports.http, "GET /api/ping HTTP/1.0\r\n\r\n");
     expect(old.status).toBe(200);
     expect(old.body).toBe('{"status":"success"}');
-    const empty = await rawHttp(dev.ports.http, "GET /api/ping HTTP/1.1\r\nHost:\r\nConnection: close\r\n\r\n");
+    const empty = await rawHttp(server.ports.http, "GET /api/ping HTTP/1.1\r\nHost:\r\nConnection: close\r\n\r\n");
     expect(empty.status).toBe(200);
-    const twice = await rawHttp(dev.ports.http, "GET /api/ping HTTP/1.1\r\nHost: a.example\r\nHost: b.example\r\nConnection: close\r\n\r\n");
+    const twice = await rawHttp(server.ports.http, "GET /api/ping HTTP/1.1\r\nHost: a.example\r\nHost: b.example\r\nConnection: close\r\n\r\n");
     expect(twice.status).toBe(200);
   });
 
   test("the Host header plays no part in routing", async () => {
     for (const host of ["mail.test", "evil.example", "localhost:1", "[::1]", "a b", "*"]) {
-      const response = await rawHttp(dev.ports.http, `GET /api/ping HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`);
+      const response = await rawHttp(server.ports.http, `GET /api/ping HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`);
       expect({ host, status: response.status }).toEqual({ host, status: 200 });
     }
   });
 
   test("several requests on one connection are answered in order", async () => {
     const response = await rawHttp(
-      dev.ports.http,
+      server.ports.http,
       "GET /api/ping HTTP/1.1\r\nHost: localhost\r\n\r\n" +
         "GET /api/nothing HTTP/1.1\r\nHost: localhost\r\n\r\n" +
         "POST /api/users/set-info HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}" +
@@ -928,7 +914,7 @@ describe("HTTP details", () => {
   test.each(["FOO", "get", "Get", "GETX", "PATCHY", "BREW", "TRACK", "DEBUG", "X-CUSTOM", "UPDATE", "DESCRIBE"])(
     "a method the server does not know (%s) gets no answer: the connection is closed",
     async (method) => {
-      const response = await rawHttp(dev.ports.http, `${method} /api/ping HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`);
+      const response = await rawHttp(server.ports.http, `${method} /api/ping HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`);
       expect({ method, status: response.status, raw: response.raw }).toEqual({ method, status: 0, raw: "" });
       // The server is none the worse for it.
       expect((await raw("GET", "/api/ping")).status).toBe(200);
@@ -953,7 +939,7 @@ describe("HTTP details", () => {
 
 describe("validators on API answers", () => {
   test("the ETag is a weak hash of the exact body", async () => {
-    const client = dev.client();
+    const client = server.client();
     const cases: [string, string, unknown?][] = [
       ["GET", "/api/ping"],
       ["GET", "/api/users/login"],
@@ -971,13 +957,13 @@ describe("validators on API answers", () => {
       expect(result.headers.get("etag")).toMatch(/^W\/"[0-9a-f]+-[A-Za-z0-9+/]{27}"$/);
     }
     // A body with characters of more than one byte: the length is in bytes.
-    await dev.db.query(
+    await server.db.query(
       "INSERT INTO users (username, password, email) VALUES ('ünï-🔑', 'x', 'unicode@elsewhere.example') ON CONFLICT DO NOTHING"
     );
-    const signedIn = dev.client();
+    const signedIn = server.client();
     await signedIn.login("admin", ADMIN_PASSWORD);
-    const [session] = await dev.db.query("SELECT session_id FROM sessions ORDER BY updated DESC LIMIT 1");
-    await dev.db.query("UPDATE sessions SET session_username = 'ünï-🔑 日本' WHERE session_id = $1", [session!.session_id]);
+    const [session] = await server.db.query("SELECT session_id FROM sessions ORDER BY updated DESC LIMIT 1");
+    await server.db.query("UPDATE sessions SET session_username = 'ünï-🔑 日本' WHERE session_id = $1", [session!.session_id]);
     const who = await signedIn.get("/api/users/login");
     expect(who.body.body.user.username).toBe("ünï-🔑 日本");
     expect(who.headers.get("etag")).toBe(weakEtag(who.text));
@@ -996,7 +982,7 @@ describe("validators on API answers", () => {
       expect(again.headers["content-type"]).toBeUndefined();
       expect(again.headers["content-length"]).toBeUndefined();
       expect(again.headers["transfer-encoding"]).toBeUndefined();
-      expect(securityHeadersOf(again.headers)).toEqual(expectedSecurityHeaders(false));
+      expect(securityHeadersOf(again.headers)).toEqual(SECURITY_HEADERS);
 
       const head = await raw("HEAD", target, { "If-None-Match": etag });
       expect(head.status).toBe(304);
@@ -1020,7 +1006,7 @@ describe("validators on API answers", () => {
   test("a repeated If-None-Match header is read as one list", async () => {
     const etag = (await raw("GET", "/api/ping")).headers.etag!;
     const response = await rawHttp(
-      dev.ports.http,
+      server.ports.http,
       `GET /api/ping HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nIf-None-Match: "nope"\r\nIf-None-Match: ${etag}\r\n\r\n`
     );
     expect(response.status).toBe(304);
@@ -1035,15 +1021,15 @@ describe("validators on API answers", () => {
   });
 
   test("only GET and HEAD are conditional", async () => {
-    const posted = await dev.client().post("/api/users/set-info", {}, { headers: { "If-None-Match": "*" } });
+    const posted = await server.client().post("/api/users/set-info", {}, { headers: { "If-None-Match": "*" } });
     expect(posted.status).toBe(200);
     expect(posted.body).toEqual(NOT_READ);
-    const deleted = await dev.client().delete("/api/users/login", { headers: { "If-None-Match": "*" } });
+    const deleted = await server.client().delete("/api/users/login", { headers: { "If-None-Match": "*" } });
     expect(deleted.status).toBe(200);
   });
 
   test("a 304 for a signed-in caller still renews the session cookie", async () => {
-    const client = dev.client();
+    const client = server.client();
     await client.login("admin", ADMIN_PASSWORD);
     const first = await client.get("/api/users/login");
     const again = await client.get("/api/users/login", { headers: { "If-None-Match": first.headers.get("etag")! } });

@@ -10,13 +10,13 @@ bun install
 bun test                        # web client and scripts
 (cd src/server && cargo test)   # server
 
-# Run development server (requires PostgreSQL)
-bun run dev
+# Run development server (requires PostgreSQL; loads .env.local)
+bun --env-file=.env.local run dev
 
-# Build for production
+# Build the release server, the web client and the account script
 bun run build
 
-# Start production server
+# Build and start the release server
 bun run start
 ```
 
@@ -67,6 +67,7 @@ The IMAP/SMTP port env vars exist primarily to let non-root sandboxes bind high 
 
 | Variable | Required | Description |
 |----------|----------|-------------|
+| `SECRET` | Yes | Signs session cookies. The server refuses to boot while it is unset or a value this repository publishes; generate one with `openssl rand -base64 32`. |
 | `APP_HOSTNAME` | Recommended | The hostname mail clients use to connect to IMAP/SMTP. Must match the TLS certificate CN/SAN. Used in autoconfig XML and IMAP/SMTP TLS greetings. |
 | `EMAIL_DOMAIN` | Yes | The domain used for email addresses (`*@EMAIL_DOMAIN`). MX records should point to this domain's mail server. |
 | `MAILGUN_KEY` | For sending | Mailgun API key. Required to send outgoing mail. |

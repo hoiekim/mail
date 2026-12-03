@@ -556,29 +556,3 @@ describe("response framing", () => {
     }
   });
 });
-
-describe("a production server", () => {
-  let production: TestServer;
-  beforeAll(async () => {
-    production = await startServer({ production: true });
-  }, 90_000);
-  afterAll(async () => {
-    await production?.stop();
-  });
-
-  test("keeps the same gate, with independent clients", async () => {
-    const first = production.client();
-    const second = production.client();
-    const login = await first.login("admin", ADMIN_PASSWORD);
-    expect(login.setCookies.join(";")).toContain("Secure");
-    expect((await first.get("/api/mails/accounts")).body).toEqual({
-      status: "success",
-      body: { received: [], sent: [], spam: [], shared: [] },
-    });
-    const refused = await second.get("/api/mails/accounts");
-    expect(refused.status).toBe(401);
-    expect(refused.body).toEqual(NOT_LOGGED_IN);
-    expect((await second.get("/api/mails/domain")).body).toEqual({ status: "success", body: "mail.test" });
-    expect(refused.headers.get("strict-transport-security")).toBe("max-age=31536000; includeSubDomains");
-  });
-});

@@ -31,17 +31,14 @@ import {
 
 const RO_PASSWORD = "read-only-password-e2e";
 
-/** Production posture: every client has its own address, so its own login quota. */
+/** Every client has its own address, so its own login quota. */
 let server: TestServer;
-/** Development posture: plain cookies. */
-let dev: TestServer;
 let admin: { id: string; email: string };
 let alice: TestUser;
 let bob: TestUser;
 
 beforeAll(async () => {
-  server = await startServer({ production: true, env: { ADMIN_RO_PASSWORD: RO_PASSWORD } });
-  dev = await startServer();
+  server = await startServer({ env: { ADMIN_RO_PASSWORD: RO_PASSWORD } });
   admin = await adminUser(server);
   alice = await createUser(server, "alice");
   bob = await createUser(server, "bob");
@@ -49,7 +46,6 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await server?.stop();
-  await dev?.stop();
 });
 
 const userText = (user: { id: string; email: string; username: string }, version = 1) =>
@@ -555,24 +551,13 @@ describe("POST /api/users/login — the session it issues", () => {
     expect(Math.floor(row.cookie_expires!.getTime() / 1000)).toBe(Date.parse(cookie.attributes.expires!) / 1000);
   });
 
-  test("sets a Secure cookie in production", async () => {
+  test("sets a Secure cookie", async () => {
     const login = await server.client().login(alice.username, alice.password);
     const cookie = onlySetCookie(login);
-    expectSessionCookie(cookie, { secure: true });
+    expectSessionCookie(cookie);
     expect(login.setCookies[0]).toMatch(
       /^connect\.sid=s%3A[A-Za-z0-9_-]{32}\.[A-Za-z0-9%]+; Path=\/; Expires=[A-Za-z0-9,: ]+ GMT; HttpOnly; Secure; SameSite=Strict$/
     );
-  });
-
-  test("sets a plain cookie in development, and stores it as not secure", async () => {
-    const client = dev.client();
-    const login = await client.login("admin", ADMIN_PASSWORD);
-    const cookie = onlySetCookie(login);
-    expectSessionCookie(cookie, { secure: false });
-    expect(login.setCookies[0]).toMatch(
-      /^connect\.sid=s%3A[A-Za-z0-9_-]{32}\.[A-Za-z0-9%]+; Path=\/; Expires=[A-Za-z0-9,: ]+ GMT; HttpOnly; SameSite=Strict$/
-    );
-    expect((await sessionRow(dev, sessionIdOf(client)))!.cookie_secure).toBe("false");
   });
 
   test("signs the cookie with the server's secret", async () => {
@@ -650,15 +635,13 @@ describe("POST /api/users/login — the session it issues", () => {
 });
 
 describe("POST /api/users/login — no read-only account", () => {
-  // The production server above runs with ADMIN_RO_PASSWORD set, which
-  // earlier versions read to create `admin-ro`. Reading a domain is a role
-  // its owner grants now.
+  // The server above runs with ADMIN_RO_PASSWORD set, which earlier
+  // versions read to create `admin-ro`. Reading a domain is a role its owner
+  // grants now.
   test("ADMIN_RO_PASSWORD creates no account, and nothing signs in with it", async () => {
-    for (const target of [server, dev]) {
-      expect(await target.db.query("SELECT 1 FROM users WHERE username = 'admin-ro'")).toEqual([]);
-      const { body } = await target.client().post("/api/users/login", { username: "admin-ro", password: RO_PASSWORD });
-      expect(body).toEqual(INVALID_CREDENTIALS);
-    }
+    expect(await server.db.query("SELECT 1 FROM users WHERE username = 'admin-ro'")).toEqual([]);
+    const { body } = await server.client().post("/api/users/login", { username: "admin-ro", password: RO_PASSWORD });
+    expect(body).toEqual(INVALID_CREDENTIALS);
     const asAdmin = await server.client().post("/api/users/login", { username: "admin", password: RO_PASSWORD });
     expect(asAdmin.body).toEqual(INVALID_CREDENTIALS);
   });

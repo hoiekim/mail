@@ -1,12 +1,7 @@
 /**
- * Structured logging module for the account script.
- *
- * - Production: JSON output for log aggregators
- * - Development: Human-readable colored output
- * - Test: Silent by default (LOG_LEVEL=debug to enable)
+ * Structured logging module for the account script: one JSON object per line,
+ * at `LOG_LEVEL` (default `info`).
  */
-
-import { isProduction, nodeEnv } from "./env";
 
 type LogLevel = "debug" | "info" | "warn" | "error";
 
@@ -33,20 +28,9 @@ const LOG_LEVELS: Record<LogLevel, number> = {
   error: 3,
 };
 
-const LEVEL_COLORS: Record<LogLevel, string> = {
-  debug: "\x1b[36m", // cyan
-  info: "\x1b[32m", // green
-  warn: "\x1b[33m", // yellow
-  error: "\x1b[31m", // red
-};
-
-const RESET = "\x1b[0m";
-
 function getLogLevel(): LogLevel {
   const env = process.env.LOG_LEVEL?.toLowerCase();
   if (env && env in LOG_LEVELS) return env as LogLevel;
-  // Default: silent in test, info otherwise
-  if (nodeEnv() === "test") return "error";
   return "info";
 }
 
@@ -67,31 +51,6 @@ function formatError(error: unknown): LogEntry["error"] | undefined {
   return { message: String(error) };
 }
 
-function formatJson(entry: LogEntry): string {
-  return JSON.stringify(entry);
-}
-
-function formatPretty(entry: LogEntry): string {
-  const color = LEVEL_COLORS[entry.level];
-  const time = new Date(entry.timestamp).toLocaleTimeString();
-  const levelStr = `${color}${entry.level.toUpperCase().padEnd(5)}${RESET}`;
-
-  let output = `${time} ${levelStr} ${entry.message}`;
-
-  if (entry.context && Object.keys(entry.context).length > 0) {
-    output += ` ${JSON.stringify(entry.context)}`;
-  }
-
-  if (entry.error) {
-    output += `\n  ${LEVEL_COLORS.error}Error: ${entry.error.message}${RESET}`;
-    if (entry.error.stack && process.env.LOG_LEVEL === "debug") {
-      output += `\n  ${entry.error.stack}`;
-    }
-  }
-
-  return output;
-}
-
 function log(
   level: LogLevel,
   message: string,
@@ -108,7 +67,7 @@ function log(
     error: formatError(error),
   };
 
-  const output = isProduction() ? formatJson(entry) : formatPretty(entry);
+  const output = JSON.stringify(entry);
 
   if (level === "error") {
     console.error(output);

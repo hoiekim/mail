@@ -49,10 +49,13 @@ test("an unread mail is counted", async () => {
   (password `ADMIN_PASSWORD`) owning the served zone, as an operator does
   after installing; `seedAdmin: false` leaves the database empty.
   `createUser` inserts an account with its own `<username>.mail.test`, and
-  `giveDomains` makes an account the owner of more. `production: true`
-  gives the production posture, where a client names its own address with
-  `X-Forwarded-For`, so each `server.client()` has its own rate-limit
-  buckets. `tls: true` opens the TLS listeners. `env` sets anything else.
+  `giveDomains` makes an account the owner of more. Every server gets a
+  private `SECRET`. Each `server.client()` names its own address with
+  `X-Forwarded-For` and says `X-Forwarded-Proto: https`, as a reverse proxy
+  would, so it has its own rate-limit buckets and gets the `Secure` session
+  cookie; `client({ forwarded: false })` is a plain-HTTP request from
+  127.0.0.1 instead. `tls: true` opens the TLS listeners. `env` sets anything
+  else; `undefined` removes a default.
 - `server.db.query(sql, values)` reads and seeds the database directly.
 - `server.mailgun.requests` and `server.alarms.alarms` are what the server
   sent out.
@@ -62,4 +65,5 @@ test("an unread mail is counted", async () => {
   `harness/issuer.ts`; import them by path.
 
 Set `MAIL_E2E_LOGS=1` to stream the server's output while a test runs, or
-print `server.logs()`. `bun run typecheck:e2e` type-checks the suite.
+print `server.logs()`. The server logs JSON lines; `server.logEntries()`
+parses them, so a test matches on an entry's `message` and `context`. `bun run typecheck:e2e` type-checks the suite.

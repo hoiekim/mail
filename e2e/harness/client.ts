@@ -3,13 +3,16 @@ import type { TestServer } from "./server";
 
 export interface ClientOptions {
   /**
-   * The client address to claim through `X-Forwarded-For`. Only a production
-   * server believes it (from loopback); elsewhere every request is attributed
-   * to 127.0.0.1 whatever this says. Defaults to a fresh address per client,
-   * so one client's rate-limit buckets are its own.
+   * The client address to claim through `X-Forwarded-For`, which the server
+   * believes from loopback, as from a reverse proxy; `X-Forwarded-Proto:
+   * https` goes with it. Defaults to a fresh address per client, so one
+   * client's rate-limit buckets are its own.
    */
   ip?: string;
-  /** Set false to send no forwarding headers at all. */
+  /**
+   * Set false to send no forwarding headers at all: the request is then a
+   * plain-HTTP one from 127.0.0.1, which gets no session cookie back.
+   */
   forwarded?: boolean;
   /** Headers added to every request. */
   headers?: Record<string, string>;
@@ -102,7 +105,7 @@ export class ApiClient {
 
   async request<T = any>(method: string, path: string, options: RequestOptions = {}): Promise<ApiResult<T>> {
     const headers = new Headers(this.defaults);
-    if (this.forwarded && this.server.production) {
+    if (this.forwarded) {
       headers.set("X-Forwarded-For", this.ip);
       headers.set("X-Forwarded-Proto", "https");
     }

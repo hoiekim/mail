@@ -3,9 +3,9 @@
 ## Development Setup
 
 1. Clone the repository
-2. Copy `.env.example` to `.env.local` (gitignored)
+2. Copy `.env.example` to `.env.local` (gitignored) and set `SECRET` in it (`openssl rand -base64 32`)
 3. Run `bun install`
-4. Run `bun run dev`
+4. Run `bun --env-file=.env.local run dev`
 
 ## Testing
 
@@ -89,7 +89,7 @@ Before committing, verify:
 
 Required for full functionality:
 - `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DATABASE` — PostgreSQL connection
-- `SECRET` — Express session secret
+- `SECRET` — Signs session cookies; the server refuses to boot without a private one
 - `EMAIL_DOMAIN` — The served zone: each account receives mail at `*@<username>.<EMAIL_DOMAIN>`
 
 Accounts are created with `bun run user create <username>` (without single sign-on), or `bun ./build/cli/user.js create <username>` from the built files, as in the Docker image; nothing creates one at boot. `bun run build-cli` bundles that script.

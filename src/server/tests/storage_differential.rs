@@ -855,7 +855,7 @@ async fn the_rust_repositories_leave_the_database_the_bun_repositories_leave() {
     std::env::set_var("POSTGRES_USER", &server.user);
     std::env::set_var("POSTGRES_PASSWORD", &server.password);
     std::env::set_var("POSTGRES_DATABASE", &database);
-    std::env::set_var("NODE_ENV", "test");
+    std::env::set_var("LOG_LEVEL", "error");
 
     // Attachments are measured under `./attachments`.
     let work_directory = tempfile::tempdir().expect("a temporary directory");

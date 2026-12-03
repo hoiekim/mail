@@ -26,11 +26,11 @@ const KNOWN_EVENTS = [
   "temporary_fail",
 ];
 
-/** Production posture: every client has its own address and its own sixty requests. */
+/** Every client has its own address and its own sixty requests. */
 let server: TestServer;
 
 beforeAll(async () => {
-  server = await startServer({ production: true, env: { MAILGUN_WEBHOOK_SIGNING_KEY: KEY } });
+  server = await startServer({ env: { MAILGUN_WEBHOOK_SIGNING_KEY: KEY } });
 }, 90_000);
 
 afterAll(async () => {
@@ -887,7 +887,7 @@ describe("POST /api/mailgun-events — paths and methods", () => {
 describe("POST /api/mailgun-events — alarms", () => {
   let alarmed: TestServer;
   beforeAll(async () => {
-    alarmed = await startServer({ production: true, env: { MAILGUN_WEBHOOK_SIGNING_KEY: KEY } });
+    alarmed = await startServer({ env: { MAILGUN_WEBHOOK_SIGNING_KEY: KEY } });
   }, 90_000);
   afterAll(async () => {
     await alarmed?.stop();

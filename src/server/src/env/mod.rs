@@ -19,16 +19,6 @@ pub fn non_empty(name: &str) -> Option<String> {
     var(name).filter(|value| !value.is_empty())
 }
 
-pub fn node_env() -> Option<String> {
-    var("NODE_ENV")
-}
-
-/// The production posture: JSON logs, HSTS, secure cookies, forwarding
-/// headers believed from private addresses.
-pub fn is_production() -> bool {
-    node_env().as_deref() == Some("production")
-}
-
 /// A port setting, or `default` when it is unset or empty. Mirrors
 /// `parseInt(value, 10)`: leading digits count and anything unparseable is
 /// reported as `None` so the caller can fail the way a NaN port would.

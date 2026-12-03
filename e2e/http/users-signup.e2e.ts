@@ -29,12 +29,12 @@ const HOUR = 3_600_000;
 const INVALID_EMAIL = { status: "failed", message: "Signup failed because email is invalid." };
 const SUCCESS = { status: "success" };
 
-/** Production posture, so every client has its own address and token quota. */
+/** Every client has its own address and token quota. */
 let server: TestServer;
 let admin: { id: string; email: string };
 
 beforeAll(async () => {
-  server = await startServer({ production: true });
+  server = await startServer();
   admin = await adminUser(server);
 }, 90_000);
 
@@ -427,7 +427,7 @@ describe("POST /api/users/token — the link's host", () => {
   // NOTE: the link is built from APP_HOSTNAME alone, with no fallback to the
   // mail domain, so without it the mail carries "https://undefined/…".
   test("is the text 'undefined' when APP_HOSTNAME is unset", async () => {
-    const bare = await startServer({ production: true, env: { APP_HOSTNAME: undefined } });
+    const bare = await startServer({ env: { APP_HOSTNAME: undefined } });
     try {
       const email = "nohost@elsewhere.example";
       expect((await bare.client().post("/api/users/token", { email })).body).toEqual(SUCCESS);
@@ -585,7 +585,7 @@ describe("POST /api/users/set-info — resetting a password", () => {
 
     // The caller holds a new session on the new generation.
     const cookie = onlySetCookie(result);
-    expectSessionCookie(cookie, { secure: true });
+    expectSessionCookie(cookie);
     const session = (await sessionRow(server, sessionIdOfValue(cookie.value)))!;
     expect(session).toMatchObject({
       session_user_id: user.id,
@@ -871,7 +871,7 @@ describe("POST /api/users/set-info — completing a new sign-up", () => {
     expect(await userRow(server, placeholder.username)).toBeUndefined();
 
     const cookie = onlySetCookie(result);
-    expectSessionCookie(cookie, { secure: true });
+    expectSessionCookie(cookie);
     expect((await sessionRow(server, sessionIdOfValue(cookie.value)))!).toMatchObject({
       session_user_id: id,
       session_username: username,
@@ -978,7 +978,7 @@ describe("POST /api/users/set-info — completing a new sign-up", () => {
   });
 
   test("admin-ro is an ordinary name: a sign-up takes it, and it reads only its own mail", async () => {
-    const bare = await startServer({ production: true });
+    const bare = await startServer();
     try {
       const email = "grabber@elsewhere.example";
       expect((await bare.client().post("/api/users/token", { email })).body).toEqual(SUCCESS);

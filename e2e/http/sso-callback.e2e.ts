@@ -22,7 +22,7 @@ import {
 } from "../harness/issuer";
 
 const CLEAR_LOGIN_COOKIE = "__Host-login=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0";
-const SESSION_COOKIE = /^connect\.sid=s%3A([A-Za-z0-9_-]{32})\.[A-Za-z0-9%]+; Path=\/; Expires=[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT; HttpOnly; SameSite=Strict$/;
+const SESSION_COOKIE = /^connect\.sid=s%3A([A-Za-z0-9_-]{32})\.[A-Za-z0-9%]+; Path=\/; Expires=[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT; HttpOnly; Secure; SameSite=Strict$/;
 const TEN_MINUTES = 10 * 60 * 1000;
 
 const alice = person("alice");
@@ -909,13 +909,13 @@ describe("GET /api/auth/callback failures that are nobody's fault but ours or th
   });
 });
 
-describe("GET /api/auth/callback behind a proxy, in production", () => {
+describe("GET /api/auth/callback behind a proxy", () => {
   let issuer: FakeIssuer;
   let server: TestServer;
 
   beforeAll(async () => {
     issuer = await startIssuer();
-    server = await startServer({ env: issuer.env(), production: true });
+    server = await startServer({ env: issuer.env() });
   }, 90_000);
   afterAll(async () => {
     await server?.stop();

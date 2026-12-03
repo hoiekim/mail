@@ -1,4 +1,4 @@
-//! Structured logging: JSON lines in production, a readable line otherwise.
+//! Structured logging: one JSON object per line.
 //!
 //! ```ignore
 //! logger::info("Mailgun event", json!({ "event": event, "recipient": recipient }));
@@ -29,18 +29,7 @@ impl Level {
             Level::Error => "error",
         }
     }
-
-    fn color(self) -> &'static str {
-        match self {
-            Level::Debug => "\x1b[36m",
-            Level::Info => "\x1b[32m",
-            Level::Warn => "\x1b[33m",
-            Level::Error => "\x1b[31m",
-        }
-    }
 }
-
-const RESET: &str = "\x1b[0m";
 
 fn threshold() -> Level {
     match env::var("LOG_LEVEL").map(|v| v.to_lowercase()).as_deref() {
@@ -48,7 +37,6 @@ fn threshold() -> Level {
         Some("info") => Level::Info,
         Some("warn") => Level::Warn,
         Some("error") => Level::Error,
-        _ if env::node_env().as_deref() == Some("test") => Level::Error,
         _ => Level::Info,
     }
 }
@@ -64,40 +52,17 @@ fn emit(level: Level, message: &str, context: Value, error: Option<&dyn Display>
     if level < threshold() {
         return;
     }
-    let timestamp = chrono::Utc::now();
-    let context = non_empty_context(context);
-    let error = error.map(|e| e.to_string());
-
-    let line = if env::is_production() {
-        let mut entry = Map::new();
-        entry.insert("timestamp".into(), json!(js::iso_string(&timestamp)));
-        entry.insert("level".into(), json!(level.name()));
-        entry.insert("message".into(), json!(message));
-        if let Some(context) = context {
-            entry.insert("context".into(), Value::Object(context));
-        }
-        if let Some(error) = error {
-            entry.insert("error".into(), json!({ "message": error }));
-        }
-        Value::Object(entry).to_string()
-    } else {
-        let mut line = format!(
-            "{} {}{:<5}{} {}",
-            timestamp.format("%-I:%M:%S %p"),
-            level.color(),
-            level.name().to_uppercase(),
-            RESET,
-            message
-        );
-        if let Some(context) = context {
-            line.push(' ');
-            line.push_str(&Value::Object(context).to_string());
-        }
-        if let Some(error) = error {
-            line.push_str(&format!("\n  {}Error: {}{}", Level::Error.color(), error, RESET));
-        }
-        line
-    };
+    let mut entry = Map::new();
+    entry.insert("timestamp".into(), json!(js::iso_string(&chrono::Utc::now())));
+    entry.insert("level".into(), json!(level.name()));
+    entry.insert("message".into(), json!(message));
+    if let Some(context) = non_empty_context(context) {
+        entry.insert("context".into(), Value::Object(context));
+    }
+    if let Some(error) = error {
+        entry.insert("error".into(), json!({ "message": error.to_string() }));
+    }
+    let line = Value::Object(entry).to_string();
 
     if level >= Level::Warn {
         eprintln!("{line}");

@@ -122,7 +122,7 @@ fn database() -> Option<&'static str> {
             std::env::set_var("POSTGRES_PASSWORD", setting("PASSWORD", "postgres"));
             std::env::set_var("POSTGRES_DATABASE", &name);
             // One test trains a word the column cannot hold; its error log is expected.
-            std::env::set_var("NODE_ENV", "test");
+            std::env::set_var("LOG_LEVEL", "error");
 
             RUNTIME.block_on(async {
                 for table in ["users", "spam_allowlist", "spam_training"] {

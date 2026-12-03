@@ -217,7 +217,7 @@ async fn deliveries_and_sent_copies_are_stored_as_the_bun_server_stores_them() {
     std::env::set_var("POSTGRES_PASSWORD", setting("PASSWORD", "postgres"));
     std::env::set_var("POSTGRES_DATABASE", &database);
     std::env::set_var("EMAIL_DOMAIN", "mail.test");
-    std::env::set_var("NODE_ENV", "test");
+    std::env::set_var("LOG_LEVEL", "error");
 
     // Attachments are stored under `./attachments`.
     let work_directory = tempfile::tempdir().expect("a temporary directory");

@@ -8,7 +8,7 @@ import {
   INTERNAL_ERROR,
   JSON_TYPE,
   NOT_FOUND,
-  expectedSecurityHeaders,
+  SECURITY_HEADERS,
   rawRequest,
   securityHeadersOf,
   withDatabaseOffline,
@@ -69,7 +69,7 @@ describe("GET /api/health on a server without a certificate", () => {
     expect(headers.get("content-type")).toBe(JSON_TYPE);
     expect(headers.get("content-length")).toBe(String(text.length));
     expect(headers.get("etag")).toMatch(/^W\/"[0-9a-f]+-[A-Za-z0-9+/]{27}"$/);
-    expect(securityHeadersOf(headers)).toEqual(expectedSecurityHeaders(false));
+    expect(securityHeadersOf(headers)).toEqual(SECURITY_HEADERS);
     expect(setCookies).toEqual([]);
   });
 
@@ -186,7 +186,7 @@ describe("GET /api/health when something is down", () => {
         values: ["ok", "ok", "ok", "ok", "unhealthy", "unhealthy", "unhealthy"],
       });
       expect(headers.get("content-type")).toBe(JSON_TYPE);
-      expect(securityHeadersOf(headers)).toEqual(expectedSecurityHeaders(false));
+      expect(securityHeadersOf(headers)).toEqual(SECURITY_HEADERS);
 
       const head = await server.client().head("/api/health");
       expect(head.status).toBe(503);
@@ -229,7 +229,7 @@ describe("GET /api/health when something is down", () => {
       expect(page.status).toBe(500);
       expect(page.text).toBe("Internal server error");
       expect(page.headers.get("content-type")).toBe("text/plain; charset=utf-8");
-      expect(securityHeadersOf(page.headers)).toEqual(expectedSecurityHeaders(false));
+      expect(securityHeadersOf(page.headers)).toEqual(SECURITY_HEADERS);
       // …and a route that needs the database fails as a route.
       const login = await server.client().post("/api/users/login", { username: "admin", password: ADMIN_PASSWORD });
       expect(login.status).toBe(500);

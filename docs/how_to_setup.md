@@ -25,11 +25,11 @@ For detailed instruction, please keep reading this document.
                             // their own; see "Domains" below.
    APP_HOSTNAME             // Domain name that hosts the web app.
 
-   SECRET                   // Private value that signs session cookies. Required when
-                            // NODE_ENV=production: the server refuses to boot when it is
-                            // unset or set to a value this repository publishes, because
-                            // either one lets anyone forge a signed cookie. Generate one
-                            // with `openssl rand -base64 32`.
+   SECRET                   // Required. Private value that signs session cookies: the
+                            // server refuses to boot when it is unset or set to a value
+                            // this repository publishes, because either one lets anyone
+                            // forge a signed cookie. Generate one with
+                            // `openssl rand -base64 32`.
    MAILGUN_KEY              // (optional) API key issued by Mailgun. Used to send emails.
 
    OPENAI_KEY               // (optional) API key issued by OpenAI. Used to get insight of emails.
@@ -65,7 +65,7 @@ If you want to use this app only for receiving mails, skip this step.
 
 ## 4. Run app
 
-1. Production mode
+1. With Docker
 
    Make sure you have docker and docker-compose installed in your machine.
 
@@ -73,7 +73,7 @@ If you want to use this app only for receiving mails, skip this step.
    docker-compose up
    ```
 
-2. Development mode
+2. From source, for development
 
    Set following values in `.env.local` file to configure PostgreSQL for development. You can install and run PostgreSQL locally or use the docker-compose setup.
 
@@ -90,17 +90,17 @@ If you want to use this app only for receiving mails, skip this step.
 
    ```
    bun install
-   bun run dev
+   bun --env-file=.env.local run dev
    ```
 
 ### Running behind a reverse proxy
 
-In production the app resolves each request's client address through Express's
-`trust proxy` setting, which is fixed to the loopback and private ranges. A
-forwarding header is honoured only when the connection itself arrives from one
-of those addresses — in other words, from the proxy. A request that reaches the
-app port from anywhere else is attributed to its own socket address and its
-forwarding headers are ignored.
+The app resolves each request's client address from `X-Forwarded-For`, which
+it believes only from the loopback and private ranges. A forwarding header is
+honoured only when the connection itself arrives from one of those addresses —
+in other words, from the proxy. A request that reaches the app port from
+anywhere else is attributed to its own socket address and its forwarding
+headers are ignored.
 
 Rate limits are keyed on that address, so the proxy has to pass the real client
 address along or every client ends up sharing one bucket. With nginx:
@@ -110,9 +110,12 @@ proxy_set_header X-Forwarded-For $remote_addr;
 proxy_set_header X-Forwarded-Proto $scheme;
 ```
 
-`X-Forwarded-Proto` is what lets the session cookie's `Secure` attribute apply;
-without it Express sees a plaintext request and declines to set the cookie.
-`X-Real-IP` is not read — set `X-Forwarded-For` even if you already set it.
+The session cookie is always `Secure`, and the app sends it only on a request
+that the proxy, through `X-Forwarded-Proto`, says arrived over HTTPS. Without
+that header the app sees a plaintext request and declines to set the cookie,
+so nobody stays signed in. Every response also carries
+`Strict-Transport-Security`. `X-Real-IP` is not read — set `X-Forwarded-For`
+even if you already set it.
 
 Nothing other than the proxy needs to reach the app's HTTP port, so there is no
 reason to publish it on a public interface.
@@ -146,15 +149,49 @@ terminates it as before.
 
 ### Environment Variables
 
-In development (`bun run dev`), Bun loads environment variables from `.env` and `.env.local` in the working directory, and from `.env.<NODE_ENV>` when `NODE_ENV` is set, for example `NODE_ENV=development` in your terminal on Mac/Linux, or `set NODE_ENV=development` in Windows cmd. Keep variables that differ by host, such as external API credentials, in `.env.local`, which is not committed; `.env.example` lists them.
+The server reads only its process environment and loads no `.env` file itself. In development, `bun --env-file=.env.local run dev` loads `.env.local` into the environment of the processes `bun run dev` starts, the server among them; without `--env-file`, `bun run` (Bun 1.4.4) passes a package script only the shell's environment, so the server would see none of `.env.local`. Keep variables that differ by host, such as external API credentials, in `.env.local`, which is not committed; `.env.example` lists them.
 
-In the Docker image, the server reads only its process environment and loads no `.env` file. `docker-compose.yml` passes `.env.local` to it with `env_file`; a container started another way needs its variables passed explicitly, for example with `docker run --env-file`.
+In the Docker image, `docker-compose.yml` passes `.env.local` to the server with `env_file`; a container started another way needs its variables passed explicitly, for example with `docker run --env-file`.
+
+The server has one configuration for security and logging, with nothing to switch between development and production: the session cookie is always `Secure`, every response carries `Strict-Transport-Security`, forwarding headers are believed from loopback and private addresses, logs are JSON lines, and it refuses to boot without a private `SECRET`.
+
+### Upgrading from a version that read `NODE_ENV`
+
+Earlier versions behaved as described in "Running behind a reverse proxy" only
+when `NODE_ENV=production` was set, and otherwise ran in a development mode.
+Nothing reads `NODE_ENV` any more: a deployment that still sets
+`NODE_ENV=production` keeps running as it did, and the setting is ignored.
+A deployment that ran without it changes in these ways:
+
+- It refuses to boot while `SECRET`, with surrounding whitespace trimmed, is
+  empty or exactly `secret` or `inbox`, the values this repository published.
+  Set a private one before deploying. Without one, the development mode
+  signed cookies with `secret`; changing the key signs everyone out.
+- The session cookie is `Secure` and is sent only on requests the reverse
+  proxy marks with `X-Forwarded-Proto: https`; `Strict-Transport-Security` is
+  on every response.
+- `X-Forwarded-For` from loopback and private addresses is believed, so the
+  login and other rate limits count each client on its own instead of every
+  request under the proxy's address.
+- Logs are JSON lines instead of coloured text.
+
+A session started before the upgrade keeps the cookie attributes it was issued
+with until it ends; `DELETE FROM sessions` ends them all now, which signs
+everyone out.
 
 ## 5. Enjoy!
 
-Default port number is 3004. So you can connect to Mail at http://(your-server-ip):3004
+The server listens on port 3004. Serve it to browsers over HTTPS through a
+reverse proxy (see "Running behind a reverse proxy" above): the session cookie
+is `Secure`, and the server sends it only on a request the proxy marks as
+HTTPS, so opening `http://(your-server-ip):3004` directly shows the app but
+does not keep you signed in.
 
-For development mode, use port number 3000 instead.
+In development, open `http://localhost:3000`. Vite's dev server there forwards
+`/api` to the server and marks those requests as HTTPS, so the server sends
+its `Secure` session cookie, and Chrome keeps a `Secure` cookie that
+`http://localhost` sets: signing in there works. That was checked with Chrome
+only.
 
 No account exists until you create one. Without single sign-on, create accounts
 with the user script, which reads the same environment as the server (the

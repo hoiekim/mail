@@ -101,7 +101,7 @@ fn database() -> Option<&'static str> {
             std::env::set_var("POSTGRES_USER", setting("USER", "postgres"));
             std::env::set_var("POSTGRES_PASSWORD", setting("PASSWORD", "postgres"));
             std::env::set_var("POSTGRES_DATABASE", &name);
-            std::env::set_var("NODE_ENV", "test");
+            std::env::set_var("LOG_LEVEL", "error");
 
             RUNTIME.block_on(async {
                 for table in ["users", "sessions", "domains", "domain_claims", "domain_roles", "former_domains"] {

@@ -25,7 +25,7 @@ const VARIABLES: [&str; 7] = [
     "SMTPS_PORT",
     "SMTP_SUBMISSION_PORT",
     "PROXY_PROTOCOL",
-    "NODE_ENV",
+    "LOG_LEVEL",
 ];
 
 static TURN: Mutex<()> = Mutex::const_new(());
@@ -47,7 +47,7 @@ impl Environment {
         for name in ["SMTP_PORT", "SMTPS_PORT", "SMTP_SUBMISSION_PORT"] {
             std::env::set_var(name, "0");
         }
-        std::env::set_var("NODE_ENV", "test");
+        std::env::set_var("LOG_LEVEL", "error");
         Environment { saved, _turn: turn }
     }
 

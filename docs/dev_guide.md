@@ -16,11 +16,11 @@
 
 # CLI scripts
 
-- `bun start`: Builds and runs (production mode)
+- `bun start`: Builds everything and runs the release server
 - `bun run build`: Builds server, client & account script
-- `bun run dev`: Runs server & client separately (development mode)
-- `bun run dev-server`: Runs backend server only in development mode
-- `bun run dev-client`: Runs frontend server only in development mode
+- `bun run dev`: Runs a debug build of the server and Vite's dev server for the client (`bun --env-file=.env.local run dev` to load `.env.local`)
+- `bun run dev-server`: Runs a debug build of the server only
+- `bun run dev-client`: Runs Vite's dev server for the client only
 - `bun run typecheck`: Type-check the codebase without emitting
 - `bun test`: Run the client and script tests
 - `cd src/server && cargo test`: Run the server tests

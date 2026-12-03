@@ -17,7 +17,7 @@ jobs:
           # File-name checks: key/cert files by extension, env files by name.
           # .gitignore does not stop `git add -f`, so CI re-checks the name on
           # every PR. The committed `.env.example` and source modules named
-          # like env (scripts/lib/env.ts is a real module) stay allowed.
+          # like env stay allowed.
           CHANGED_FILES=$(git diff --name-only origin/${{ github.base_ref }}...HEAD)
           echo "Changed files:"
           echo "$CHANGED_FILES"

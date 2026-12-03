@@ -46,6 +46,10 @@ export default defineConfig({
       "/api": {
         target: "http://localhost:3004",
         changeOrigin: true,
+        // The session cookie is Secure, and the server sends it only on a
+        // request a proxy says arrived over HTTPS. Chrome keeps a Secure
+        // cookie that http://localhost sets, so this proxy says so.
+        headers: { "X-Forwarded-Proto": "https" },
       },
     },
   },

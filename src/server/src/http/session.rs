@@ -74,8 +74,6 @@ fn generate_session_id() -> String {
 #[derive(Debug, Clone)]
 pub struct SessionOptions {
     pub secret: String,
-    /// Sets the cookie's `Secure` attribute, and withholds it from a plain-HTTP request.
-    pub secure: bool,
 }
 
 type Fingerprint = (Option<SignedUser>, Option<SsoSession>);
@@ -95,7 +93,9 @@ pub struct HttpSession {
     options: SessionOptions,
 }
 
-fn fresh_cookie(options: &SessionOptions) -> RuntimeCookie {
+/// A new session's cookie. It is `Secure`, so it is withheld from a request
+/// that did not arrive over HTTPS (see [`HttpSession::commit`]).
+fn fresh_cookie() -> RuntimeCookie {
     RuntimeCookie {
         original_max_age: Some(SESSION_MAX_AGE_MS),
         max_age: None,
@@ -104,7 +104,7 @@ fn fresh_cookie(options: &SessionOptions) -> RuntimeCookie {
         http_only: Some(true),
         path: Some("/".to_string()),
         domain: None,
-        secure: Some(serde_json::Value::Bool(options.secure)),
+        secure: Some(serde_json::Value::Bool(true)),
         same_site: Some(serde_json::Value::String("strict".to_string())),
     }
 }
@@ -125,7 +125,7 @@ impl HttpSession {
         };
         let (id, user, auth, cookie) = match (stored, &cookie_id) {
             (Some(session), Some(id)) => (id.clone(), Some(session.user), session.auth, session.cookie),
-            _ => (generate_session_id(), None, None, fresh_cookie(&options)),
+            _ => (generate_session_id(), None, None, fresh_cookie()),
         };
         Ok(HttpSession {
             original_fingerprint: (user.clone(), auth.clone()),
@@ -166,7 +166,7 @@ impl HttpSession {
         let previous = std::mem::replace(&mut self.id, generate_session_id());
         self.user = None;
         self.auth = None;
-        self.cookie = fresh_cookie(&self.options);
+        self.cookie = fresh_cookie();
         self.store.destroy(&previous).await
     }
 

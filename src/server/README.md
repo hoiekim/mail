@@ -214,3 +214,8 @@ pins them:
   and the warn-versus-page split are the same.
 - **Time zone.** Dates without an offset are read as UTC, the zone the server
   runs in.
+- **One posture.** The Bun server had a development mode, chosen by its
+  environment, with plain cookies, no HSTS, forwarding headers ignored,
+  coloured logs and a published fallback `SECRET`. This server has only the
+  production one; the upgrade note in `docs/how_to_setup.md` lists what that
+  changes for a deployment that ran in the development mode.

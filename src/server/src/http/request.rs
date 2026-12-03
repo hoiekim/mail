@@ -177,10 +177,11 @@ impl HttpRequest {
     }
 }
 
-/// Decides whether a peer is a proxy whose forwarding headers are believed.
-pub type ProxyTrust = fn(&str) -> bool;
-
-/// Loopback and private addresses, including their IPv4-mapped IPv6 forms.
+/// Whether a peer is a proxy whose forwarding headers are believed: loopback
+/// and private addresses, including their IPv4-mapped IPv6 forms. The proxy
+/// is trusted by address, not by hop count: a request that reaches the port
+/// without passing the proxy cannot name its own address through a
+/// forwarding header.
 pub fn trust_loopback_and_private(address: &str) -> bool {
     let Ok(ip) = address.parse::<IpAddr>() else {
         return false;
@@ -196,10 +197,6 @@ pub fn trust_loopback_and_private(address: &str) -> bool {
             None => ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00,
         },
     }
-}
-
-pub fn trust_no_proxy(_address: &str) -> bool {
-    false
 }
 
 /// `X-Forwarded-For` entries, nearest hop first. Only spaces are trimmed.
@@ -218,11 +215,11 @@ fn forwarded_hops(header: Option<&str>) -> Vec<String> {
 /// from the socket outward and stopping at the first hop that is not a
 /// trusted proxy. A peer that is not itself trusted is the answer whatever
 /// headers it sends.
-pub fn resolve_client_ip(peer_address: &str, forwarded_for: Option<&str>, trust: ProxyTrust) -> String {
+pub fn resolve_client_ip(peer_address: &str, forwarded_for: Option<&str>) -> String {
     let mut hops = vec![peer_address.to_string()];
     hops.extend(forwarded_hops(forwarded_for));
     for hop in &hops[..hops.len() - 1] {
-        if !trust(hop) {
+        if !trust_loopback_and_private(hop) {
             return hop.clone();
         }
     }
@@ -230,9 +227,9 @@ pub fn resolve_client_ip(peer_address: &str, forwarded_for: Option<&str>, trust:
 }
 
 /// HTTPS when a trusted proxy says so in `X-Forwarded-Proto`.
-pub fn is_secure_request(peer_address: &str, forwarded_proto: Option<&str>, trust: ProxyTrust) -> bool {
+pub fn is_secure_request(peer_address: &str, forwarded_proto: Option<&str>) -> bool {
     match forwarded_proto {
-        Some(proto) if !proto.is_empty() && trust(peer_address) => {
+        Some(proto) if !proto.is_empty() && trust_loopback_and_private(peer_address) => {
             crate::js::trim(proto.split(',').next().unwrap_or("")) == "https"
         }
         _ => false,
@@ -460,13 +457,11 @@ mod tests {
 
     #[test]
     fn client_ip_resolution() {
-        let trust: ProxyTrust = trust_loopback_and_private;
-        assert_eq!(resolve_client_ip("127.0.0.1", Some("203.0.113.9"), trust), "203.0.113.9");
-        assert_eq!(resolve_client_ip("127.0.0.1", Some("1.1.1.1, 203.0.113.9, 10.0.0.2"), trust), "203.0.113.9");
-        assert_eq!(resolve_client_ip("8.8.8.8", Some("203.0.113.9"), trust), "8.8.8.8");
-        assert_eq!(resolve_client_ip("127.0.0.1", Some("10.0.0.1"), trust), "10.0.0.1");
-        assert_eq!(resolve_client_ip("127.0.0.1", None, trust), "127.0.0.1");
-        assert_eq!(resolve_client_ip("127.0.0.1", Some("203.0.113.9"), trust_no_proxy), "127.0.0.1");
+        assert_eq!(resolve_client_ip("127.0.0.1", Some("203.0.113.9")), "203.0.113.9");
+        assert_eq!(resolve_client_ip("127.0.0.1", Some("1.1.1.1, 203.0.113.9, 10.0.0.2")), "203.0.113.9");
+        assert_eq!(resolve_client_ip("8.8.8.8", Some("203.0.113.9")), "8.8.8.8");
+        assert_eq!(resolve_client_ip("127.0.0.1", Some("10.0.0.1")), "10.0.0.1");
+        assert_eq!(resolve_client_ip("127.0.0.1", None), "127.0.0.1");
         assert!(trust_loopback_and_private("::ffff:10.1.2.3"));
         assert!(trust_loopback_and_private("fd00::1"));
         assert!(!trust_loopback_and_private("172.32.0.1"));
@@ -475,12 +470,11 @@ mod tests {
 
     #[test]
     fn secure_requests() {
-        let trust: ProxyTrust = trust_loopback_and_private;
-        assert!(is_secure_request("127.0.0.1", Some("https"), trust));
-        assert!(is_secure_request("127.0.0.1", Some("https, http"), trust));
-        assert!(!is_secure_request("127.0.0.1", Some("http"), trust));
-        assert!(!is_secure_request("8.8.8.8", Some("https"), trust));
-        assert!(!is_secure_request("127.0.0.1", None, trust));
+        assert!(is_secure_request("127.0.0.1", Some("https")));
+        assert!(is_secure_request("127.0.0.1", Some("https, http")));
+        assert!(!is_secure_request("127.0.0.1", Some("http")));
+        assert!(!is_secure_request("8.8.8.8", Some("https")));
+        assert!(!is_secure_request("127.0.0.1", None));
     }
 
     #[test]

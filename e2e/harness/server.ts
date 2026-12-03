@@ -20,12 +20,6 @@ export interface ServerOptions {
   env?: Record<string, string | undefined>;
   /** Give the server a certificate, so its TLS and STARTTLS listeners open. */
   tls?: boolean;
-  /**
-   * Run with `NODE_ENV=production` and a private `SECRET`: secure cookies,
-   * HSTS, and forwarding headers believed from loopback, which lets a test
-   * name its own client address with `X-Forwarded-For`.
-   */
-  production?: boolean;
   /** How long to wait for every listener to come up. */
   startupTimeoutMs?: number;
   /**
@@ -50,7 +44,6 @@ export interface TestServer {
   url: string;
   ports: ServerPorts;
   domain: string;
-  production: boolean;
   /** The environment the server process was started with. */
   env: Record<string, string>;
   /** The server's working directory; `attachments/` is created under it. */
@@ -63,6 +56,8 @@ export interface TestServer {
   client(options?: ClientOptions): ApiClient;
   /** Everything the server has written to stdout and stderr so far. */
   logs(): string;
+  /** The log entries among {@link logs}: each line that is a JSON object. */
+  logEntries(): LogEntry[];
   /** Stops the process and starts it again on the same database, ports and directory. */
   restart(env?: Record<string, string | undefined>): Promise<void>;
   /** Stops the process without dropping anything; `restart` brings it back. */
@@ -70,6 +65,26 @@ export interface TestServer {
   /** Stops the server and removes its database, stubs and working directory. */
   stop(): Promise<void>;
 }
+
+/** One line the server's logger writes. */
+export interface LogEntry {
+  timestamp: string;
+  level: "debug" | "info" | "warn" | "error";
+  message: string;
+  context?: Record<string, unknown>;
+  error?: { message: string };
+}
+
+/** The lines of `output` that are JSON objects, as the logger writes them; anything else is skipped. */
+export const parseLogEntries = (output: string): LogEntry[] =>
+  output.split("\n").flatMap((line) => {
+    if (!line.startsWith("{")) return [];
+    try {
+      return [JSON.parse(line) as LogEntry];
+    } catch {
+      return [];
+    }
+  });
 
 const live = new Set<Subprocess>();
 process.on("exit", () => {
@@ -204,14 +219,12 @@ const buildEnv = (
     MAILGUN_URL: mailgun.url,
     DISCORD_ALARM_WEBHOOK: alarms.url,
     CLIENT_DIR,
+    // The server refuses to boot without a private one.
+    SECRET: crypto.randomBytes(36).toString("base64"),
   };
   if (certificate) {
     env.SSL_CERTIFICATE = certificate.certPath;
     env.SSL_CERTIFICATE_KEY = certificate.keyPath;
-  }
-  if (options.production) {
-    env.NODE_ENV = "production";
-    env.SECRET = crypto.randomBytes(36).toString("base64");
   }
   Object.assign(env, options.env ?? {});
   return Object.fromEntries(
@@ -274,7 +287,6 @@ export const startServer = async (options: ServerOptions = {}): Promise<TestServ
     url,
     ports,
     domain: env.EMAIL_DOMAIN ?? "mydomain",
-    production: env.NODE_ENV === "production",
     env,
     cwd,
     db,
@@ -283,6 +295,7 @@ export const startServer = async (options: ServerOptions = {}): Promise<TestServ
     certificate,
     client: (clientOptions) => new ApiClient(server, clientOptions),
     logs: () => output.join(""),
+    logEntries: () => parseLogEntries(output.join("")),
     kill: (signal) => terminate(child, signal),
     restart: async (overrides = {}) => {
       await terminate(child);
@@ -291,7 +304,6 @@ export const startServer = async (options: ServerOptions = {}): Promise<TestServ
         Object.entries(next).filter((entry): entry is [string, string] => entry[1] !== undefined)
       );
       server.env = env;
-      server.production = env.NODE_ENV === "production";
       child = await launch({ env, cwd, url, startupTimeoutMs, output });
     },
     stop: async () => {

@@ -34,8 +34,7 @@ use tokio_util::sync::CancellationToken;
 
 use self::error_handler::{error_handler, report_middleware_error, FailedRequest};
 use self::request::{
-    has_body, is_secure_request, read_json_body, resolve_client_ip, trust_loopback_and_private, trust_no_proxy,
-    HttpRequest, ProxyTrust, Query, RawBody,
+    has_body, is_secure_request, read_json_body, resolve_client_ip, HttpRequest, Query, RawBody,
 };
 use self::respond::{conditional, send, text, Body, Response};
 use self::routes::auth::is_raw_body_path;
@@ -49,8 +48,8 @@ type WireBody = BoxBody<Bytes, std::io::Error>;
 
 /// Security response headers, applied to every response. This is the single
 /// place they are defined.
-fn security_headers(production: bool) -> Vec<(&'static str, String)> {
-    let mut headers = vec![
+fn security_headers() -> Vec<(&'static str, String)> {
+    vec![
         (
             "Content-Security-Policy",
             [
@@ -73,11 +72,8 @@ fn security_headers(production: bool) -> Vec<(&'static str, String)> {
         ("X-Content-Type-Options", "nosniff".to_string()),
         ("X-Frame-Options", "DENY".to_string()),
         ("Referrer-Policy", "strict-origin-when-cross-origin".to_string()),
-    ];
-    if production {
-        headers.push(("Strict-Transport-Security", "max-age=31536000; includeSubDomains".to_string()));
-    }
-    headers
+        ("Strict-Transport-Security", "max-age=31536000; includeSubDomains".to_string()),
+    ]
 }
 
 fn is_autoconfig_path(path: &str) -> bool {
@@ -122,24 +118,16 @@ fn autoconfig() -> Response {
 pub struct HttpApp {
     store: PostgresSessionStore,
     session_secret: String,
-    production: bool,
-    trust: ProxyTrust,
     headers: Vec<(&'static str, String)>,
     client_path: PathBuf,
 }
 
 impl HttpApp {
     pub fn new(store: PostgresSessionStore) -> anyhow::Result<HttpApp> {
-        let production = env::is_production();
         Ok(HttpApp {
             store,
             session_secret: session_secret::resolve_session_secret()?,
-            production,
-            // The proxy is trusted by address, not by hop count: a request
-            // that reaches the port without passing the proxy cannot name
-            // its own address through a forwarding header.
-            trust: if production { trust_loopback_and_private } else { trust_no_proxy },
-            headers: security_headers(production),
+            headers: security_headers(),
             client_path: env::non_empty("CLIENT_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("build/client")),
@@ -176,8 +164,8 @@ impl HttpApp {
         peer_address: &str,
     ) -> Response {
         let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
-        let ip = resolve_client_ip(peer_address, header("x-forwarded-for"), self.trust);
-        let secure = is_secure_request(peer_address, header("x-forwarded-proto"), self.trust);
+        let ip = resolve_client_ip(peer_address, header("x-forwarded-for"));
+        let secure = is_secure_request(peer_address, header("x-forwarded-proto"));
         let request_has_body = has_body(&method, &headers, &body);
         let failed = |session_id: Option<&str>, error: &anyhow::Error| {
             error_handler(error, &FailedRequest { method: &method, path: &target.pathname, session_id })
@@ -195,7 +183,7 @@ impl HttpApp {
             Err(error) => return self.finish(&method, &headers, failed(None, &error.into())),
         };
 
-        let options = SessionOptions { secret: self.session_secret.clone(), secure: self.production };
+        let options = SessionOptions { secret: self.session_secret.clone() };
         let mut session = match HttpSession::load(header("cookie"), self.store, options).await {
             Ok(session) => session,
             Err(error) => return self.finish(&method, &headers, failed(None, &error.into())),

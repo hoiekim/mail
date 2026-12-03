@@ -4,7 +4,7 @@ import fs from "fs";
 import path from "path";
 import { ADMIN_PASSWORD, CLIENT_DIR, rawHttp, type RawResponse, type TestServer } from "../harness";
 import { startServer } from "./core-helpers";
-import { TEXT_TYPE, expectedSecurityHeaders, rawRequest, securityHeadersOf, sessionIdOf, sessionIdOfValue, parseSetCookie } from "./core-helpers";
+import { TEXT_TYPE, SECURITY_HEADERS, rawRequest, securityHeadersOf, sessionIdOf, sessionIdOfValue, parseSetCookie } from "./core-helpers";
 
 /**
  * The server serves `build/client`. The files a build produces are few and
@@ -234,7 +234,7 @@ describe("files of the built client", () => {
     expect(response.headers.get("accept-ranges")).toBe("bytes");
     expect(response.headers.get("content-disposition")).toBeNull();
     expect(response.headers.getSetCookie()).toEqual([]);
-    expect(securityHeadersOf(response.headers)).toEqual(expectedSecurityHeaders(false));
+    expect(securityHeadersOf(response.headers)).toEqual(SECURITY_HEADERS);
   });
 
   test("the entry document by name", async () => {
@@ -318,7 +318,7 @@ describe("files of the built client", () => {
       for (const name of ["content-type", "content-length", "etag", "last-modified", "cache-control", "accept-ranges"]) {
         expect({ target, name, value: head.headers[name] }).toEqual({ target, name, value: get.headers[name] });
       }
-      expect(securityHeadersOf(head.headers)).toEqual(expectedSecurityHeaders(false));
+      expect(securityHeadersOf(head.headers)).toEqual(SECURITY_HEADERS);
     }
   });
 
@@ -459,7 +459,7 @@ describe("Range requests", () => {
     expect(response.headers.etag).toBe(fixtureEtag(10));
     expect(response.headers["last-modified"]).toBe(LAST_MODIFIED);
     expect(response.headers["cache-control"]).toBe("public, max-age=0");
-    expect(securityHeadersOf(response.headers)).toEqual(expectedSecurityHeaders(false));
+    expect(securityHeadersOf(response.headers)).toEqual(SECURITY_HEADERS);
   });
 
   test.each([
@@ -507,7 +507,7 @@ describe("Range requests", () => {
     expect(response.headers.etag).toBe(fixtureEtag(10));
     expect(response.headers["last-modified"]).toBe(LAST_MODIFIED);
     expect(response.headers["cache-control"]).toBe("public, max-age=0");
-    expect(securityHeadersOf(response.headers)).toEqual(expectedSecurityHeaders(false));
+    expect(securityHeadersOf(response.headers)).toEqual(SECURITY_HEADERS);
   });
 
   test.each([
@@ -688,7 +688,7 @@ describe("conditional requests for a file", () => {
     expect(response.headers["content-type"]).toBeUndefined();
     expect(response.headers["content-length"]).toBeUndefined();
     expect(response.headers["transfer-encoding"]).toBeUndefined();
-    expect(securityHeadersOf(response.headers)).toEqual(expectedSecurityHeaders(false));
+    expect(securityHeadersOf(response.headers)).toEqual(SECURITY_HEADERS);
   });
 
   test.each([
@@ -924,7 +924,7 @@ describe("methods other than GET and HEAD outside the API", () => {
         expect(response.headers["cache-control"]).toBeUndefined();
         expect(response.headers["last-modified"]).toBeUndefined();
         expect(response.headers["accept-ranges"]).toBeUndefined();
-        expect(securityHeadersOf(response.headers)).toEqual(expectedSecurityHeaders(false));
+        expect(securityHeadersOf(response.headers)).toEqual(SECURITY_HEADERS);
       }
     }
   );
@@ -967,7 +967,7 @@ describe("mail-client autoconfig", () => {
     expect(response.headers["last-modified"]).toBeUndefined();
     expect(response.headers["accept-ranges"]).toBeUndefined();
     expect(response.headers["set-cookie"]).toBeUndefined();
-    expect(securityHeadersOf(response.headers)).toEqual(expectedSecurityHeaders(false));
+    expect(securityHeadersOf(response.headers)).toEqual(SECURITY_HEADERS);
   });
 
   test("answers with a trailing slash, in any letter case, with a query string, and HEAD", async () => {

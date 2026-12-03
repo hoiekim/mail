@@ -490,7 +490,7 @@ async fn the_mailbox_and_message_commands_run_on_the_store() {
     std::env::set_var("POSTGRES_PASSWORD", setting("PASSWORD", "postgres"));
     std::env::set_var("POSTGRES_DATABASE", &database);
     std::env::set_var("EMAIL_DOMAIN", "mail.test");
-    std::env::set_var("NODE_ENV", "test");
+    std::env::set_var("LOG_LEVEL", "error");
 
     // APPEND parses into `./attachments/.incoming`.
     let work_directory = tempfile::tempdir().expect("a temporary directory");

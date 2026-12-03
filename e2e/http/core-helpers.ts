@@ -61,7 +61,7 @@ type HeaderSource = Headers | Record<string, string>;
 const headerOf = (headers: HeaderSource, name: string): string | null =>
   headers instanceof Headers ? headers.get(name) : (headers[name] ?? null);
 
-/** The four security headers every response carries, and HSTS in production only. */
+/** The five security headers every response carries. */
 export const securityHeadersOf = (headers: HeaderSource) => ({
   "content-security-policy": headerOf(headers, "content-security-policy"),
   "x-content-type-options": headerOf(headers, "x-content-type-options"),
@@ -70,13 +70,13 @@ export const securityHeadersOf = (headers: HeaderSource) => ({
   "strict-transport-security": headerOf(headers, "strict-transport-security"),
 });
 
-export const expectedSecurityHeaders = (production: boolean) => ({
+export const SECURITY_HEADERS = {
   "content-security-policy": CONTENT_SECURITY_POLICY,
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
   "referrer-policy": "strict-origin-when-cross-origin",
-  "strict-transport-security": production ? HSTS : null,
-});
+  "strict-transport-security": HSTS,
+};
 
 export const JSON_TYPE = "application/json; charset=utf-8";
 export const TEXT_TYPE = "text/plain; charset=utf-8";
@@ -105,7 +105,7 @@ export const NON_STRINGS: [string, unknown][] = [
 ];
 
 /** The key a server signs its session cookie with. */
-export const sessionSecret = (server: TestServer): string => server.env.SECRET ?? "secret";
+export const sessionSecret = (server: TestServer): string => server.env.SECRET!;
 
 /** `s:<id>.<signature>`, the value of a signed session cookie before URL encoding. */
 export const signSessionId = (sessionId: string, secret: string): string =>
@@ -240,11 +240,9 @@ export const SESSION_ID = /^[A-Za-z0-9_-]{32}$/;
  * Checks the `Set-Cookie` of a freshly issued or renewed session: its name,
  * its attributes in order, and an expiry about seven days ahead.
  */
-export const expectSessionCookie = (cookie: ParsedCookie, { secure }: { secure: boolean }) => {
+export const expectSessionCookie = (cookie: ParsedCookie) => {
   expect(cookie.name).toBe("connect.sid");
-  expect(cookie.attributeNames).toEqual(
-    secure ? ["path", "expires", "httponly", "secure", "samesite"] : ["path", "expires", "httponly", "samesite"]
-  );
+  expect(cookie.attributeNames).toEqual(["path", "expires", "httponly", "secure", "samesite"]);
   expect(cookie.attributes.path).toBe("/");
   expect(cookie.attributes.samesite).toBe("Strict");
   expect(cookie.attributes.expires).toMatch(HTTP_DATE);
