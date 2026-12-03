@@ -66,11 +66,11 @@ struct Differences {
 }
 
 impl Differences {
-    fn check<T: PartialEq + std::fmt::Debug>(&mut self, case: &dyn std::fmt::Display, rust: T, bun: T) {
+    fn check<T: PartialEq + std::fmt::Debug>(&mut self, case: &dyn std::fmt::Display, rust: T, recorded: T) {
         self.compared += 1;
-        if rust != bun {
+        if rust != recorded {
             let case: String = case.to_string().chars().take(600).collect();
-            self.found.push(format!("case {case}\n   actual:  {rust:?}\n   fixture: {bun:?}"));
+            self.found.push(format!("case {case}\n   actual:  {rust:?}\n   fixture: {recorded:?}"));
         }
     }
 
@@ -112,8 +112,8 @@ fn lowercasing_is_javascripts() {
     for code_point in 0..=0x10FFFFu32 {
         let Some(character) = char::from_u32(code_point) else { continue };
         let source = character.to_string();
-        let bun = expected.get(&code_point).cloned().unwrap_or_else(|| source.clone());
-        differences.check(&format!("U+{code_point:04X}"), source.to_lowercase(), bun);
+        let recorded = expected.get(&code_point).cloned().unwrap_or_else(|| source.clone());
+        differences.check(&format!("U+{code_point:04X}"), source.to_lowercase(), recorded);
     }
     for context in fixture["contexts"].as_array().unwrap() {
         let input = context[0].as_str().unwrap();
@@ -244,14 +244,14 @@ async fn classify_email_matches_the_fixture() {
         let result = classify_email_using("user", email, &ClassifierStub::from_case(case)).await;
         spam_verdicts += usize::from(result.reason.is_some());
         not_a_number += usize::from(result.score.is_nan());
-        let bun_score = match &case["result"]["score"] {
+        let recorded_score = match &case["result"]["score"] {
             Value::String(text) if text == "NaN" => json!("NaN"),
             score => json!(score.as_f64().expect("a numeric score")),
         };
         differences.check(
             case,
             (spelled(result.score), result.reason),
-            (bun_score, case["result"]["reason"].as_str().map(str::to_string)),
+            (recorded_score, case["result"]["reason"].as_str().map(str::to_string)),
         );
     }
     // The corpus reaches both verdicts and the corrupted-count arithmetic.
@@ -576,9 +576,9 @@ async fn the_resolver_remembers_as_recorded() {
 
     let mut differences = Differences::default();
     for (sequence, steps) in sequences.iter().zip(replayed) {
-        for (bun, rust) in sequence["steps"].as_array().unwrap().iter().zip(steps) {
-            let step = format!("{}: {}", sequence["name"], bun["hostname"]);
-            differences.check(&step, rust, bun.clone());
+        for (recorded, rust) in sequence["steps"].as_array().unwrap().iter().zip(steps) {
+            let step = format!("{}: {}", sequence["name"], recorded["hostname"]);
+            differences.check(&step, rust, recorded.clone());
         }
     }
     differences.finish(25);

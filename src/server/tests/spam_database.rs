@@ -768,19 +768,19 @@ async fn run_stage(user_id: &str, input: &Value, name: &str) -> Value {
 fn the_stages_leave_what_is_recorded() {
     with_database(|| async {
         let input = golden("crosscheck_input.json");
-        let bun = golden("crosscheck.json");
+        let recorded = golden("crosscheck.json");
         let user = new_user().await;
         for stage in ["a", "b"] {
             let rust = run_stage(&user, &input, stage).await;
             for part in ["allowlistRemove", "allowlistAdd"] {
-                assert_eq!(rust[part], bun[stage][part], "stage {stage}: {part}");
+                assert_eq!(rust[part], recorded[stage][part], "stage {stage}: {part}");
             }
             for part in ["training", "docCounts", "classify", "allowlist", "allowlisted", "checkSpam"] {
-                assert_eq!(rust["snapshot"][part], bun[stage]["snapshot"][part], "stage {stage}: {part}");
+                assert_eq!(rust["snapshot"][part], recorded[stage]["snapshot"][part], "stage {stage}: {part}");
             }
         }
         // The corpus is not trivial: both verdicts, an exemption, a refusal.
-        let last = &bun["b"]["snapshot"];
+        let last = &recorded["b"]["snapshot"];
         assert!(last["training"].as_array().unwrap().len() > 90);
         assert!(last["classify"].as_array().unwrap().iter().any(|result| result["reason"].is_string()));
         assert!(last["classify"].as_array().unwrap().iter().any(|result| result["reason"].is_null()));
