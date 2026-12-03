@@ -135,6 +135,18 @@ pub async fn update_session(session_id: &str, session: &RuntimeSession) -> Resul
     Ok(())
 }
 
+/// Moves a session's expiry without rewriting the rest of its row. An id with
+/// no row stays absent, so a session deleted mid-request is not recreated.
+pub async fn touch_session(session_id: &str, expires: DateTime<Utc>) -> Result<(), DbError> {
+    pool()
+        .query(
+            "UPDATE sessions SET cookie_expires = $1, updated = CURRENT_TIMESTAMP WHERE session_id = $2",
+            &params![expires, session_id],
+        )
+        .await?;
+    Ok(())
+}
+
 /// Returns whether a row was deleted.
 pub async fn delete_session(session_id: &str) -> Result<bool, DbError> {
     let result = pool()
@@ -276,6 +288,11 @@ impl PostgresSessionStore {
 
     pub async fn set(&self, session_id: &str, session: &RuntimeSession) -> Result<(), DbError> {
         update_session(session_id, session).await
+    }
+
+    /// Moves a stored session's expiry and nothing else; an unknown id is left absent.
+    pub async fn touch(&self, session_id: &str, expires: DateTime<Utc>) -> Result<(), DbError> {
+        touch_session(session_id, expires).await
     }
 
     pub async fn destroy(&self, session_id: &str) -> Result<(), DbError> {

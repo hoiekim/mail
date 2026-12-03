@@ -618,8 +618,9 @@ describe("POST /api/users/login — the session it issues", () => {
     const id = sessionIdOf(client);
     const failed = await client.post("/api/users/login", { username: "alice", password: "wrong" });
     expect(failed.body).toEqual(INVALID_CREDENTIALS);
-    // The live session is renewed like on any other request.
-    expect(sessionIdOfValue(onlySetCookie(failed).value)).toBe(id);
+    // The live session is not due for renewal, so no cookie comes back.
+    expect(failed.setCookies).toEqual([]);
+    expect(sessionIdOf(client)).toBe(id);
     expect((await client.get("/api/users/login")).body.body.user.username).toBe("alice");
   });
 

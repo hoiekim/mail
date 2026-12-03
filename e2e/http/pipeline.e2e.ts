@@ -1034,10 +1034,11 @@ describe("validators on API answers", () => {
     expect(deleted.status).toBe(200);
   });
 
-  test("a 304 for a signed-in caller still renews the session cookie", async () => {
+  test("a 304 for a signed-in caller still renews a session that is due", async () => {
     const client = server.client();
     await client.login("admin", ADMIN_PASSWORD);
     const first = await client.get("/api/users/login");
+    await server.db.query("UPDATE sessions SET cookie_expires = NOW() + INTERVAL '1 hour' WHERE session_username = 'admin'");
     const again = await client.get("/api/users/login", { headers: { "If-None-Match": first.headers.get("etag")! } });
     expect(again.status).toBe(304);
     expect(again.text).toBe("");

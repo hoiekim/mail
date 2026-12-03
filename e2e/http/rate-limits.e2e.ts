@@ -47,11 +47,11 @@ const login = (client: ApiClient, username: string, password: string) =>
   client.post("/api/users/login", { username, password });
 
 /** A refusal; a client that holds a session still gets its cookie renewed on one. */
-const expectLimited = (result: ApiResult, body: unknown, { signedIn = false } = {}) => {
+const expectLimited = (result: ApiResult, body: unknown) => {
   expect(result.status).toBe(429);
   expect(result.body).toEqual(body);
   expect(result.headers.get("content-type")).toBe(JSON_TYPE);
-  expect(result.setCookies).toHaveLength(signedIn ? 1 : 0);
+  expect(result.setCookies).toEqual([]);
 };
 
 describe("login: five failures per address in fifteen minutes", () => {
@@ -104,8 +104,8 @@ describe("login: five failures per address in fifteen minutes", () => {
     expect((await login(client, "alice", alice.password)).body.status).toBe("success");
     // One more failure, on another account, is the fifth at this address.
     expect((await login(client, "bob", "wrong")).body).toEqual(INVALID_CREDENTIALS);
-    expectLimited(await login(client, "alice", alice.password), LOGIN_LIMITED, { signedIn: true });
-    expectLimited(await login(client, "bob", bob.password), LOGIN_LIMITED, { signedIn: true });
+    expectLimited(await login(client, "alice", alice.password), LOGIN_LIMITED);
+    expectLimited(await login(client, "bob", bob.password), LOGIN_LIMITED);
     // The same account from an address with no failures is fine.
     expect((await login(server.client(), "alice", alice.password)).body.status).toBe("success");
   });
@@ -119,7 +119,7 @@ describe("login: five failures per address in fifteen minutes", () => {
     expect((await login(client, "alice", alice.password)).body.status).toBe("success");
     await login(client, "alice", "wrong");
     await login(client, "alice", "wrong");
-    expectLimited(await login(client, "alice", alice.password), LOGIN_LIMITED, { signedIn: true });
+    expectLimited(await login(client, "alice", alice.password), LOGIN_LIMITED);
   });
 
   test("successful logins alone never run into the limit", async () => {
@@ -250,7 +250,7 @@ describe("login: five failures per address in fifteen minutes", () => {
     const client = server.client();
     expect((await login(client, "alice", alice.password)).body.status).toBe("success");
     for (let i = 0; i < 5; i++) await login(client, "bob", "wrong");
-    expectLimited(await login(client, "bob", bob.password), LOGIN_LIMITED, { signedIn: true });
+    expectLimited(await login(client, "bob", bob.password), LOGIN_LIMITED);
     expect((await client.get("/api/users/login")).body.body.user.username).toBe("alice");
   });
 });

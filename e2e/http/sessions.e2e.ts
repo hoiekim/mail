@@ -64,7 +64,11 @@ const whoAmI = async (client: ApiClient, cookie?: string, exempt?: HeaderPolicyE
   return { result, user: result.body?.body?.user as Record<string, unknown> | undefined };
 };
 
-describe("a live session is renewed on every request", () => {
+/** Puts a session an hour from expiry, so its next request is due to renew it. */
+const makeDue = (server: TestServer, id: string) =>
+  server.db.query("UPDATE sessions SET cookie_expires = NOW() + INTERVAL '1 hour' WHERE session_id = $1", [id]);
+
+describe("a live session slides its expiry at most once an hour", () => {
   test("the cookie comes back with a new expiry and the row moves with it", async () => {
     const { client, id } = await signedIn();
     const sent = client.cookies.get("connect.sid");
@@ -84,12 +88,10 @@ describe("a live session is renewed on every request", () => {
     const row = (await sessionRow(server, id))!;
     expect(isAboutSevenDaysAhead(row.cookie_expires!)).toBe(true);
     expect(Math.floor(row.cookie_expires!.getTime() / 1000)).toBe(Date.parse(cookie.attributes.expires!) / 1000);
-    const maxAge = Number(row.cookie_max_age);
-    expect(maxAge).toBeGreaterThan(7 * 24 * HOUR - 5_000);
-    expect(maxAge).toBeLessThanOrEqual(7 * 24 * HOUR);
     expect(Math.abs(row.updated.getTime() - Date.now())).toBeLessThan(15_000);
-    // Everything else about the row stays.
+    // Only the expiry is written: everything else about the row stays.
     expect(row).toMatchObject({
+      cookie_max_age: "1",
       session_user_id: alice.id,
       session_username: "alice",
       session_email: alice.email,
@@ -102,31 +104,73 @@ describe("a live session is renewed on every request", () => {
     });
   });
 
-  test("whatever the request is: an API route, a 404, a failed POST, a static file, HEAD, a 304", async () => {
+  test("an /api request renews a due session whatever it answers: a route, a 404, a failed POST, a 304", async () => {
     const { client, id } = await signedIn();
-    const etag = (await client.get("/api/ping")).headers.get("etag")!;
+    const etag = (await client.get("/api/users/login")).headers.get("etag")!;
     const requests: [string, string, { headers?: Record<string, string>; json?: unknown }?][] = [
-      ["GET", "/api/ping"],
-      ["HEAD", "/api/ping"],
+      ["GET", "/api/users/login"],
+      ["HEAD", "/api/users/login"],
       ["GET", "/api/health"],
       ["GET", "/api/nothing-here"],
       ["POST", "/api/users/login", { json: { username: 5, password: 5 } }],
       ["POST", "/api/users/login", { headers: { "Content-Type": "application/json" } }],
+      ["GET", "/api/users/login", { headers: { "If-None-Match": etag } }],
+    ];
+    for (const [method, path, options] of requests) {
+      await makeDue(server, id);
+      const result = await client.request(method, path, options);
+      const label = `${method} ${path} → ${result.status}`;
+      expect({ label, cookies: result.setCookies.length }).toEqual({ label, cookies: 1 });
+      expect(sessionIdOfValue(parseSetCookie(result.setCookies[0]!).value)).toBe(id);
+      expect(isAboutSevenDaysAhead((await sessionRow(server, id))!.cookie_expires!)).toBe(true);
+    }
+  });
+
+  test("the ping and every request outside /api never read the session", async () => {
+    const { client, id } = await signedIn();
+    await makeDue(server, id);
+    await server.db.query("UPDATE sessions SET updated = NOW() - INTERVAL '1 day' WHERE session_id = $1", [id]);
+    const etag = (await client.get("/api/ping")).headers.get("etag")!;
+    const requests: [string, string, { headers?: Record<string, string> }?][] = [
+      ["GET", "/api/ping"],
+      ["HEAD", "/api/ping"],
+      ["GET", "/api/ping", { headers: { "If-None-Match": etag } }],
       ["GET", "/"],
       ["GET", "/manifest.json"],
       ["GET", "/some/client/route"],
       ["GET", "/.well-known/autoconfig/mail/config-v1.1.xml"],
       ["POST", "/not-an-api-path"],
-      ["GET", "/api/ping", { headers: { "If-None-Match": etag } }],
     ];
     for (const [method, path, options] of requests) {
       const result = await client.request(method, path, options);
       const label = `${method} ${path} → ${result.status}`;
-      expect({ label, cookies: result.setCookies.length }).toEqual({ label, cookies: 1 });
-      expect(sessionIdOfValue(parseSetCookie(result.setCookies[0]!).value)).toBe(id);
+      expect({ label, cookies: result.setCookies.length }).toEqual({ label, cookies: 0 });
     }
-    const notModified = await client.get("/api/ping", { headers: { "If-None-Match": etag } });
-    expect(notModified.status).toBe(304);
+    const row = (await sessionRow(server, id))!;
+    expect(Date.now() - row.updated.getTime()).toBeGreaterThan(23 * HOUR);
+    expect(isAbout(row.cookie_expires!, HOUR)).toBe(true);
+  });
+
+  test("a session renewed within the hour writes nothing and gets no cookie back", async () => {
+    const { client, id } = await signedIn();
+    await server.db.query(
+      "UPDATE sessions SET cookie_expires = NOW() + INTERVAL '7 days' - INTERVAL '50 minutes', updated = NOW() - INTERVAL '1 day' WHERE session_id = $1",
+      [id]
+    );
+    for (let i = 0; i < 3; i++) {
+      const { result, user } = await whoAmI(client);
+      expect(user?.username).toBe("alice");
+      expect(result.setCookies).toEqual([]);
+    }
+    expect(Date.now() - (await sessionRow(server, id))!.updated.getTime()).toBeGreaterThan(23 * HOUR);
+
+    await server.db.query(
+      "UPDATE sessions SET cookie_expires = NOW() + INTERVAL '7 days' - INTERVAL '70 minutes' WHERE session_id = $1",
+      [id]
+    );
+    expect(onlySetCookie((await whoAmI(client)).result).value).toBe(client.cookies.get("connect.sid")!);
+    expect(isAboutSevenDaysAhead((await sessionRow(server, id))!.cookie_expires!)).toBe(true);
+    expect((await whoAmI(client)).result.setCookies).toEqual([]);
   });
 
   test("a body the server refuses to parse answers before any session is read", async () => {
@@ -144,19 +188,24 @@ describe("a live session is renewed on every request", () => {
 
   test("the row's own maximum age decides how far the expiry moves", async () => {
     const { client, id } = await signedIn();
-    await server.db.query("UPDATE sessions SET cookie_original_max_age = $2 WHERE session_id = $1", [id, HOUR]);
+    // An hour-long window lagging by forty minutes: past half of it, so due.
+    await server.db.query(
+      "UPDATE sessions SET cookie_original_max_age = $2, cookie_expires = NOW() + INTERVAL '20 minutes' WHERE session_id = $1",
+      [id, HOUR]
+    );
     const { result } = await whoAmI(client, undefined, ["stored-cookie-attributes"]);
     const cookie = onlySetCookie(result);
     expect(isAbout(cookie.attributes.expires!, HOUR)).toBe(true);
     const row = (await sessionRow(server, id))!;
     expect(isAbout(row.cookie_expires!, HOUR)).toBe(true);
     expect(row.cookie_original_max_age).toBe(String(HOUR));
-    expect(Number(row.cookie_max_age)).toBeGreaterThan(HOUR - 5_000);
-    expect(Number(row.cookie_max_age)).toBeLessThanOrEqual(HOUR);
   });
 
   test("a row without a maximum age, or with zero, is renewed for seven days", async () => {
-    for (const value of [null, 0]) {
+    for (const [value, stored] of [
+      [null, null],
+      [0, "0"],
+    ] as const) {
       const { client, id } = await signedIn();
       await server.db.query(
         "UPDATE sessions SET cookie_original_max_age = $2, cookie_expires = NOW() + INTERVAL '1 hour' WHERE session_id = $1",
@@ -167,8 +216,8 @@ describe("a live session is renewed on every request", () => {
       expect(isAboutSevenDaysAhead(onlySetCookie(result).attributes.expires!)).toBe(true);
       const row = (await sessionRow(server, id))!;
       expect(isAboutSevenDaysAhead(row.cookie_expires!)).toBe(true);
-      // The column is written back as no maximum age at all.
-      expect(row.cookie_original_max_age).toBeNull();
+      // A renewal writes only the expiry: the column keeps what it held.
+      expect(row.cookie_original_max_age).toBe(stored);
     }
   });
 
@@ -188,18 +237,20 @@ describe("a live session is renewed on every request", () => {
     }
   });
 
-  test("a row a previous version marked read-only is refused and deleted; the flag is never written", async () => {
+  test("a row a previous version marked read-only is refused and deleted; a renewal writes neither column", async () => {
     // Without the flag the attribution is not read at all, and the renewal
-    // writes both columns back as null.
+    // leaves both columns as they were.
     const plain = await signedIn();
     await server.db.query(
-      "UPDATE sessions SET session_is_read_only = FALSE, session_authenticated_as = 'someone' WHERE session_id = $1",
+      "UPDATE sessions SET session_is_read_only = FALSE, session_authenticated_as = 'someone', cookie_expires = NOW() + INTERVAL '1 hour' WHERE session_id = $1",
       [plain.id]
     );
-    expect((await whoAmI(plain.client)).user).toEqual({ id: alice.id, email: alice.email, username: "alice", passwordVersion: 1 });
+    const renewed = await whoAmI(plain.client);
+    expect(renewed.user).toEqual({ id: alice.id, email: alice.email, username: "alice", passwordVersion: 1 });
+    expect(renewed.result.setCookies).toHaveLength(1);
     const row = (await sessionRow(server, plain.id))!;
-    expect(row.session_is_read_only).toBeNull();
-    expect(row.session_authenticated_as).toBeNull();
+    expect(row.session_is_read_only).toBe(false);
+    expect(row.session_authenticated_as).toBe("someone");
 
     // A read-only row was a view onto admin that this version no longer
     // grants: it ends at its next request.
@@ -216,7 +267,10 @@ describe("a live session is renewed on every request", () => {
 describe("the cookie's attributes are the ones stored with the session", () => {
   const renewedWith = async (column: string, value: unknown) => {
     const { client, id } = await signedIn();
-    await server.db.query(`UPDATE sessions SET ${column} = $2 WHERE session_id = $1`, [id, value]);
+    await server.db.query(
+      `UPDATE sessions SET ${column} = $2, cookie_expires = NOW() + INTERVAL '1 hour' WHERE session_id = $1`,
+      [id, value]
+    );
     // These renewals are the cookies the header policy sets aside: attributes read back from an edited row.
     const { result, user } = await whoAmI(client, undefined, ["stored-cookie-attributes"]);
     return { result, user, id, client };
@@ -293,10 +347,8 @@ describe("the cookie's attributes are the ones stored with the session", () => {
       expect(api.status).toBe(500);
       expect(api.body).toEqual(INTERNAL_ERROR);
       expect(api.setCookies).toEqual([]);
-      const page = await client.get("/");
-      expect(page.status).toBe(500);
-      expect(page.text).toBe("Internal server error");
-      expect(page.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+      // A page outside /api never reads the session, so it is served.
+      expect((await client.get("/")).status).toBe(200);
       // The row is neither renewed nor removed.
       expect(await sessionRow(server, id)).toBeDefined();
       await server.db.query("DELETE FROM sessions WHERE session_id = $1", [id]);
@@ -524,8 +576,8 @@ describe("a session row that no longer counts", () => {
       username: "carol",
       passwordVersion: 1,
     });
-    // The renewal stamps the generation it read.
-    expect((await sessionRow(server, one.id))!.session_password_version).toBe(1);
+    // Reading the row writes nothing back: it stays unstamped.
+    expect((await sessionRow(server, one.id))!.session_password_version).toBeNull();
 
     await server.db.query("UPDATE users SET password_version = NULL WHERE user_id = $1", [carol.id]);
     expect((await whoAmI(one.client)).user?.username).toBe("carol");
@@ -711,6 +763,7 @@ describe("the signing secret", () => {
 describe("raw requests", () => {
   test("a session cookie works over a bare connection", async () => {
     const { client, id } = await signedIn();
+    await makeDue(server, id);
     const response = await rawHttp(
       server.ports.http,
       rawRequest("GET", "/api/users/login", {

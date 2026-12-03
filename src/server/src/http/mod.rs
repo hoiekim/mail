@@ -184,7 +184,10 @@ impl HttpApp {
         };
 
         let options = SessionOptions { secret: self.session_secret.clone() };
-        let mut session = match HttpSession::load(header("cookie"), self.store, options).await {
+        let uses_session = mounted_path(&target.pathname, "/api")
+            .is_some_and(|api_path| !routes::is_ping_request(&method, api_path));
+        let cookie_header = if uses_session { header("cookie") } else { None };
+        let mut session = match HttpSession::load(cookie_header, self.store, options).await {
             Ok(session) => session,
             Err(error) => return self.finish(&method, &headers, failed(None, &error.into())),
         };
