@@ -1,7 +1,7 @@
 /**
  * The server's header policy: what every HTTP answer carries, by kind of
- * answer, as `src/server/src/http` sets it. The harness's client checks each
- * answer it receives against it (see `checkAnswer`), so a route that loses a
+ * answer, as `src/server/src/http` sets it. The harness checks each answer
+ * a test receives against it (see `checkAnswer`), so a route that loses a
  * security header, its content type, its validator or its cookie attributes
  * fails the test that made the request, whatever that test asserts itself.
  *
@@ -176,7 +176,8 @@ export type HeaderPolicyExemption =
  *   HTTP/1.1 request without `Host` (400) and a declared body over
  *   `MAX_REQUEST_BODY_SIZE` (413) are answered with `Connection: close` and
  *   no other header of the server's: no security headers, no type. See
- *   `refusedBeforeRouting`. Only a raw request (`rawHttp`) can send either.
+ *   `refusedBeforeRouting`. Only a raw request (`rawHttp`, or a test's own
+ *   socket checked with `checkRawAnswers`) can send either.
  * - A method `serve()` does not know (`KNOWN_METHODS`) gets no answer at all,
  *   so there is nothing to check.
  * - Event streams: the server has none.
