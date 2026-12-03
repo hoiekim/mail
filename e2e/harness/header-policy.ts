@@ -117,11 +117,12 @@ export const ANSWER_RULES: Record<AnswerKind, AnswerRule> = {
 };
 
 /**
- * Every header the server sends. Anything else on an answer is a change to
- * the policy. `date`, `content-length`, `transfer-encoding`, `connection` and
- * `keep-alive` are the HTTP library's.
+ * The headers the rules above and the cookie checks decide, on every answer:
+ * each must have the value its rule gives, or be absent where the rule says
+ * none. A second copy of one with a fixed value (a security header, the
+ * content type) reads as a joined value and fails too.
  */
-const KNOWN_HEADERS = new Set([
+const POLICY_HEADERS = new Set([
   ...Object.keys(SECURITY_HEADERS),
   "content-type",
   "etag",
@@ -132,12 +133,29 @@ const KNOWN_HEADERS = new Set([
   "content-range",
   "content-disposition",
   "set-cookie",
-  "date",
-  "content-length",
-  "transfer-encoding",
-  "connection",
-  "keep-alive",
 ]);
+
+/**
+ * The only other headers an answer may carry: those the server's HTTP stack
+ * (hyper 1, `proto/h1/role.rs` and `conn.rs`) writes on its own, never the
+ * server's code. Any header in neither set fails the answer, so a header the
+ * server starts sending (`Access-Control-Allow-Origin`, `Vary`, a `Server`
+ * banner) is a change to this policy. hyper sends no `Server` and no
+ * `Keep-Alive` header, so neither is here.
+ */
+const TRANSPORT_HEADERS = new Map<string, RegExp>(
+  Object.entries({
+    // Every answer is stamped with the time it was written.
+    date: /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/,
+    // The body's framing: its length when it is known up front…
+    "content-length": /^\d+$/,
+    // …or chunks when it is streamed (http/mod.rs into_wire streams a long JSON list).
+    "transfer-encoding": /^chunked$/,
+    // `close` when the connection ends after this answer (serve() also sets it on its own refusals);
+    // `keep-alive` when hyper keeps an HTTP/1.0 client's connection open.
+    connection: /^(close|keep-alive)$/,
+  })
+);
 
 /**
  * Answers the guard lets through when a test names them on its request:
@@ -420,8 +438,11 @@ export const checkAnswer = (
     if (answer.headers.get(name) !== value)
       problems.push(`${name}: expected ${JSON.stringify(value)}, got ${JSON.stringify(answer.headers.get(name))}`);
   }
-  answer.headers.forEach((_value, name) => {
-    if (!KNOWN_HEADERS.has(name)) problems.push(`${name}: a header the server never sends`);
+  answer.headers.forEach((value, name) => {
+    const transport = TRANSPORT_HEADERS.get(name);
+    if (transport && !transport.test(value))
+      problems.push(`${name}: ${JSON.stringify(value)} is not one the HTTP stack writes`);
+    else if (!transport && !POLICY_HEADERS.has(name)) problems.push(`${name}: a header the policy does not cover`);
   });
   checkCookies(request, answer, new Set(exemptions), problems);
 

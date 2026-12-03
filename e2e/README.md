@@ -78,9 +78,13 @@ Three checks, and each fails the test that made the request:
    answer carries, and for each kind of answer (JSON, text, the autoconfig
    XML, a static file, an attachment, a sign-in redirect) its `Content-Type`,
    `ETag` (a body's must hash the body), caching, range and
-   `Content-Disposition` headers, the session and login cookies' attributes,
-   and the only header names the server sends. `server.client()` and
-   `rawHttp` check every answer against it and throw on any departure.
+   `Content-Disposition` headers, and the session and login cookies'
+   attributes. Any other header on an answer must be one the HTTP stack
+   writes on its own (`date`, `content-length`, `transfer-encoding`,
+   `connection`, each with the values it writes); every other header, such
+   as an `Access-Control-Allow-Origin`, `Vary` or `Server` the server starts
+   sending, fails. `server.client()` and `rawHttp` check every answer against
+   it and throw on any departure.
    Documented exceptions live in the policy, each pointing at the server
    code: the two refusals `serve()` makes before routing, and error answers
    for `/API` in another letter case. A test that checks an exception only it
@@ -112,10 +116,12 @@ enforce but the server promises, such as an `Accept` header or a push's
 
 ### Adding a header rule
 
-- Find where the server sets the header (`src/server/src/http`) and add the
-  rule to `SECURITY_HEADERS`, a row of `ANSWER_RULES` or `KNOWN_HEADERS`, with
-  a comment naming that function. A new kind of answer gets a row and a
-  branch in `answerKinds`.
+- Find where the server sets the header (`src/server/src/http`), add the
+  rule to `SECURITY_HEADERS` or to the rows of `ANSWER_RULES` and the checks
+  in `departures`, with a comment naming that function, and add its name to
+  `POLICY_HEADERS`. A new kind of answer gets a row and a branch in
+  `answerKinds`. `TRANSPORT_HEADERS` is only for what the HTTP stack writes
+  by itself; a header the server's code sets always gets a rule.
 - An exception the server makes on purpose is a branch in `answerKinds` or
   `refusedBeforeRouting` with a comment pointing at the server code; one only
   a test that edits stored state can reach is a new `HeaderPolicyExemption`.
