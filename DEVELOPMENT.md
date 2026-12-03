@@ -165,8 +165,10 @@ It needs a PostgreSQL it may create databases on and `openssl` on the path;
 everything else (Mailgun, the alarm webhook, the identity provider, push
 services) is a fake that checks each request the server sends it as the real
 service would, and fails the test when the real one would refuse it. The
-harness's HTTP client checks every answer against the server's header policy
-(`e2e/harness/header-policy.ts`). See "How answers are checked" in
+harness checks every HTTP answer a test gets against the server's header
+policy (`e2e/harness/header-policy.ts`): those through its client and
+`rawHttp` by itself, and one a test reads with its own `fetch` or socket
+through `checkResponse` or `checkRawAnswers`. See "How answers are checked" in
 `e2e/README.md`. A behaviour that looks wrong is pinned as it is, with a
 `// NOTE:` saying why, rather than skipped.
 

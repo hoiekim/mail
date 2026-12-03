@@ -83,14 +83,37 @@ Three checks, and each fails the test that made the request:
    writes on its own (`date`, `content-length`, `transfer-encoding`,
    `connection`, each with the values it writes); every other header, such
    as an `Access-Control-Allow-Origin`, `Vary` or `Server` the server starts
-   sending, fails. `server.client()` and `rawHttp` check every answer against
-   it and throw on any departure.
+   sending, fails. `server.client()`, `rawHttp` (every answer on the
+   connection, pipelined ones too) and the harness's own health poll while a
+   server starts check every answer against it and throw a
+   `HeaderPolicyError` on any departure. A test that reads an answer another
+   way checks it itself: `checkResponse(request, response)` for its own
+   `fetch`, `checkRawAnswers(written, received)` for its own socket (as the
+   chunked and streamed upload limits in `pipeline.e2e.ts` and
+   `mails-send-attachments.e2e.ts` do).
    Documented exceptions live in the policy, each pointing at the server
    code: the two refusals `serve()` makes before routing, and error answers
    for `/API` in another letter case. A test that checks an exception only it
    can reach names it on the request, as the session tests that edit a
    session row do: `client.get(path, { exempt: ["stored-cookie-attributes"] })`.
    Keep those rare.
+
+   Answers no check sees, on purpose:
+   - an answer to a raw request the harness cannot read back the way the
+     server does, and to every request after it on the connection: a
+     malformed request line or header, or a body whose end it cannot tell
+     (both `Content-Length` and `Transfer-Encoding`, a length that is not a
+     number). The suite sends none that gets an answer today;
+   - an answer cut short: the connection closed, or the test stopped
+     reading, before its end;
+   - an interim `100 Continue` (only a request with `Expect: 100-continue`
+     gets one, and the suite sends none);
+   - and no answer at all, which is nothing to check: a method the server
+     does not know gets its connection closed (`pipeline.e2e.ts`), and a
+     stopped server refuses the connection (`boot.e2e.ts`).
+
+   `HEAD` answers are checked like any other.
+
 3. **Strict fakes.** Each fake of an outside service checks every request the
    way the real service does: Mailgun and the Discord alarm webhook
    (`harness/stubs.ts`), the OpenID provider (`oidcRefusal` in

@@ -5,7 +5,7 @@ import path from "path";
 import type { Subprocess } from "bun";
 
 import { CLIENT_DIR, DOMAIN, POSTGRES, REPO_ROOT, SERVER_BINARY, STREAM_LOGS } from "./config";
-import { ApiClient, type ClientOptions } from "./client";
+import { ApiClient, checkResponse, HeaderPolicyError, type ClientOptions } from "./client";
 import { freePorts, sleep } from "./net";
 import { createTestDatabase, type TestDatabase } from "./postgres";
 import { acceptMailgunKey, startAlarmStub, startMailgunStub, type AlarmStub, type MailgunStub } from "./stubs";
@@ -153,11 +153,19 @@ const launch = async ({
     }
     try {
       // /api/health is 200 only once the database answers and every mail
-      // listener the configuration calls for accepts a connection.
-      const response = await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(5000) });
+      // listener the configuration calls for accepts a connection. Its
+      // answers on the way are held to the header policy too.
+      const health = `${url}/api/health`;
+      const response = await fetch(health, { signal: AbortSignal.timeout(5000) });
+      await checkResponse({ url: health }, response);
       await response.arrayBuffer();
       if (response.status === 200) return child;
-    } catch {
+    } catch (error) {
+      if (error instanceof HeaderPolicyError) {
+        child.kill("SIGKILL");
+        await child.exited;
+        throw error;
+      }
       // Not listening yet.
     }
     if (failFastOnPortClash && isPortClash(output.slice(from).join(""))) {

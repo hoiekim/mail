@@ -2,7 +2,7 @@ import crypto from "crypto";
 import fs from "fs";
 import net from "net";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { startServer, type TestServer } from "../harness";
+import { checkRawAnswers, startServer, type TestServer } from "../harness";
 import {
   BAD_REQUEST,
   NOT_LOGGED_IN,
@@ -443,22 +443,30 @@ describe("POST /api/mails/send as multipart — the limit on the whole body", ()
   // Every file the parser keeps at full size, plus 64 MiB for the rest.
   const MAX_REQUEST_BODY_SIZE = 21 * 25 * MIB + 64 * MIB;
 
-  /** The status line of what the server answers to `head` followed by `body`, written as the server takes it. */
+  /**
+   * The status line of what the server answers to `head` followed by `body`,
+   * written as the server takes it. The answer is held to the header policy.
+   */
   const statusFor = (head: string, body: Iterable<Uint8Array> = []) =>
-    new Promise<string>((resolve) => {
+    new Promise<string>((resolve, reject) => {
       const socket = net.createConnection({ port: server.ports.http, host: "127.0.0.1" });
       let received = "";
-      const done = () => {
+      const done = (error?: unknown) => {
         clearTimeout(timer);
         socket.destroy();
-        resolve(/^HTTP\/1\.1 (\d{3})/.exec(received)?.[1] ?? `no answer: ${received.slice(0, 80)}`);
+        if (error) reject(error);
+        else resolve(/^HTTP\/1\.1 (\d{3})/.exec(received)?.[1] ?? `no answer: ${received.slice(0, 80)}`);
       };
       const timer = setTimeout(done, 60_000);
       socket.on("error", () => undefined);
-      socket.on("close", done);
+      socket.on("close", () => done());
       socket.on("data", (chunk) => {
         received += chunk.toString("latin1");
-        if (/\r\n\r\n/.test(received)) done();
+        try {
+          if (checkRawAnswers(head, received) > 0) done();
+        } catch (error) {
+          done(error);
+        }
       });
       socket.on("connect", async () => {
         socket.write(head);

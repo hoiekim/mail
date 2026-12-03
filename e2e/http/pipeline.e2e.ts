@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import crypto from "crypto";
 import net from "net";
 import zlib from "zlib";
-import { ADMIN_PASSWORD, CLIENT_DIR, rawHttp, type ApiClient, type RawResponse, type TestServer } from "../harness";
+import { ADMIN_PASSWORD, CLIENT_DIR, checkRawAnswers, rawHttp, type ApiClient, type RawResponse, type TestServer } from "../harness";
 import { startServer } from "./core-helpers";
 import fs from "fs";
 import path from "path";
@@ -605,6 +605,7 @@ describe("the 10 MiB limit on a JSON body", () => {
   });
 
   test("a chunked body over the limit is refused as it passes it", async () => {
+    const head = `POST ${PROBE} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n`;
     const response = await new Promise<RawResponse>((resolve, reject) => {
       const socket = net.createConnection({ port: server.ports.http, host: "127.0.0.1" });
       const received: Buffer[] = [];
@@ -614,10 +615,15 @@ describe("the 10 MiB limit on a JSON body", () => {
         const text = Buffer.concat(received).toString("latin1");
         const match = /^HTTP\/1\.1 (\d{3})/.exec(text);
         if (!match) return reject(new Error(`no response: ${text.slice(0, 100)}`));
+        try {
+          checkRawAnswers(head, text);
+        } catch (error) {
+          return reject(error);
+        }
         resolve({ status: Number(match[1]), statusText: "", headers: {}, body: text.slice(text.indexOf("\r\n\r\n") + 4), raw: text });
       });
       socket.on("connect", () => {
-        socket.write(`POST ${PROBE} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n`);
+        socket.write(head);
         const megabyte = Buffer.alloc(1024 * 1024, 0x20);
         for (let i = 0; i < 11; i++) {
           socket.write(`${megabyte.length.toString(16)}\r\n`);

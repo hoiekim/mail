@@ -53,6 +53,9 @@ export interface ApiResult<T = any> {
 const arrivedOverHttps = (headers: Headers) =>
   (headers.get("x-forwarded-proto") ?? "").split(",")[0]!.trim() === "https";
 
+/** What the header guard throws. */
+export class HeaderPolicyError extends Error {}
+
 /**
  * The header guard: throws when `answer` departs from the server's header
  * policy (`header-policy.ts`), so the request that got it fails its test
@@ -61,11 +64,39 @@ const arrivedOverHttps = (headers: Headers) =>
 const guard = (request: AnsweredRequest, answer: ReceivedAnswer, exempt?: HeaderPolicyExemption[]) => {
   const problems = checkAnswer(request, answer, exempt);
   if (problems.length) {
-    throw new Error(
+    throw new HeaderPolicyError(
       `${request.method} ${request.pathname} got a ${answer.status} that breaks the header policy (e2e/harness/header-policy.ts):\n` +
         problems.map((problem) => `  - ${problem}`).join("\n")
     );
   }
+};
+
+/** What `fetch` put on the wire for `method` to `url`: `headers` and the Host header it adds itself. */
+const fetched = (method: string, url: URL, headers?: HeadersInit): AnsweredRequest => {
+  const sent = new Headers(headers);
+  sent.set("host", url.host);
+  return { method, pathname: url.pathname, headers: sent, secure: arrivedOverHttps(sent) };
+};
+
+/**
+ * Holds an answer a test fetched itself, outside `ApiClient`, to the header
+ * policy as `ApiClient` holds its own: throws a `HeaderPolicyError` when it
+ * departs. `request` is what the test passed `fetch`. It reads a clone, so
+ * `response` can still be read.
+ *
+ * ```ts
+ * const response = await fetch(`${server.url}/api/health`);
+ * await checkResponse({ url: `${server.url}/api/health` }, response);
+ * ```
+ */
+export const checkResponse = async (
+  request: { method?: string; url: string | URL; headers?: HeadersInit },
+  response: Response,
+  exempt?: HeaderPolicyExemption[]
+): Promise<void> => {
+  const body = new Uint8Array(await response.clone().arrayBuffer());
+  const sent = fetched(request.method ?? "GET", new URL(request.url), request.headers);
+  guard(sent, { status: response.status, headers: response.headers, body }, exempt);
 };
 
 let nextAddress = 1;
@@ -155,12 +186,8 @@ export class ApiClient {
     });
     const bytes = new Uint8Array(await response.arrayBuffer());
     const text = new TextDecoder().decode(bytes);
-    const target = new URL(path, this.server.url);
-    // What went on the wire: `fetch` adds the Host header itself.
-    const sent = new Headers(headers);
-    sent.set("host", target.host);
-    const answered = { method, pathname: target.pathname, headers: sent, secure: arrivedOverHttps(sent) };
-    guard(answered, { status: response.status, headers: response.headers, body: bytes }, options.exempt);
+    const sent = fetched(method, new URL(path, this.server.url), headers);
+    guard(sent, { status: response.status, headers: response.headers, body: bytes }, options.exempt);
     const setCookies = response.headers.getSetCookie();
     this.store(setCookies);
 
@@ -208,11 +235,9 @@ export interface RawResponse {
   raw: string;
 }
 
-/** A raw request's line and headers as the server reads them, or undefined when they do not parse. */
-const readRawRequest = (request: string | Uint8Array): AnsweredRequest | undefined => {
-  const text = typeof request === "string" ? request : Buffer.from(request).toString("latin1");
-  const end = text.indexOf("\r\n\r\n");
-  const [line = "", ...lines] = text.slice(0, end === -1 ? text.length : end).split("\r\n");
+/** One request's line and headers as the server reads them, or undefined when they do not parse. */
+const readRawHead = (head: string): AnsweredRequest | undefined => {
+  const [line = "", ...lines] = head.split("\r\n");
   const match = /^([!#$%&'*+.^_`|~0-9A-Za-z-]+) (\S+) (HTTP\/1\.[01])$/.exec(line);
   if (!match) return undefined;
   try {
@@ -230,34 +255,130 @@ const readRawRequest = (request: string | Uint8Array): AnsweredRequest | undefin
   }
 };
 
-/** The first answer in `raw`, its headers repeated as sent and its body cut at its length. */
-const readRawAnswer = (raw: string): ReceivedAnswer | undefined => {
-  const split = raw.indexOf("\r\n\r\n");
-  if (split === -1) return undefined;
-  const [statusLine = "", ...lines] = raw.slice(0, split).split("\r\n");
-  const status = /^HTTP\/\d\.\d (\d{3})/.exec(statusLine)?.[1];
-  if (!status) return undefined;
-  const headers = new Headers();
-  for (const line of lines) {
-    const colon = line.indexOf(":");
-    if (colon > 0) headers.append(line.slice(0, colon), line.slice(colon + 1).trim());
-  }
-  let rest = raw.slice(split + 4);
-  let body = "";
-  if (headers.get("transfer-encoding")?.toLowerCase() === "chunked") {
-    for (;;) {
-      const lineEnd = rest.indexOf("\r\n");
-      const size = lineEnd === -1 ? 0 : parseInt(rest.slice(0, lineEnd), 16);
-      if (!size) break;
-      body += rest.slice(lineEnd + 2, lineEnd + 2 + size);
-      rest = rest.slice(lineEnd + 2 + size + 2);
+/**
+ * How long a chunked body at the start of `text` is, or undefined when it is
+ * not all there or does not parse.
+ */
+const chunkedLength = (text: string): number | undefined => {
+  let at = 0;
+  for (;;) {
+    const size = /^([0-9a-fA-F]+)(;[^\r\n]*)?\r\n/.exec(text.slice(at));
+    if (!size) return undefined;
+    at += size[0].length;
+    const length = parseInt(size[1]!, 16);
+    if (length === 0) {
+      // The last chunk, then any trailer lines, then an empty line.
+      const trailerEnd = text.startsWith("\r\n", at) ? at : text.indexOf("\r\n\r\n", at) + 2;
+      return trailerEnd < at ? undefined : trailerEnd + 2;
     }
-  } else if (headers.has("content-length")) {
-    body = rest.slice(0, Number(headers.get("content-length")));
-  } else {
-    body = rest;
+    if (text.slice(at + length, at + length + 2) !== "\r\n") return undefined;
+    at += length + 2;
   }
-  return { status: Number(status), headers, body: Buffer.from(body, "latin1") };
+};
+
+/** The chunks of a chunked body, joined. */
+const unchunk = (text: string): string => {
+  let body = "";
+  for (let at = 0; ; ) {
+    const lineEnd = text.indexOf("\r\n", at);
+    const size = lineEnd === -1 ? 0 : parseInt(text.slice(at, lineEnd), 16);
+    if (!size) return body;
+    body += text.slice(lineEnd + 2, lineEnd + 2 + size);
+    at = lineEnd + 2 + size + 2;
+  }
+};
+
+/**
+ * The requests written in `request`, in order, each as the server reads its
+ * line and headers. It stops at the first it cannot read back (a malformed
+ * line or header), and after the first whose end it cannot tell for certain
+ * (both `Content-Length` and `Transfer-Encoding`, a length that is not a
+ * number, a body not all there), so no answer is held against the wrong
+ * request.
+ */
+const readRawRequests = (request: string | Uint8Array): AnsweredRequest[] => {
+  let text = typeof request === "string" ? request : Buffer.from(request).toString("latin1");
+  const requests: AnsweredRequest[] = [];
+  while (text) {
+    const end = text.indexOf("\r\n\r\n");
+    const read = readRawHead(text.slice(0, end === -1 ? text.length : end));
+    if (!read) break;
+    requests.push(read);
+    if (end === -1) break;
+    const rest = text.slice(end + 4);
+    const declared = read.headers.get("content-length");
+    const encoding = read.headers.get("transfer-encoding");
+    let length: number | undefined = 0;
+    if (encoding !== null) length = declared === null && encoding === "chunked" ? chunkedLength(rest) : undefined;
+    else if (declared !== null) length = /^\d+$/.test(declared) ? Number(declared) : undefined;
+    if (length === undefined || length > rest.length) break;
+    text = rest.slice(length);
+  }
+  return requests;
+};
+
+/**
+ * The final answers in `raw` to `requests`, in order, each cut at its end.
+ * An interim (1xx) answer is skipped; an answer to HEAD, a 204 and a 304
+ * have no body; otherwise the chunked framing or `Content-Length` says where
+ * the body ends, and without either it runs to the end of `raw`. An answer
+ * not all there is left out.
+ */
+const readRawAnswers = (raw: string, requests: AnsweredRequest[]): ReceivedAnswer[] => {
+  const answers: ReceivedAnswer[] = [];
+  let rest = raw;
+  while (rest && answers.length < requests.length) {
+    const split = rest.indexOf("\r\n\r\n");
+    if (split === -1) break;
+    const [statusLine = "", ...lines] = rest.slice(0, split).split("\r\n");
+    const status = Number(/^HTTP\/\d\.\d (\d{3})/.exec(statusLine)?.[1]);
+    if (!status) break;
+    const headers = new Headers();
+    for (const line of lines) {
+      const colon = line.indexOf(":");
+      if (colon > 0) headers.append(line.slice(0, colon), line.slice(colon + 1).trim());
+    }
+    rest = rest.slice(split + 4);
+    if (status < 200) continue;
+    let body = "";
+    if (requests[answers.length]!.method === "HEAD" || status === 204 || status === 304) body = "";
+    else if (headers.get("transfer-encoding")?.toLowerCase() === "chunked") {
+      const length = chunkedLength(rest);
+      if (length === undefined) break;
+      body = unchunk(rest.slice(0, length));
+      rest = rest.slice(length);
+    } else if (headers.has("content-length")) {
+      const length = Number(headers.get("content-length"));
+      if (rest.length < length) break;
+      body = rest.slice(0, length);
+      rest = rest.slice(length);
+    } else {
+      body = rest;
+      rest = "";
+    }
+    answers.push({ status, headers, body: Buffer.from(body, "latin1") });
+  }
+  return answers;
+};
+
+/**
+ * Holds each answer in `raw` to the request in `request` it answers to the
+ * header policy, as `rawHttp` does: for a test that talks to the server over
+ * its own socket. `request` is what the test wrote (a body written later
+ * can be left out), `raw` what came back so far, as Latin-1. Throws when an
+ * answer departs from the policy; returns how many whole answers it held.
+ * Answers to requests it cannot read back are not checked (see
+ * `readRawRequests`).
+ */
+export const checkRawAnswers = (
+  request: string | Uint8Array,
+  raw: string,
+  exempt?: HeaderPolicyExemption[]
+): number => {
+  const requests = readRawRequests(request);
+  const answers = readRawAnswers(raw, requests);
+  answers.forEach((answer, i) => guard(requests[i]!, answer, exempt));
+  return answers.length;
 };
 
 export interface RawOptions {
@@ -271,9 +392,10 @@ export interface RawOptions {
  * server closes it. For request lines `fetch` would normalize away: an
  * undecodable escape, a path with `..`, an unusual method.
  *
- * The first answer is held to the header policy as `ApiClient`'s are, unless
- * the request is one the harness cannot read back (a malformed request line
- * or header) or got no answer.
+ * Each answer is held to the header policy as `ApiClient`'s are (see
+ * `checkRawAnswers`), except those to requests the harness cannot read back
+ * (a malformed request line or header, and any request after it or after
+ * one whose end it cannot tell).
  *
  * ```ts
  * await rawHttp(server.ports.http, "GET /api/mails/body/%E0%A4%A HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
@@ -303,22 +425,9 @@ export const rawHttp = (port: number, request: string | Uint8Array, options: Raw
         if (colon > 0) headers[line.slice(0, colon).trim().toLowerCase()] = line.slice(colon + 1).trim();
       }
       let body = split === -1 ? "" : raw.slice(split + 4);
-      if (headers["transfer-encoding"]?.toLowerCase() === "chunked") {
-        let rest = body;
-        body = "";
-        for (;;) {
-          const lineEnd = rest.indexOf("\r\n");
-          if (lineEnd === -1) break;
-          const size = parseInt(rest.slice(0, lineEnd), 16);
-          if (!size) break;
-          body += rest.slice(lineEnd + 2, lineEnd + 2 + size);
-          rest = rest.slice(lineEnd + 2 + size + 2);
-        }
-      }
-      const sent = readRawRequest(request);
-      const answer = readRawAnswer(raw);
+      if (headers["transfer-encoding"]?.toLowerCase() === "chunked") body = unchunk(body);
       try {
-        if (sent && answer) guard(sent, answer, options.exempt);
+        checkRawAnswers(request, raw, options.exempt);
       } catch (error) {
         reject(error);
         return;
