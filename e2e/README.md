@@ -20,9 +20,9 @@ picks them up.
 - **`openssl`** on the path, for the TLS tests' throwaway certificate.
 - **A Rust toolchain** to build the server.
 
-Nothing else: Mailgun, the Discord alarm webhook and the single sign-on
-provider are stubs the harness starts, and every server gets its own empty
-database, free ports and working directory.
+Nothing else: Mailgun, the Discord alarm webhook, the single sign-on
+provider and browsers' push services are fakes the harness starts, and every
+server gets its own empty database, free ports and working directory.
 
 ## Writing a test
 
@@ -62,7 +62,79 @@ test("an unread mail is counted", async () => {
 - `deliverMail` / `rfc822` (in `harness/deliver.ts`) put mail into a mailbox
   the way a relay would. Scripted protocol clients live in `harness/smtp.ts`
   and `harness/imap.ts`, and a fake OpenID Connect provider in
-  `harness/issuer.ts`; import them by path.
+  `harness/issuer.ts`; import them by path. `startPushService` (in
+  `harness/push-service.ts`) is a push service to subscribe at, and
+  `decryptPush` reads a push the way the browser would.
+
+## How answers are checked
+
+Three checks, and each fails the test that made the request:
+
+1. **Assertions.** A test asserts what it is about. For a route's answer,
+   assert the whole body (`toEqual` on `body`), not picked fields, so a field
+   the server stops sending fails the test.
+2. **The header guard.** `harness/header-policy.ts` is the server's header
+   policy, written down from the server code: the security headers every
+   answer carries, and for each kind of answer (JSON, text, the autoconfig
+   XML, a static file, an attachment, a sign-in redirect) its `Content-Type`,
+   `ETag` (a body's must hash the body), caching, range and
+   `Content-Disposition` headers, the session and login cookies' attributes,
+   and the only header names the server sends. `server.client()` and
+   `rawHttp` check every answer against it and throw on any departure.
+   Documented exceptions live in the policy, each pointing at the server
+   code: the two refusals `serve()` makes before routing, and error answers
+   for `/API` in another letter case. A test that checks an exception only it
+   can reach names it on the request, as the session tests that edit a
+   session row do: `client.get(path, { exempt: ["stored-cookie-attributes"] })`.
+   Keep those rare.
+3. **Strict fakes.** Each fake of an outside service checks every request the
+   way the real service does: Mailgun and the Discord alarm webhook
+   (`harness/stubs.ts`), the OpenID provider (`oidcRefusal` in
+   `harness/issuer.ts`, which `smtp/sso.e2e.ts`'s provider uses too) and push
+   services (`harness/push-service.ts`). A request the real service would
+   refuse gets that service's error and is a contract violation
+   (`harness/contract.ts`); `harness/preload.ts` fails the test it happened
+   in, even when the server copes with the error. A test that makes the
+   server send such a request on purpose says so first, and fails if none
+   comes:
+
+   ```ts
+   expectViolation("Mailgun", /'to' parameter is missing/);
+   ```
+
+   A known departure of the server that a fake lets through is commented
+   where it is let through (the Mailgun stub takes a message with no body).
+
+A fake checks only what its real service enforces. What the service does not
+enforce but the server promises, such as an `Accept` header or a push's
+`Urgency`, a test asserts on the requests the fake recorded
+(`server.mailgun.requests`, `issuer.calls`, a push service's `requests`).
+
+### Adding a header rule
+
+- Find where the server sets the header (`src/server/src/http`) and add the
+  rule to `SECURITY_HEADERS`, a row of `ANSWER_RULES` or `KNOWN_HEADERS`, with
+  a comment naming that function. A new kind of answer gets a row and a
+  branch in `answerKinds`.
+- An exception the server makes on purpose is a branch in `answerKinds` or
+  `refusedBeforeRouting` with a comment pointing at the server code; one only
+  a test that edits stored state can reach is a new `HeaderPolicyExemption`.
+- The policy is what the server promises every client: change it in the same
+  change as the server, and say why.
+
+### Adding a fake rule
+
+- A new outbound call gets a fake, or a path in an existing one, with a
+  refusal function: what the real service checks (method, credentials,
+  content type, required fields) and the error it answers, reported with
+  `reportViolation`. Base each rule on the service's documentation and on
+  what the server code sends; do not add a rule the real service would not
+  enforce.
+- Check before any reply a test scripted, so a scripted answer never hides a
+  bad request.
+- Record each request so tests can assert the rest of it.
+
+## Logs
 
 Set `MAIL_E2E_LOGS=1` to stream the server's output while a test runs, or
 print `server.logs()`. The server logs JSON lines; `server.logEntries()`

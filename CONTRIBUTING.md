@@ -16,7 +16,10 @@ cd src/server && cargo test    # the server
 ```
 
 The black-box suite in `e2e/` runs against the server (`src/server`); it
-needs a local PostgreSQL. See `e2e/README.md`:
+needs a local PostgreSQL. Besides each test's assertions, it checks every
+HTTP answer against the server's header policy and every request the server
+makes to an outside service against that service's rules. See
+`e2e/README.md`:
 ```bash
 bun run test:e2e
 ```

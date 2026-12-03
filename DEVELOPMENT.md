@@ -162,8 +162,12 @@ bun scripts/e2e.ts --debug mails-   # debug build, files whose path contains "ma
 ```
 
 It needs a PostgreSQL it may create databases on and `openssl` on the path;
-everything else (Mailgun, the alarm webhook, the identity provider) is stubbed.
-See `e2e/README.md`. A behaviour that looks wrong is pinned as it is, with a
+everything else (Mailgun, the alarm webhook, the identity provider, push
+services) is a fake that checks each request the server sends it as the real
+service would, and fails the test when the real one would refuse it. The
+harness's HTTP client checks every answer against the server's header policy
+(`e2e/harness/header-policy.ts`). See "How answers are checked" in
+`e2e/README.md`. A behaviour that looks wrong is pinned as it is, with a
 `// NOTE:` saying why, rather than skipped.
 
 ### Test Location
@@ -206,7 +210,10 @@ digests and attachment directory.
   boot. It is edited by hand; see "Schema" in `src/server/README.md` for the
   hashes a change needs.
 - **Behaviour.** A change to what a route, IMAP command or SMTP reply does
-  needs a test in `e2e/`.
+  needs a test in `e2e/`. A new route's tests assert its whole answer; a new
+  call to an outside service gets rules in that service's fake; a change to
+  the headers the server sends changes `e2e/harness/header-policy.ts` in the
+  same change.
 - **Environment.** `.env.example` lists every variable the server, the web
   client and the account script read, and `scripts/env-example.test.ts`
   checks it both ways; see "Environment" in `src/server/README.md`.
