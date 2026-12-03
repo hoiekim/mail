@@ -147,7 +147,7 @@ describe("command-budget semaphore", () => {
     for (let i = 0; i < CAP; i++) releaseCommandBudget();
   });
 
-  it("an unmatched release cannot lift the ceiling above capacity", async () => {
+  it("an unmatched release with nothing held cannot lift the ceiling above capacity", async () => {
     // A release with nothing held is the shape an asymmetry between the two
     // release sites would produce. Left unfloored it drives the counter
     // negative, and the bound this budget exists to enforce silently

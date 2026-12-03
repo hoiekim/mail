@@ -20,12 +20,24 @@ export interface FifoSemaphore {
   release(): void;
   readonly capacity: number;
   inFlight(): number;
+  /** Forgets every slot and rejects every queued acquire with {@link FifoSemaphoreResetError}. For tests. */
   reset(): void;
+}
+
+export class FifoSemaphoreResetError extends Error {
+  constructor() {
+    super("semaphore was reset while this acquire was queued");
+  }
+}
+
+interface Waiter {
+  grant: () => void;
+  abandon: () => void;
 }
 
 export const createFifoSemaphore = (capacity: number): FifoSemaphore => {
   let inFlight = 0;
-  const waitQueue: Array<() => void> = [];
+  const waitQueue: Waiter[] = [];
 
   const tryAcquire = (): boolean => {
     if (inFlight >= capacity) return false;
@@ -36,10 +48,13 @@ export const createFifoSemaphore = (capacity: number): FifoSemaphore => {
   const acquire = async (): Promise<number> => {
     if (tryAcquire()) return 0;
     const start = performance.now();
-    await new Promise<void>((resolve) => {
-      waitQueue.push(() => {
-        inFlight++;
-        resolve();
+    await new Promise<void>((resolve, reject) => {
+      waitQueue.push({
+        grant: () => {
+          inFlight++;
+          resolve();
+        },
+        abandon: () => reject(new FifoSemaphoreResetError()),
       });
     });
     return performance.now() - start;
@@ -49,17 +64,23 @@ export const createFifoSemaphore = (capacity: number): FifoSemaphore => {
     if (tryAcquire()) return 0;
     const start = performance.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const granted = await new Promise<boolean>((resolve) => {
-      const waiter = () => {
-        clearTimeout(timer);
-        inFlight++;
-        resolve(true);
+    const granted = await new Promise<boolean>((resolve, reject) => {
+      const waiter: Waiter = {
+        grant: () => {
+          clearTimeout(timer);
+          inFlight++;
+          resolve(true);
+        },
+        abandon: () => {
+          clearTimeout(timer);
+          reject(new FifoSemaphoreResetError());
+        },
       };
       waitQueue.push(waiter);
       timer = setTimeout(() => {
         const queued = waitQueue.indexOf(waiter);
         // Already woken: the slot is held and `waiter` has resolved, so
-        // expiring here would strand it. `release` wakes a waiter by calling
+        // expiring here would strand it. `release` wakes a waiter by granting
         // it, which is why presence in the queue is what says "not yet
         // granted" — and why the waiter must be dequeued before giving up,
         // or a later `release` would hand it a slot never returned.
@@ -72,12 +93,13 @@ export const createFifoSemaphore = (capacity: number): FifoSemaphore => {
   };
 
   const release = (): void => {
-    // Floored: an unmatched release would otherwise admit `capacity + 1`
-    // holders from then on, eroding the bound silently instead of failing.
+    // Floored only so the count never goes negative. While slots are held a
+    // count cannot tell an unmatched release from a matched one, so an extra
+    // release then hands a waiter a slot nobody returned: callers must pair
+    // every release with exactly one acquire.
     if (inFlight === 0) return;
     inFlight--;
-    const next = waitQueue.shift();
-    if (next) next();
+    waitQueue.shift()?.grant();
   };
 
   return {
@@ -89,7 +111,7 @@ export const createFifoSemaphore = (capacity: number): FifoSemaphore => {
     inFlight: () => inFlight,
     reset: () => {
       inFlight = 0;
-      waitQueue.length = 0;
+      for (const waiter of waitQueue.splice(0)) waiter.abandon();
     },
   };
 };
