@@ -1351,7 +1351,7 @@ async fn dispatch(session: &Arc<ImapSession>, tag: &str, request: &ImapRequest) 
         ImapRequest::Copy(data) => session.copy_message_typed(tag, data, false).await,
         ImapRequest::Move(data) => session.move_message_typed(tag, data, false).await,
         ImapRequest::Uid(data) => handle_uid_command(session, tag, data).await,
-        ImapRequest::Close => session.close_mailbox(tag, false),
+        ImapRequest::Close => session.close_mailbox(tag, false).await,
         ImapRequest::Expunge => session.expunge(tag).await,
         ImapRequest::Logout => session.logout(tag),
         ImapRequest::Id => {
@@ -1366,7 +1366,7 @@ async fn dispatch(session: &Arc<ImapSession>, tag: &str, request: &ImapRequest) 
         // be enabled; what was activated is echoed back.
         ImapRequest::Enable { capabilities } => session.enable(tag, capabilities),
         // RFC 3691: like CLOSE but without expunging.
-        ImapRequest::Unselect => session.close_mailbox(tag, true),
+        ImapRequest::Unselect => session.close_mailbox(tag, true).await,
         // RFC 2087: quota is not supported.
         ImapRequest::Getquotaroot { .. } => {
             session.write(&format!("{tag} NO Quota not supported\r\n"));
