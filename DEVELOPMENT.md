@@ -203,10 +203,9 @@ useEffect(() => {
 
 ## The server (`src/server`)
 
-`src/server` is the whole backend — HTTP API, IMAP and SMTP — in Rust. It
-replaced the original Bun server without anything else noticing: the same
-environment variables, ports, database schema, session cookies, password
-digests and attachment directory.
+`src/server` is the whole backend — HTTP API, IMAP and SMTP — in Rust.
+Deployments depend on its environment variables, ports, database schema,
+session cookies, password digests and attachment directory.
 
 - **Schema.** The server embeds `src/server/schema.json`, the DDL it issues at
   boot. It is edited by hand; see "Schema" in `src/server/README.md` for the
@@ -219,10 +218,9 @@ digests and attachment directory.
 - **Environment.** `.env.example` lists every variable the server, the web
   client and the account script read, and `scripts/env-example.test.ts`
   checks it both ways; see "Environment" in `src/server/README.md`.
-- **Golden fixtures.** Several modules are checked against fixtures recorded
-  from the Bun server's TypeScript (`src/server/tests/golden/`). They are
-  edited by hand now: a deliberate change of behaviour changes the fixture
-  with it.
+- **Golden fixtures.** Several modules are checked against fixtures
+  (`src/server/tests/golden/`). They are edited by hand: a deliberate change
+  of behaviour changes the fixture with it.
 
 `cargo test`, run in `src/server` (its `rust-toolchain.toml` pins the
 compiler), runs the unit and integration tests; set
