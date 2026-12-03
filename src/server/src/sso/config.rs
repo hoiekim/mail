@@ -1,4 +1,4 @@
-//! Single sign-on settings (sso/config.ts).
+//! Single sign-on settings.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;

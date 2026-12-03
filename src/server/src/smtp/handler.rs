@@ -1,6 +1,5 @@
 //! What happens to the mail an SMTP listener takes in: AUTH, MAIL FROM,
-//! RCPT TO and DATA for inbound delivery and authenticated submission (the
-//! mail-handling half of `smtp.ts`).
+//! RCPT TO and DATA for inbound delivery and authenticated submission.
 //!
 //! ```ignore
 //! let servers = smtp::handler::initialize_mail_smtp().await?;
@@ -38,8 +37,8 @@ use crate::util::is_local_address;
 use crate::verify_password::verify_password;
 use crate::{auth_rate_limit, env, logger};
 
-/// The credential generation the connection authenticated on: what `onAuth`
-/// writes onto the Bun session as `passwordVersion`. Unset reads as 1.
+/// The credential generation the connection authenticated on, which
+/// `on_auth` stamps onto the session. Unset reads as 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CredentialStamp {
     pub password_version: i64,
@@ -204,7 +203,7 @@ pub struct MailHandler<D: MailDirectory = ServerDirectory> {
 
 impl MailHandler<ServerDirectory> {
     /// The handler of the running server. Starts the hourly cleanup of the
-    /// authentication rate limits, which the Bun module does on import.
+    /// authentication rate limits.
     pub fn new() -> MailHandler<ServerDirectory> {
         auth_rate_limit::start_cleanup_scheduler();
         MailHandler { directory: ServerDirectory }
@@ -512,7 +511,7 @@ impl<D: MailDirectory> MailHandler<D> {
         }
     }
 
-    /// The recipient check, with the failures the Bun handler catches as `Err`.
+    /// The recipient check, with the failures its caller catches as `Err`.
     async fn check_recipient(
         &self,
         address: &SmtpAddress,

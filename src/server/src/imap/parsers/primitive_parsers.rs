@@ -1,6 +1,6 @@
-//! Atoms, strings, literals, numbers and sequence sets (imap/parsers/primitive-parsers.ts).
+//! Atoms, strings, literals, numbers and sequence sets.
 //!
-//! Every parser reads from `context.position` and reports the Bun parser's
+//! Every parser reads from `context.position` and reports
 //! `{ success, value, error, consumed }`. Positions count UTF-16 code units.
 
 use crate::imap::types::{

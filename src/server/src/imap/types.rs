@@ -1,13 +1,13 @@
-//! Types shared by the IMAP server (imap/types.ts).
+//! Types shared by the IMAP server.
 //!
 //! The parsers hand these to the session code. Each one also writes itself as
-//! the JSON the Bun server's object would stringify to (`to_json_string`), which
-//! is what the command diagnostics log and what the golden fixtures in
-//! `tests/golden/imap` compare against.
+//! JSON (`to_json_string`), which is what the command diagnostics log and what
+//! the golden fixtures in `tests/golden/imap` compare against.
 //!
-//! Numbers that come off the wire (`parseInt` in the Bun server) are `f64`
-//! here: a client may send more digits than any integer type holds, and the
-//! Bun server carries on with the rounded double, or with `Infinity`.
+//! Numbers that come off the wire are read as JavaScript's `parseInt` reads
+//! them, into an `f64`: a client may send more digits than any integer type
+//! holds, and the server carries on with the rounded double, or with
+//! `Infinity`.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -129,9 +129,8 @@ impl From<MessageLiteral> for Literal {
 /// Where a parser is in a command line.
 ///
 /// `input` is UTF-16 code units and `position` / `length` count them, as a
-/// JavaScript string does: every offset the Bun parsers report (`consumed`)
-/// is in those units, and a line with non-ASCII text has to report the same
-/// numbers here.
+/// JavaScript string does: every offset a parser reports (`consumed`) is in
+/// those units, as the command diagnostics and the golden fixtures record it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParseContext {
     pub input: Vec<u16>,
@@ -171,7 +170,7 @@ impl ParseContext {
     }
 }
 
-/// What a parser returns: the Bun server's `{ success, value, error, consumed }`.
+/// What a parser returns: `{ success, value, error, consumed }`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParseResult<T> {
     pub success: bool,
@@ -214,12 +213,12 @@ impl<T> ParseResult<T> {
     }
 }
 
-/// A JavaScript exception a Bun parser lets escape, as `${error}` prints it.
+/// A parse failure that is thrown rather than returned, worded as JavaScript
+/// prints the exception (`${error}`).
 ///
 /// Two can happen: the `TypeError` SEARCH raises on a token that is not an
 /// atom, and the `RangeError` of a parser recursing past the stack.
-/// `parse_command` catches both, as the Bun `parseCommand` does, and reports
-/// `Parse error: <text>`.
+/// `parse_command` catches both and reports `Parse error: <text>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseThrow(pub String);
 
@@ -393,7 +392,7 @@ pub enum FetchDataItem {
 }
 
 impl FetchDataItem {
-    /// The Bun server's `type` tag.
+    /// The `type` tag of its JSON.
     pub fn type_name(&self) -> &'static str {
         match self {
             FetchDataItem::Envelope => "ENVELOPE",
@@ -454,10 +453,10 @@ pub struct FetchRequest {
 /// plain SEARCH and UIDs in a UID SEARCH; `Uid` is the explicit `UID <set>`.
 ///
 /// `NOT` and `OR` nest, and a client chooses how deep: tens of thousands of
-/// levels parse, as they do in the Bun server. Dropping, cloning, comparing
-/// and printing a criterion never recurse, so none of them can run out of
-/// stack on such a value. Code that walks one should use [`SearchCriterion::fold`]
-/// rather than recursion for the same reason.
+/// levels parse. Dropping, cloning, comparing and printing a criterion never
+/// recurse, so none of them can run out of stack on such a value. Code that
+/// walks one should use [`SearchCriterion::fold`] rather than recursion for
+/// the same reason.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SearchCriterion {
     All,
@@ -510,7 +509,7 @@ impl SearchCriterion {
         SearchCriterion::Or(SubCriterion::new(left), SubCriterion::new(right))
     }
 
-    /// The Bun server's `type` tag.
+    /// The `type` tag of its JSON.
     pub fn type_name(&self) -> &'static str {
         match self {
             SearchCriterion::All => "ALL",
@@ -941,8 +940,8 @@ pub struct AuthenticateRequest {
 
 /// A `UID <command>`: the wrapped request and its upper-cased name.
 ///
-/// The Bun parser accepts `UID UID UID … FETCH`, nesting as deep as the line
-/// is long, so this is a chain a client sizes. Like [`SubCriterion`], it is
+/// The parser accepts `UID UID UID … FETCH`, nesting as deep as the line is
+/// long, so this is a chain a client sizes. Like [`SubCriterion`], it is
 /// dropped, cloned, compared and printed without recursion.
 pub struct UidRequest {
     pub command: String,
@@ -1071,7 +1070,7 @@ pub enum ImapRequest {
 }
 
 impl ImapRequest {
-    /// The Bun server's `type` tag: the command name.
+    /// The `type` tag of its JSON: the command name.
     pub fn type_name(&self) -> &'static str {
         match self {
             ImapRequest::Capability => "CAPABILITY",
@@ -1110,7 +1109,7 @@ impl ImapRequest {
         }
     }
 
-    /// The `data` member of the Bun object, or `None` for a command with no arguments.
+    /// The `data` member of its JSON, or `None` for a command with no arguments.
     fn data_json(&self) -> Option<String> {
         let mailbox = |mailbox: &String| format!("{{\"mailbox\":{}}}", json_string(mailbox));
         let copy = |data: &CopyRequest| {
@@ -1418,7 +1417,7 @@ pub struct MailUid {
 /// columns, and with `mail_id` / `user_id` they let a body be streamed out of
 /// PostgreSQL instead of being loaded.
 ///
-/// The JSON field names are the Bun server's.
+/// The JSON field names are those the golden fixtures record.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct FetchMailInput {
     #[serde(default)]
@@ -1561,7 +1560,7 @@ mod tests {
     }
 
     #[test]
-    fn requests_write_the_bun_object_shape() {
+    fn requests_write_their_json_shape() {
         let request = ImapRequest::Fetch(FetchRequest {
             sequence_set: SequenceSet::new(vec![SequenceRange::range(1.0, MAX_SAFE_INTEGER), SequenceRange::single(7.0)]),
             data_items: vec![

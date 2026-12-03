@@ -1,4 +1,4 @@
-//! An APPEND message literal on disk (imap/literal-spool.ts).
+//! An APPEND message literal on disk.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -11,9 +11,8 @@ use crate::smtp::transaction_dir;
 const MESSAGE_FILE: &str = "message";
 
 /// Per-transaction attachment working directories, which the SMTP server
-/// owns (`smtp.ts` in the Bun server). Unit tests run from the crate
-/// directory; their spool files go under the build output rather than into
-/// the source tree.
+/// owns. Unit tests run from the crate directory; their spool files go under
+/// the build output rather than into the source tree.
 pub fn incoming_attachment_folder() -> PathBuf {
     if cfg!(test) {
         return Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("test-attachments").join(".incoming");

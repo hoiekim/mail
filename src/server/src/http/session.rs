@@ -247,7 +247,7 @@ mod tests {
     }
 
     #[test]
-    fn signature_matches_the_bun_server() {
+    fn signature_matches_issued_cookies() {
         // HMAC-SHA256("abc", key "secret"), base64 without padding.
         assert_eq!(sign("abc", "secret"), "abc.mUba1OAOkT/Ivo5dP34RCkqegy+D+wnDRShdeGONig4");
     }

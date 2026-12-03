@@ -1,6 +1,5 @@
-//! Domains as resources (domains.ts): which domain an address belongs to, who
-//! may read and send for it, and how a person proves they control a domain
-//! they add.
+//! Domains as resources: which domain an address belongs to, who may read and
+//! send for it, and how a person proves they control a domain they add.
 //!
 //! The coarse "may use mail at all" decision stays with the identity provider
 //! when single sign-on is on; everything here is mail's own, keyed by mail's

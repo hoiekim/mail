@@ -1,4 +1,4 @@
-//! Mailbox command arguments (imap/parsers/mailbox-parsers.ts).
+//! Mailbox command arguments.
 
 use serde_json::json;
 

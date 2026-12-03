@@ -1,4 +1,4 @@
-//! Plain text to HTML (mails/text-to-html.ts).
+//! Plain text to HTML.
 //!
 //! Plain-text bodies are stored in the `html` column as-is, and the viewer
 //! renders that column as HTML. Rendered raw, a plain-text mail loses every

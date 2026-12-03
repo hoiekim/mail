@@ -1,4 +1,4 @@
-//! `MAIL FROM:<...>` and `RCPT TO:<...>` (`smtp/address-command.ts`).
+//! `MAIL FROM:<...>` and `RCPT TO:<...>`.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;

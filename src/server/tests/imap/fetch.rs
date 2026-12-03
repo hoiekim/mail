@@ -1,8 +1,7 @@
-//! The Bun server's `session-utils*.test.ts` and `fetch-helpers*.test.ts`,
-//! for the functions the port covers.
+//! Unit tests of `session_format` and `fetch_format`, the pure halves of a
+//! FETCH response.
 //!
-//! The Bun tests drain a response part's stream and compare the octets. The
-//! port describes a streamed part instead of producing it, so these emit the
+//! A streamed part is described rather than produced, so these emit the
 //! description the way the session code is meant to (`support::stream_bytes`)
 //! and compare those octets. Tests of the stream lock, the body budget and
 //! the database reader belong with the session code and are not here.
@@ -87,7 +86,7 @@ fn decoded(body: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// session-utils.test.ts
+// session_format
 // ---------------------------------------------------------------------------
 
 mod apply_partial_fetch {
@@ -584,8 +583,7 @@ mod base64_emission {
 }
 
 // ---------------------------------------------------------------------------
-// session-utils-lazy-text.test.ts and fetch-helpers-lazy-body.test.ts: what
-// they assert about sizes and ranges, which needs no database.
+// Lazy bodies: their sizes and ranges, which need no database.
 // ---------------------------------------------------------------------------
 
 mod lazy_bodies {
@@ -738,7 +736,7 @@ mod lazy_bodies {
 }
 
 // ---------------------------------------------------------------------------
-// fetch-helpers.test.ts
+// fetch_format
 // ---------------------------------------------------------------------------
 
 mod requested_fields {

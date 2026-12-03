@@ -109,9 +109,10 @@ pub async fn boot_maintenance(cancel: CancellationToken) {
     }
 }
 
-/// Brings the domain rows to what this version expects (initialize.ts
-/// `initializeDomains`). No account is created here: an operator creates
-/// accounts with `bun run user`, or single sign-on does.
+/// Brings the domain rows to what this version expects, as the account
+/// script's `initializeDomains` (`scripts/lib/initialize.ts`) also does. No
+/// account is created here: an operator creates accounts with `bun run user`,
+/// or single sign-on does.
 ///
 /// Every boot gives each account that has none its own name under the served
 /// zone (idempotent; a taken name stays with its owner), and warns while no

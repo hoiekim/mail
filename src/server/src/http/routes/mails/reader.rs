@@ -1,4 +1,4 @@
-//! Whose mail rows a request reads (http/routes/mails/reader.ts).
+//! Whose mail rows a request reads.
 
 use crate::domains::{domain_of_address, own_address_domains, AddressOnDomains};
 use crate::models::SignedUser;

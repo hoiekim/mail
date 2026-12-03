@@ -1,5 +1,5 @@
-//! The pure half of imap/fetch-helpers.ts: which columns a FETCH needs, and
-//! what each data item's response part is.
+//! The pure half of a FETCH response: which columns a FETCH needs, and what
+//! each data item's response part is.
 //!
 //! A part that carries a body is not produced here as bytes. It comes back as
 //! a [`StreamPart`]: the label, the exact octet count for the `{N}` literal,

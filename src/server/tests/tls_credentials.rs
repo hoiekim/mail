@@ -1,6 +1,5 @@
-//! Whether this process can serve TLS: the cases of the Bun server's
-//! `tls.test.ts`, and the acceptor the mail listeners build
-//! from the same settings.
+//! Whether this process can serve TLS, and the acceptor the mail listeners
+//! build from the same settings.
 //!
 //! They set `SSL_CERTIFICATE` / `SSL_CERTIFICATE_KEY`, so they take turns.
 

@@ -1,10 +1,11 @@
-//! The spam_training table (repositories/spam_training.ts, models/spam_training.ts).
+//! The spam_training table.
 //!
 //! Per-user Naive Bayes training data: one row per word, counting how many
 //! spam and how many ham documents it appeared in. The row whose word is
 //! `__total__` holds the number of documents trained in each class.
 //!
-//! The statements are the Bun server's, text for text.
+//! The statements are pinned text for text by
+//! `tests/golden/spam/sql_training.json`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -142,7 +143,7 @@ pub async fn get_all_training_for_user(user_id: &str) -> Result<Vec<SpamTraining
 /// each distinct word, and the document itself, as spam; otherwise as ham.
 ///
 /// A word longer than the column's 100 characters fails the whole statement,
-/// as it does in the Bun server; nothing of that document is recorded.
+/// and nothing of that document is recorded.
 pub async fn train_classifier(user_id: &str, words: &[String], is_spam: bool) -> Result<(), DbError> {
     let Some((sql, values)) = train_statement(user_id, words, is_spam) else {
         return Ok(());
@@ -250,10 +251,9 @@ mod tests {
         assert_eq!(values, vec![text(USER), text("__total__")]);
     }
 
-    /// The statements the Bun server issued, recorded from its table object
-    /// before it was retired; the fixture is edited by hand now.
+    /// The statements, as the fixture records them; it is edited by hand.
     #[test]
-    fn statements_match_the_bun_server_text_for_text() {
+    fn statements_match_the_fixture_text_for_text() {
         let fixture: Value =
             serde_json::from_str(include_str!("../../../tests/golden/spam/sql_training.json"))
                 .expect("the fixture is JSON");
@@ -275,7 +275,7 @@ mod tests {
             };
             let expected = &case["statements"].as_array().unwrap();
             match statement {
-                None => assert!(expected.is_empty(), "{case}: Bun issued a statement, Rust none"),
+                None => assert!(expected.is_empty(), "{case}: the fixture has a statement, the code none"),
                 Some((sql, values)) => {
                     assert_eq!(expected.len(), 1, "{case}");
                     assert_eq!(sql, expected[0]["sql"].as_str().unwrap(), "{case}");

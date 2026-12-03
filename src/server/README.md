@@ -3,10 +3,9 @@
 The Mail backend in Rust: the HTTP API, the IMAP server and the SMTP server,
 on PostgreSQL.
 
-It replaced the original Bun server without anything else noticing: the same
-environment variables (`.env.example`), ports, database schema, session
-cookies, password digests and attachment directory. The black-box suite in
-`e2e/` pins that behaviour.
+Deployments depend on its environment variables (`.env.example`), ports,
+database schema, session cookies, password digests and attachment directory.
+The black-box suite in `e2e/` pins that behaviour.
 
 ## Run
 
@@ -17,8 +16,9 @@ cargo run --release
 
 Run cargo from this directory: `rust-toolchain.toml` here pins Rust 1.97.0,
 and rustup only reads it from the working directory. The pin is load-bearing.
-Lowercasing follows the compiler's Unicode tables, which must match Bun
-1.4.4's, and `tests/spam_golden.rs` fails when they drift.
+Lowercasing follows the compiler's Unicode tables, which must match
+JavaScript's `toLowerCase` as `tests/golden/spam` records it, and
+`tests/spam_golden.rs` fails when they drift.
 
 The SMTP and IMAP listeners terminate TLS with the system OpenSSL 3, linked
 dynamically. Building needs its headers and `pkg-config`
@@ -47,10 +47,10 @@ docker build -t mail .
 
 It is the image production runs: working directory `/app`, ports 3004, 25,
 465, 587, 143 and 993, and attachments in `/app/attachments`. It runs as root,
-as the Bun image it replaced did, so an attachments volume that image wrote
-stays writable. Its Bun stage runs `bun run typecheck` and `bun test` and
-builds the web client and the account script. CD runs the Rust tests in a job
-of its own before it builds the image.
+so an existing attachments volume, written as root, stays writable. Its Bun
+stage runs `bun run typecheck` and `bun test` and builds the web client and
+the account script. CD runs the Rust tests in a job of its own before it
+builds the image.
 
 - **Configuration** comes from the process environment only: the server reads
   no `.env` file. Pass `--env-file`, or compose's `env_file`.
@@ -75,10 +75,6 @@ See `e2e/README.md` for what the black-box suite needs.
 
 ## Layout
 
-The module tree follows the Bun server's `lib/` it was ported from, file for
-file where that made sense; module docs name the TypeScript file each one
-came from.
-
 | Module | What it holds |
 | --- | --- |
 | `http/` | Request pipeline, sessions, rate limits, uploads, static files, every `/api` route |
@@ -96,9 +92,8 @@ came from.
 `schema.json` is the DDL the server issues at boot: each table's
 `CREATE TABLE` and its columns (a boot adds the ones an existing table lacks),
 the search trigger, the indexes and the maintenance statements, with a hash
-for each half. It was recorded from the Bun server's table definitions and is
-edited by hand now. This crate embeds it, and the account script
-(`scripts/user.ts`) applies the same file.
+for each half. It is edited by hand. This crate embeds it, and the account
+script (`scripts/user.ts`) applies the same file.
 
 A changed table (edit its `createSql` and its `columns` together) or search
 trigger needs a new 16-character `schemaHash` (`openssl rand -hex 8`): a
@@ -110,13 +105,13 @@ lists.
 ## Conventions
 
 These exist because the server has to agree byte for byte, in places, with
-the Bun server it replaced: its clients, cookies and stored data expect it.
+what its clients, cookies and stored data expect.
 
 **Database.** Use `postgres::pool()` and the `params!` macro. Every parameter
-is bound as text and typed by the statement, exactly as the Bun pool did, so
-SQL carried over unchanged. Rows come back as `postgres::Row` with each
-column already in its API shape: BIGINT and NUMERIC as numbers, `timestamptz`
-as an ISO string in milliseconds, JSONB as `serde_json::Value`.
+is bound as text and typed by the statement. Rows come back as
+`postgres::Row` with each column already in its API shape: BIGINT and NUMERIC
+as numbers, `timestamptz` as an ISO string in milliseconds, JSONB as
+`serde_json::Value`.
 
 ```rust
 let result = pool()
@@ -131,9 +126,8 @@ Bind a JSONB value with `Param::json(&value)` and a list for `= ANY($1)` with
 `Param::array(&items)`. For a transaction or an advisory lock, check out one
 connection with `pool().connect()`.
 
-**JSON.** `serde_json` is built with `preserve_order`. Response fields are
-written in the order the Bun server wrote them: the `ETag` is a hash of the
-body.
+**JSON.** `serde_json` is built with `preserve_order`. Response fields keep
+the order they are written in: the `ETag` is a hash of the body.
 
 **Strings.** A JavaScript `length` or `slice` counts UTF-16 code units. Where
 a limit is observable, use `js::utf16_len` and `js::utf16_slice`, not
@@ -165,57 +159,45 @@ variable its caller names, as `port_setting` does, is declared in its
 `NAME_TAKING_READERS`; code under `#[cfg(test)]` and in `tests/` is not
 scanned.
 
-## Known differences from the Bun server
+## Deliberate behaviour
 
-Everything the black-box suite pins was identical in both. These differences
-from the Bun server it replaced are deliberate or unavoidable, and no test
-pins them:
+These behaviours are deliberate or unavoidable:
 
 - **TLS certificate.** The certificate and key are read at every handshake
   rather than once at boot, so a renewed certificate is served without a
   restart. They are parsed again only when the files change.
-- **TLS handshake.** OpenSSL is set up (`tls.rs`) to take what Bun's
-  BoringSSL takes, listener by listener: the same versions, suites, groups,
-  signature algorithms and suite order. What OpenSSL 3.0 does differently,
-  with no handshake that succeeds on one failing on the other in practice: it
-  has no X25519MLKEM768 (a client offering it gets X25519); at TLS 1.3 it uses
-  a key share the client sent where Bun may first ask for its preferred
-  group; it honours `max_fragment_length`; it refuses a client's
-  renegotiation with a warning alert, not a fatal one; sessions also resume
-  on IMAP's STARTTLS; and a TLS 1.2 client that lists only signature
-  algorithms the server does not sign with (SHA-224 alone, say) is refused
-  where Bun falls back to RSA key exchange.
+- **TLS handshake.** OpenSSL is set up (`tls.rs`) to take a fixed set, listener
+  by listener: the versions, suites, groups, signature algorithms and suite
+  order deployed clients connect with. It has no X25519MLKEM768 (a client
+  offering it gets X25519); at TLS 1.3 it uses a key share the client sent
+  rather than first asking for its preferred group; it honours
+  `max_fragment_length`; it refuses a client's renegotiation with a warning
+  alert, not a fatal one; sessions also resume on IMAP's STARTTLS; and a TLS
+  1.2 client that lists only signature algorithms the server does not sign
+  with (SHA-224 alone, say) is refused.
 - **HTTP parsing.** A `#` inside a request target is dropped by the HTTP
-  library before the server sees it. Answers given by the parser itself
-  differ in their headers: the 400 for an HTTP/1.1 request without `Host`, a
-  431 for oversized headers, the 413 for a body over the 589 MiB the server
-  reads (a JSON one from Rust when the body was streamed past it), and an
-  unknown method containing digits or `_` (Bun answers 400, Rust closes the
-  connection).
-- **Panics.** A panic pages "Uncaught Exception", as an uncaught exception
-  does on Bun, but ends only the command or connection it happened in, where
-  Bun exits and Docker restarts it. A panic while a shared lock is held (rate
+  library before the server sees it. Some answers are given by the parser
+  itself, with its own headers: the 400 for an HTTP/1.1 request without
+  `Host`, a 431 for oversized headers, and the 413 for a body over the 589 MiB
+  the server reads (a JSON one when the body was streamed past it). A request
+  with an unknown method containing digits or `_` has its connection closed.
+- **Panics.** A panic pages "Uncaught Exception" and ends only the command or
+  connection it happened in. A panic while a shared lock is held (rate
   limits, the IMAP session registry) poisons that lock, and everything that
   takes it afterwards fails too: restart the server on a repeated page.
-- **Passwords.** Only bcrypt digests are verified. Bun would also verify an
-  argon2 digest, which nothing in the app ever writes.
-- **Ordering where Bun's is a race.** A FETCH over several comma-separated
-  ranges answers in range order; Bun's order depends on which concurrent read
-  finishes first.
+- **Passwords.** Only bcrypt digests are verified; nothing in the app writes
+  any other kind.
+- **Ordering.** A FETCH over several comma-separated ranges answers in range
+  order.
 - **Deep nesting.** SEARCH and UID nesting are bounded by fixed limits
-  (22,000 and 27,000 levels) instead of the JavaScript stack, and JSON bodies
-  are kept to 4,096 levels. Inside the protocols' own size limits both
-  servers accept the same input.
-- **Wire chunking.** Base64 bodies are written in different chunk sizes; the
-  octets are the same.
+  (22,000 and 27,000 levels, kept as is), and JSON bodies are kept to 4,096
+  levels.
 - **Timing and logs.** An IMAP client that disconnects mid-command is noticed
-  once the command finishes. Some log lines differ in wording (socket and TLS
-  errors, the IMAP per-command diagnostic has no heap fields); alarm titles
-  and the warn-versus-page split are the same.
+  once the command finishes. Alarm titles and the warn-versus-page split are
+  kept as is.
 - **Time zone.** Dates without an offset are read as UTC, the zone the server
   runs in.
-- **One posture.** The Bun server had a development mode, chosen by its
-  environment, with plain cookies, no HSTS, forwarding headers ignored,
-  coloured logs and a published fallback `SECRET`. This server has only the
-  production one; the upgrade note in `docs/how_to_setup.md` lists what that
-  changes for a deployment that ran in the development mode.
+- **One posture.** There is no development mode: the server always runs with
+  secure cookies, HSTS, forwarding headers read, plain logs and no fallback
+  `SECRET`. The upgrade note in `docs/how_to_setup.md` lists what that changes
+  for a deployment that ran in a development mode.

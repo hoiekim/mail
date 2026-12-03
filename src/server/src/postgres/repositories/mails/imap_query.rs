@@ -1,6 +1,6 @@
-//! Statements behind the IMAP mail reads (repositories/mails/imap-query.ts),
-//! built with no pool involved so the emitted SQL, its projection and its
-//! bound parameters can be asserted directly.
+//! Statements behind the IMAP mail reads, built with no pool involved so the
+//! emitted SQL, its projection and its bound parameters can be asserted
+//! directly.
 //!
 //! A mailbox is the raw IMAP box path for a mapped box (`INBOX/accounts/sales`,
 //! `Archive`), the view's name for a utility view (`Drafts`), and `None` for
@@ -246,7 +246,7 @@ pub enum TextKey {
 }
 
 impl TextKey {
-    /// The Bun server's `type` tag.
+    /// The criterion's `type` tag.
     pub fn as_str(self) -> &'static str {
         match self {
             TextKey::Subject => "SUBJECT",
@@ -273,7 +273,7 @@ pub enum DateKey {
 }
 
 impl DateKey {
-    /// The Bun server's `type` tag.
+    /// The criterion's `type` tag.
     pub fn as_str(self) -> &'static str {
         match self {
             DateKey::Before => "BEFORE",
@@ -294,7 +294,7 @@ pub enum SizeKey {
 }
 
 impl SizeKey {
-    /// The Bun server's `type` tag.
+    /// The criterion's `type` tag.
     pub fn as_str(self) -> &'static str {
         match self {
             SizeKey::Larger => "LARGER",
@@ -303,8 +303,8 @@ impl SizeKey {
     }
 }
 
-/// One SEARCH criterion in the shape the statement builder reads: the Bun
-/// server's `{ type, value }`, which `imap::store::simplify_criterion`
+/// One SEARCH criterion in the shape the statement builder reads,
+/// `{ type, value }`, which `imap::store::simplify_criterion`
 /// produces from a parsed [`crate::imap::types::SearchCriterion`].
 ///
 /// `Not` and `Or` nest as deep as the client's command did. Building a
@@ -398,8 +398,8 @@ impl Drop for Operand {
 }
 
 /// A search that binds an Invalid Date: a date criterion whose date, or
-/// whose day after, JavaScript cannot represent. The Bun server fails to
-/// bind such a parameter, so its statement is never sent.
+/// whose day after, JavaScript cannot represent. Such a parameter is not
+/// bound, so its statement is never sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidDateParam;
 
@@ -1022,7 +1022,7 @@ mod tests {
         )
     }
 
-    // imap-query.test.ts — "buildCountMessagesQuery"
+    // build_count_messages_query
 
     #[test]
     fn counts_only_rows_the_mailbox_contains_in_both_branches() {
@@ -1075,7 +1075,7 @@ mod tests {
         assert_eq!(build_count_messages_query(USER, None, true, None).values, params![USER, true]);
     }
 
-    // imap-query.test.ts — "buildMailsByRangeQuery — synthetic projections"
+    // build_mails_by_range_query — synthetic projections
 
     #[test]
     fn projects_octet_length_of_the_body_columns_when_asked() {
@@ -1161,7 +1161,7 @@ mod tests {
         assert_eq!(query.selected_fields, vec!["mail_id", "subject"]);
     }
 
-    // imap-query.test.ts — "buildMailsByRangeQuery — CHANGEDSINCE"
+    // build_mails_by_range_query — CHANGEDSINCE
 
     #[test]
     fn filters_in_sql_rather_than_post_filtering_the_whole_window() {
@@ -1191,7 +1191,7 @@ mod tests {
         assert_eq!(mapped.values, params![USER, false, ACCOUNT_BOX, 3, 9, 42]);
     }
 
-    // imap-query.test.ts — "buildMailsByRangeQuery — range and membership"
+    // build_mails_by_range_query — range and membership
 
     #[test]
     fn range_applies_the_membership_rule_in_every_branch() {
@@ -1257,7 +1257,7 @@ mod tests {
         assert_eq!(query.values, params![USER, false, "4", "Infinity"]);
     }
 
-    // imap-query.test.ts — "buildSearchMailsByUidQuery"
+    // build_search_mails_by_uid_query
 
     fn search(mailbox: Option<&str>) -> PreparedQuery {
         build_search_mails_by_uid_query(USER, mailbox, false, &[SimplifiedCriterion::bare("SEEN")], None).unwrap()
@@ -1321,7 +1321,7 @@ mod tests {
         assert_eq!(build_search_mails_by_uid_query(USER, None, false, &[last], None), Err(InvalidDateParam));
     }
 
-    // imap-query.test.ts — "buildAllUidsQuery / buildFirstUnseenUidQuery"
+    // build_all_uids_query / build_first_unseen_uid_query
 
     #[test]
     fn applies_the_membership_rule_on_both_branches_of_both_queries() {
@@ -1365,7 +1365,7 @@ mod tests {
         assert_eq!(build_all_uids_query(USER, Some(USER_BOX), true, None).values, params![USER, true, USER_BOX]);
     }
 
-    // imap-query.test.ts — "expunge filters and lookups"
+    // expunge filters and lookups
 
     #[test]
     fn restricts_a_domain_expunge_to_deleted_rows_the_box_still_shows() {
@@ -1412,7 +1412,7 @@ mod tests {
         }
     }
 
-    // imap-query.test.ts — "an INBOX, Drafts or Junk EXPUNGE"
+    // an INBOX, Drafts or Junk EXPUNGE
 
     const RECEIVED_VIEWS: [Option<&str>; 3] = [None, Some("Drafts"), Some("Junk")];
 
@@ -1481,7 +1481,7 @@ mod tests {
         assert!(query.sql.contains("m.expunged = FALSE"));
     }
 
-    // imap-query.test.ts — "buildMailFlagUpdatesQuery"
+    // build_mail_flag_updates_query
 
     const IDS: [&str; 2] = ["id-1", "id-2"];
 
@@ -1517,7 +1517,7 @@ mod tests {
         }
     }
 
-    // imap.test.ts — "buildCriterionClause — flag criteria use schema columns"
+    // build_criterion_clause — flag criteria use schema columns
 
     fn clause(criterion: &SimplifiedCriterion, values: &mut Vec<Param>) -> Option<String> {
         build_criterion_clause(criterion, "uid_mailbox", values).unwrap()
@@ -1568,7 +1568,7 @@ mod tests {
         }
     }
 
-    // imap.test.ts — "buildCriterionClause — NOT/OR SQL generation (regression for #551)"
+    // build_criterion_clause — NOT/OR SQL generation (regression for #551)
 
     #[test]
     fn not_wraps_the_inner_clause_instead_of_dropping_it() {
@@ -1645,7 +1645,7 @@ mod tests {
         }
     }
 
-    // imap.test.ts — "buildCriterionClause — UID_SET ORs its ranges (#659)"
+    // build_criterion_clause — UID_SET ORs its ranges (#659)
 
     #[test]
     fn renders_a_single_exact_element_without_an_or_wrapper() {
@@ -1700,7 +1700,7 @@ mod tests {
         assert!(values.is_empty());
     }
 
-    // imap.test.ts — "buildCriterionClause — BODY/TEXT search the message body (#552)"
+    // build_criterion_clause — BODY/TEXT search the message body (#552)
 
     #[test]
     fn body_matches_the_body_column_only() {
@@ -1738,7 +1738,7 @@ mod tests {
         }
     }
 
-    // imap.test.ts — "buildCriterionClause — unexpressible criteria fail closed (#672)"
+    // build_criterion_clause — unexpressible criteria fail closed (#672)
 
     fn header(field: &str, text: &str) -> SimplifiedCriterion {
         SimplifiedCriterion::Header { field: field.to_string(), text: text.to_string() }
@@ -1833,7 +1833,7 @@ mod tests {
         assert_eq!(clause(&SimplifiedCriterion::not(bare("ALL")), &mut Vec::new()), some("FALSE"));
     }
 
-    // imap.test.ts — "buildCriterionClause — combinators don't orphan bound params (#672)"
+    // build_criterion_clause — combinators don't orphan bound params (#672)
 
     fn seeded() -> Vec<Param> {
         params!["user-1", false]

@@ -1,5 +1,4 @@
-//! The write routes: mark, send, delete (http/routes/mails/post-mark.ts,
-//! post-send.ts, delete.ts).
+//! The write routes: mark, send, delete.
 
 use serde_json::{Map, Value};
 

@@ -1,4 +1,4 @@
-//! `?limit=` and `?cursor=` of the paged lists (http/routes/mails/list-page.ts).
+//! `?limit=` and `?cursor=` of the paged lists.
 
 use std::sync::LazyLock;
 

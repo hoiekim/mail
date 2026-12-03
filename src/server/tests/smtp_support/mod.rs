@@ -1,5 +1,6 @@
 //! What the SMTP integration tests share: a throwaway certificate and a
-//! scripted client that reports what it saw the way the recorder's does.
+//! scripted client that reports what it saw the way `tests/golden/smtp`
+//! records it.
 
 #![allow(dead_code)]
 
@@ -120,7 +121,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Prefaced<S> {
     }
 }
 
-/// One byte per character, as the recorder writes what it sends and receives.
+/// One byte per character, as the recording writes what was sent and received.
 pub fn binary(bytes: &[u8]) -> String {
     bytes.iter().map(|&byte| char::from(byte)).collect()
 }

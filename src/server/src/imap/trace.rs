@@ -1,4 +1,4 @@
-//! The IMAP wire trace and its credential redaction (imap/trace.ts).
+//! The IMAP wire trace and its credential redaction.
 //!
 //! `IMAP_TRACE=1` journals the command lines a session receives and the
 //! framing lines it sends. Mail content never reaches the journal: inbound
@@ -29,8 +29,8 @@ impl Direction {
     }
 }
 
-/// Whether the wire trace is on. Read once, like the Bun server reads it when
-/// the module loads, and announced in the log the first time it is found on.
+/// Whether the wire trace is on. Read once, and announced in the log the
+/// first time it is found on.
 pub fn trace_enabled() -> bool {
     static TRACE_ON: OnceLock<bool> = OnceLock::new();
     *TRACE_ON.get_or_init(|| {

@@ -1,6 +1,5 @@
 //! A DATA transaction's message, carried to the parser only as far as the
-//! size ceiling and only while the sender keeps it moving
-//! (`boundMessageSize` in `smtp.ts`).
+//! size ceiling and only while the sender keeps it moving.
 
 use std::future::Future;
 use std::io;

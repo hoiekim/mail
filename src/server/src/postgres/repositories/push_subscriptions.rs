@@ -1,5 +1,5 @@
 //! The `push_subscriptions` table. Every function absorbs a database fault
-//! into its "nothing happened" result, as the Bun repository does.
+//! into its "nothing happened" result.
 
 use chrono::{DateTime, Utc};
 use serde_json::json;

@@ -162,8 +162,8 @@ mod web_push {
     const RECORD_SIZE: u32 = 4096;
 
     /// The client pushes go out on. A redirect from the push service is its
-    /// answer, not followed, as the Bun server's push library answers it: the
-    /// endpoint is a URL a user chose, checked only as it was given.
+    /// answer, not followed: the endpoint is a URL a user chose, checked only
+    /// as it was given.
     fn push_client() -> &'static reqwest::Client {
         static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
         CLIENT.get_or_init(|| {

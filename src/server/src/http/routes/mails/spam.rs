@@ -1,5 +1,4 @@
-//! Spam marks and the spam allowlist (http/routes/mails/post-spam-mark.ts,
-//! get-allowlist.ts, post-allowlist.ts, delete-allowlist.ts).
+//! Spam marks and the spam allowlist.
 
 use std::sync::LazyLock;
 

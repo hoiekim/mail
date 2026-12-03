@@ -256,7 +256,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn entries_serialize_as_the_bun_server_writes_them() {
+    fn entries_serialize_as_the_client_reads_them() {
         let owned = DomainEntry {
             name: "example.org".into(),
             role: "owner",

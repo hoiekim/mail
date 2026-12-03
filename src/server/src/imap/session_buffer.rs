@@ -1,5 +1,5 @@
 //! Octets a session's socket has delivered and its drain loop has not read
-//! yet (imap/session-buffer.ts).
+//! yet.
 //!
 //! A single growing byte vector cannot hold them at a bounded cost, because
 //! everything the drain does to it is a whole copy:

@@ -1,14 +1,12 @@
-//! Holds the Rust SMTP server to what the Bun server does on the wire.
+//! Holds the SMTP server to the conversations recorded for it on the wire.
 //!
-//! `tests/golden/smtp/conversations.json` holds every conversation as it ran
-//! against the Bun `SmtpServer`: what the client saw at each step and what
-//! the hooks were called with. It was recorded before the Bun server was
-//! retired and is edited by hand now. This replays each conversation against
-//! the Rust server, with hooks that answer the same way, and expects the same
-//! on both counts.
+//! `tests/golden/smtp/conversations.json` holds every conversation: what the
+//! client saw at each step and what the hooks were called with. It is edited
+//! by hand. This replays each conversation against the server, with hooks
+//! that answer the same way, and expects the same on both counts.
 //!
 //! Only three things are not compared literally: the session id and the
-//! ephemeral ports (the recorder already wrote placeholders for them), the
+//! ephemeral ports (the recording has placeholders for them), the
 //! host name in the greeting of the one listener that has no name, and the
 //! TLS alert a TLS library may send before it gives up on a handshake that
 //! was never one.
@@ -92,7 +90,7 @@ fn data_json(data: &[u8]) -> Value {
     }
 }
 
-/// What the recording hooks of the Bun run stamp on the session at AUTH.
+/// What the hooks stamp on the session at AUTH, as in the recording.
 struct PasswordVersion(i64);
 
 #[derive(Default)]
@@ -468,7 +466,7 @@ fn differences(conversation: &Value, replayed: &Replay) -> Vec<String> {
     let expected = conversation["observed"].as_array().expect("observed");
     for (index, (expected, actual)) in expected.iter().zip(&replayed.observed).enumerate() {
         if without_tls_alert(expected) != without_tls_alert(actual) {
-            found.push(format!("step {index} {}\n      Bun:  {expected}\n      Rust: {actual}", steps[index]));
+            found.push(format!("step {index} {}\n      recorded: {expected}\n      replayed: {actual}", steps[index]));
         }
     }
     let calls = conversation["calls"].as_array().expect("calls");
@@ -476,13 +474,13 @@ fn differences(conversation: &Value, replayed: &Replay) -> Vec<String> {
         let (expected, actual) = (calls.get(index), replayed.calls.get(index));
         if expected != actual {
             let show = |call: Option<&Value>| call.map_or("(no call)".to_string(), Value::to_string);
-            found.push(format!("hook call {index}\n      Bun:  {}\n      Rust: {}", show(expected), show(actual)));
+            found.push(format!("hook call {index}\n      recorded: {}\n      replayed: {}", show(expected), show(actual)));
         }
     }
     if let Some(errors) = conversation.get("errors").and_then(Value::as_array) {
         if errors != &replayed.errors {
             found.push(format!(
-                "reported errors\n      Bun:  {}\n      Rust: {}",
+                "reported errors\n      recorded: {}\n      replayed: {}",
                 Value::Array(errors.clone()),
                 Value::Array(replayed.errors.clone())
             ));
@@ -499,7 +497,7 @@ fn is_heavy(conversation: &Value) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn conversations_match_the_bun_server() {
+async fn conversations_replay_as_recorded() {
     let recorded = golden("conversations.json");
     let recorded = recorded.as_array().expect("an array of conversations");
     assert!(recorded.len() >= 150, "the recording holds {} conversations", recorded.len());
@@ -528,7 +526,7 @@ async fn conversations_match_the_bun_server() {
     }
     assert!(
         failures.is_empty(),
-        "{} conversations differ from the Bun server:\n{}",
+        "{} conversations differ from the recording:\n{}",
         failures.len(),
         failures.join("\n")
     );
@@ -546,7 +544,7 @@ fn base64_decodes_as_buffer_from_does() {
 }
 
 #[test]
-fn address_commands_parse_as_in_the_bun_server() {
+fn address_commands_parse_as_recorded() {
     let table = golden("address-command.json");
     let table = table.as_array().expect("an array of lines");
     assert!(table.len() > 1000);
@@ -555,7 +553,7 @@ fn address_commands_parse_as_in_the_bun_server() {
         let (verb, line) = (entry["verb"].as_str().expect("verb"), entry["line"].as_str().expect("line"));
         let parsed = parse_address_command(verb, line).as_ref().map_or(Value::Bool(false), address_json);
         if parsed != entry["parsed"] {
-            failures.push(format!("  {verb:?} {line:?}\n    Bun:  {}\n    Rust: {parsed}", entry["parsed"]));
+            failures.push(format!("  {verb:?} {line:?}\n    recorded: {}\n    parsed:   {parsed}", entry["parsed"]));
         }
     }
     assert!(failures.is_empty(), "{} lines parse differently:\n{}", failures.len(), failures.join("\n"));

@@ -1,9 +1,9 @@
-//! Mailbox names and other IMAP helpers (imap/util.ts).
+//! Mailbox names and other IMAP helpers.
 //!
-//! Also home to [`JsDate`], the JavaScript `Date` the Bun server builds from
-//! SEARCH date arguments and from stored `date` columns. `Date.parse` accepts
-//! what JavaScriptCore accepts, which is a good deal more than the ECMAScript
-//! format, and a SEARCH date is whatever the client typed.
+//! Also home to [`JsDate`], the JavaScript `Date` built from SEARCH date
+//! arguments and from stored `date` columns. `Date.parse` accepts a good deal
+//! more than the ECMAScript format, and a SEARCH date is whatever the client
+//! typed.
 
 use base64::Engine;
 use serde_json::json;
@@ -50,9 +50,9 @@ const WEEKDAY_NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat
 
 /// A JavaScript `Date`: milliseconds since the epoch, or an Invalid Date.
 ///
-/// The server's local time zone is UTC, as it is for the Bun server in its
-/// container, so the local-time getters `format_internal_date` reads are the
-/// UTC ones and a date string with no zone is read as UTC.
+/// The server's local time zone is UTC, so the local-time getters
+/// `format_internal_date` reads are the UTC ones and a date string with no
+/// zone is read as UTC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JsDate(Option<i64>);
 
@@ -186,11 +186,10 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (year, month, day)
 }
 
-// Bun's `Date.parse` reads a string the way V8 does (Node compatibility), not
-// the way stock JavaScriptCore does: one tokenizer, an ECMAScript date-time
-// prefix, and a lenient "legacy" grammar for whatever is left. The port below
-// keeps V8's structure (`dateparser.h`, `dateparser-inl.h`, `dateparser.cc`)
-// so that the two can be compared side by side.
+// `Date.parse` reads a string the way V8 does: one tokenizer, an ECMAScript
+// date-time prefix, and a lenient "legacy" grammar for whatever is left. The
+// code below keeps V8's structure (`dateparser.h`, `dateparser-inl.h`,
+// `dateparser.cc`) so that the two can be compared side by side.
 
 /// "No value": a time zone hour, a named month.
 const NONE: i64 = i64::MAX;
@@ -579,7 +578,7 @@ impl TimeZoneComposer {
     }
 
     /// The offset from UTC in seconds, or `None` for local time. The sum is
-    /// taken in 32 bits, as the original takes it: a huge hour wraps around,
+    /// taken in 32 bits, as V8 takes it: a huge hour wraps around,
     /// and a result past the positive half fails the parse.
     fn write(&self) -> Result<Option<i64>, ()> {
         let Some(sign) = self.sign else {
@@ -844,8 +843,8 @@ fn parse_date_fields(input: &str) -> Option<(i64, i64, i64, i64, Option<i64>)> {
     Some((year, month, day_of_month, time_in_day, offset))
 }
 
-/// `Date.parse(input)` as Bun implements it, with UTC as the local time
-/// zone: milliseconds since the epoch, or `None` for NaN.
+/// `Date.parse(input)` as V8 implements it, with UTC as the local time zone:
+/// milliseconds since the epoch, or `None` for NaN.
 pub fn date_parse(input: &str) -> Option<i64> {
     let (year, month, day, time_in_day, offset) = parse_date_fields(input)?;
     if year.abs() > 1_000_000 {
@@ -970,8 +969,8 @@ pub fn attachment_part_header_fields(attachment: &MailAttachment) -> AttachmentP
 /// The id falls back to the Message-ID when there is no document id, which
 /// puts a sender-controlled string inside `boundary="…"` and every delimiter.
 /// RFC 2046 §5.1.1 admits far less than a Message-ID, so anything outside
-/// `[A-Za-z0-9_.-]` maps to `_` — one `_` per UTF-16 code unit, as the Bun
-/// server's regular expression replaces them.
+/// `[A-Za-z0-9_.-]` maps to `_` — one `_` per UTF-16 code unit, as a
+/// JavaScript regular expression replaces them. Kept as is on purpose.
 pub fn boundary_token(stable_id: &str) -> String {
     let mut out = String::with_capacity(stable_id.len());
     for c in stable_id.chars() {
@@ -1432,7 +1431,8 @@ pub fn box_to_account(domain: &str, mailbox: &str) -> String {
 }
 
 /// INTERNALDATE (RFC 3501 §9 `date-time`): `DD-Mon-YYYY HH:MM:SS +ZZZZ`, the
-/// day space-padded. An Invalid Date prints what the Bun server prints.
+/// day space-padded. An Invalid Date prints as JavaScript formats its NaN
+/// fields, kept as is.
 pub fn format_internal_date(date: &JsDate) -> String {
     let Some(DateFields { year, month, day, hour, minute, second, .. }) = date.fields() else {
         return "NaN-undefined-NaN NaN:NaN:NaN -NaNNaN".to_string();

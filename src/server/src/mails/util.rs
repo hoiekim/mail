@@ -1,4 +1,4 @@
-//! Attachment storage and shared mail helpers (mails/util.ts).
+//! Attachment storage and shared mail helpers.
 
 use std::path::Path;
 
@@ -106,8 +106,8 @@ fn url_end(text: &str, start: usize) -> Option<usize> {
 /// The text of an HTML body as it is stored for search and previews: URLs
 /// replaced by `[url]`, whitespace runs collapsed, blank lines dropped.
 ///
-/// Where the TypeScript `getText` throws (see [`html_to_plain_text`]), this
-/// answers the text rendered past the failure.
+/// Where rendering fails (see [`html_to_plain_text`]), this answers the text
+/// rendered past the failure.
 pub fn get_text(html: &str) -> String {
     let text = match html_to_plain_text(html, PlainTextOptions::default()) {
         Ok(text) => text,

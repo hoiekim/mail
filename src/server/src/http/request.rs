@@ -135,7 +135,7 @@ pub struct HttpRequest {
     /// Whether the request carries a body at all.
     pub has_body: bool,
     /// Numbers of the JSON body that were outside the range of a double:
-    /// `null` in `body`, `Infinity` to the Bun server. See [`HttpRequest::body_number`].
+    /// `null` in `body`, `Infinity` to JavaScript. See [`HttpRequest::body_number`].
     pub non_finite: Vec<NonFinite>,
 }
 
@@ -338,7 +338,7 @@ fn read_within(reader: &mut dyn Read, limit: usize) -> Result<Vec<u8>, HttpError
 /// Undoes a `Content-Encoding` of gzip or deflate, refusing the result once
 /// it passes `limit` bytes. The whole input has to be the encoding: several
 /// gzip members in a row are one body, anything else after the data is an
-/// error, as it is to the Bun server's `DecompressionStream`.
+/// error.
 fn decode_body(encoded: Vec<u8>, headers: &HeaderMap, limit: usize) -> Result<Vec<u8>, HttpError> {
     let encoding = headers
         .get("content-encoding")
@@ -424,8 +424,8 @@ pub async fn read_json_body(headers: &HeaderMap, body: Incoming, has_body: bool)
         return Err(HttpError::new(413, "request entity too large"));
     }
 
-    // The decoder has dropped one byte order mark; a second one goes here,
-    // as the Bun server strips one from the decoded text itself.
+    // The decoder has dropped one byte order mark; a second one goes here
+    // too, kept as is.
     let text = read_decoded(body, headers, JSON_BODY_LIMIT).await?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     if text.is_empty() {

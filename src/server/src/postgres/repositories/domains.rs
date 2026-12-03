@@ -1,9 +1,8 @@
-//! The domains, domain_claims, domain_roles and former_domains tables
-//! (repositories/domains.ts, models/domain.ts).
+//! The domains, domain_claims, domain_roles and former_domains tables.
 //!
 //! A domain is a resource with one owner, the row's `user_id`, which also
 //! keys the domain's mail rows. Other people hold roles on it through
-//! `domain_roles`. The statements are the Bun server's, text for text.
+//! `domain_roles`. The statement text is kept as is on purpose.
 
 use serde_json::Value;
 

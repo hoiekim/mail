@@ -1,4 +1,4 @@
-//! What a mail must carry before it is sent (mails/validation.ts).
+//! What a mail must carry before it is sent.
 
 use serde_json::Value;
 

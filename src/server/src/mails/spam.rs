@@ -1,4 +1,4 @@
-//! Spam marks on one mail (mails/spam.ts).
+//! Spam marks on one mail.
 
 use crate::postgres::repositories::mails::{self, MarkMailSpamResult};
 use crate::postgres::DbResult;

@@ -1,5 +1,4 @@
-//! The global bound on memory-heavy IMAP commands running at once
-//! (imap/command-budget.ts).
+//! The global bound on memory-heavy IMAP commands running at once.
 
 use std::sync::OnceLock;
 use std::time::Duration;

@@ -1,5 +1,5 @@
 //! An SMTP listener: one TCP server whose connections are run by
-//! `Connection` (`smtp/server.ts`).
+//! `Connection`.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -38,8 +38,8 @@ pub struct HandshakeErrorMeta {
     pub remote_address: Option<String>,
 }
 
-/// A connection failure a listener reports: what Node attaches to the
-/// `Error` its `error` event carries, as far as the Bun server looks at it.
+/// A connection failure a listener reports, with the fields a Node socket
+/// error carries, which the listeners' noise filters read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SmtpServerError {
     pub message: String,
@@ -90,8 +90,8 @@ impl SmtpServerError {
     }
 
     /// Tags a TLS handshake failure so listeners can tell it from a
-    /// mid-session error. A client that closes mid-handshake is the "socket
-    /// hang up" Bun reports; `None` is a socket that closed with no error.
+    /// mid-session error. A client that closes mid-handshake is reported as
+    /// "socket hang up"; `None` is a socket that closed with no error.
     pub(crate) fn handshake(error: Option<&io::Error>, remote_address: Option<String>) -> SmtpServerError {
         let mut tagged = match error {
             Some(error) if error.kind() == io::ErrorKind::UnexpectedEof => SmtpServerError {
@@ -386,8 +386,8 @@ impl ServerShared {
             })
             .collect();
         self.handshakes.cancel();
-        // The Bun server writes the refusals before its callback runs; a
-        // caller that exits right after this returns must not cut them off.
+        // The refusals are written before this returns; a caller that exits
+        // right after must not cut them off.
         let _ = tokio::time::timeout(REFUSAL_FLUSH_TIMEOUT, futures_util::future::join_all(refusals)).await;
     }
 }

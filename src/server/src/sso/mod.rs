@@ -1,4 +1,4 @@
-//! Optional single sign-on through an OpenID Connect provider (sso/index.ts).
+//! Optional single sign-on through an OpenID Connect provider.
 //!
 //! Off unless `AUTH_ISSUER` is set. At boot, before anything binds:
 //!

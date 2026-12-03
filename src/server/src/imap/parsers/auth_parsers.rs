@@ -1,4 +1,4 @@
-//! LOGIN and AUTHENTICATE arguments (imap/parsers/auth-parsers.ts).
+//! LOGIN and AUTHENTICATE arguments.
 
 use super::primitive_parsers::{parse_string, skip_whitespace};
 use crate::imap::types::{AuthenticateRequest, ImapRequest, LoginRequest, ParseContext, ParseResult};

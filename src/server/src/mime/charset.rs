@@ -1,4 +1,4 @@
-//! Charset labels and decoding (mime/charset.ts).
+//! Charset labels and decoding.
 
 use encoding_rs::{Encoding, UTF_16BE, UTF_16LE};
 

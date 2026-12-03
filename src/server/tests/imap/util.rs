@@ -1,4 +1,4 @@
-//! The Bun server's `imap/util.test.ts`, case for case.
+//! Unit tests of `imap::util`.
 
 use mail_server::imap::session_format::{build_message_segments, select_part_body_segments};
 use mail_server::imap::types::{FetchMailInput, MailAddressValue, MailAttachment};

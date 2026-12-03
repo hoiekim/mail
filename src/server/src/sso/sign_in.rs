@@ -1,6 +1,6 @@
-//! Sign-in failure codes (sso/sign-in.ts), and the two halves of a browser
-//! sign-in as the `/api/auth/login` and `/api/auth/callback` routes run them,
-//! in plain values: a location to redirect to and `Set-Cookie` strings.
+//! Sign-in failure codes, and the two halves of a browser sign-in as the
+//! `/api/auth/login` and `/api/auth/callback` routes run them, in plain
+//! values: a location to redirect to and `Set-Cookie` strings.
 
 use serde_json::json;
 

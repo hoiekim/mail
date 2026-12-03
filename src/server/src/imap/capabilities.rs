@@ -1,12 +1,12 @@
-//! The CAPABILITY list (imap/capabilities.ts).
+//! The CAPABILITY list.
 
 use crate::tls::is_tls_available;
 
 /// The capability string for a connection.
 ///
 /// `is_tls` is whether the connection is already encrypted, and
-/// `sso_enabled` whether single sign-on is on (the Bun server's
-/// `getSso() !== null`). Whether STARTTLS can be honoured is read from the
+/// `sso_enabled` whether single sign-on is on (`get_sso().is_some()`).
+/// Whether STARTTLS can be honoured is read from the
 /// certificate settings.
 ///
 /// ```ignore

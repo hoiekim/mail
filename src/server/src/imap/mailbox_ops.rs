@@ -1,5 +1,5 @@
-//! Mailbox management operations (imap/mailbox-ops.ts): CREATE, DELETE,
-//! RENAME, SUBSCRIBE, UNSUBSCRIBE, STATUS, LIST, LSUB and SELECT / EXAMINE.
+//! Mailbox management operations: CREATE, DELETE, RENAME, SUBSCRIBE,
+//! UNSUBSCRIBE, STATUS, LIST, LSUB and SELECT / EXAMINE.
 //!
 //! CREATE, DELETE, RENAME, SUBSCRIBE and UNSUBSCRIBE go to the mailbox
 //! repository; STATUS, LIST, LSUB and SELECT read through the IMAP store.

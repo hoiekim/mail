@@ -1,4 +1,4 @@
-//! The per-user Naive Bayes classifier (spam/classifier.ts).
+//! The per-user Naive Bayes classifier.
 //!
 //! Layer 3 of the spam filter. It learns from user feedback (mark as spam /
 //! not spam) to adapt to each user's own spam.
@@ -11,10 +11,9 @@
 //! The classifier only fires when enough training data exists; below that it
 //! scores 0 so a new account sees no false positives.
 //!
-//! Tokens are primary-key material of training rows the Bun server wrote
-//! before this server replaced it, and the arithmetic decides which side of
-//! the threshold a mail lands on, so both are reproduced operation for
-//! operation and held to the Bun server's output by `tests/spam_golden.rs`.
+//! Tokens are primary-key material of stored training rows, and the
+//! arithmetic decides which side of the threshold a mail lands on, so both
+//! are pinned operation for operation by `tests/spam_golden.rs`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -133,7 +132,7 @@ impl ClassifierDeps for DatabaseClassifierDeps {}
 ///
 /// `is_spam` is true when the user marked it as spam, false for "not spam".
 /// A mail with no tokens trains nothing. A failed write is the caller's to
-/// handle, as it is in the Bun server.
+/// handle.
 pub async fn train_with_email(user_id: &str, email: &EmailContext, is_spam: bool) -> Result<()> {
     train_with_email_using(user_id, email, is_spam, &DatabaseClassifierDeps).await
 }
@@ -165,8 +164,8 @@ pub async fn train_with_email_using(
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClassifierResult {
     /// The spam probability scaled to a whole number in 0–100; 0 when there is
-    /// not enough training data. It is a float because the Bun server's is:
-    /// training counts corrupted below zero make it NaN there, and here.
+    /// not enough training data. It is a float, kept as is: training counts
+    /// corrupted below zero make it NaN.
     pub score: f64,
     /// Set only when the verdict leans spam (score of 50 or more).
     pub reason: Option<String>,
@@ -532,10 +531,8 @@ mod tests {
         assert!(result.score <= 100.0);
     }
 
-    // Beyond the TypeScript suite.
-
     #[tokio::test]
-    async fn classify_words_the_reason_as_the_bun_server_does() {
+    async fn classify_words_the_reason() {
         let stub = Stub::counts(20, 20, &[("win", 18, 1), ("prize", 16, 1), ("free", 15, 1)]);
         let result = classify_email_using("user1", &subject("Win a free prize today"), &stub).await;
         assert_eq!(result.score, 100.0);

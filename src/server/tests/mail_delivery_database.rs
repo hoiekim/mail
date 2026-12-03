@@ -202,7 +202,7 @@ async fn scenario(attachment_dir: &std::path::Path) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn deliveries_and_sent_copies_are_stored_as_the_bun_server_stores_them() {
+async fn deliveries_and_sent_copies_are_stored_as_pinned() {
     if std::env::var("MAIL_TEST_POSTGRES").as_deref() != Ok("1") {
         eprintln!("skipped: set MAIL_TEST_POSTGRES=1 to run against PostgreSQL");
         return;

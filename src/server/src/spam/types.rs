@@ -1,4 +1,4 @@
-//! Types shared by the spam filter (spam/types.ts).
+//! Types shared by the spam filter.
 //!
 //! Scores are whole numbers: every rule, blocklist and classifier verdict
 //! scores in integers, and `mails.spam_score` is an `INTEGER` column.
@@ -30,8 +30,8 @@ impl FlaggedBy {
     }
 }
 
-/// Result of a spam check. Serializes with the field names and order the Bun
-/// server's `SpamCheckResult` has.
+/// Result of a spam check. Serializes with the field names and order the
+/// golden fixtures record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpamCheckResult {
@@ -98,7 +98,7 @@ impl fmt::Debug for SpamRule {
 /// Email context passed to the spam layers for evaluation.
 ///
 /// A field that is `None` and a field that is an empty string read the same
-/// everywhere, as `undefined` and `""` are both falsy in the Bun server.
+/// everywhere.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct EmailContext {
@@ -165,8 +165,7 @@ impl DnsBlocklist {
 }
 
 /// Configuration for the spam filter service. `Default` is the configuration
-/// the Bun server runs with (`DEFAULT_CONFIG` in spam/service.ts); override a
-/// field with struct update syntax, as a `Partial<SpamFilterConfig>` does.
+/// the server runs with; override a field with struct update syntax.
 ///
 /// ```ignore
 /// let config = SpamFilterConfig { enable_dnsbl: false, ..Default::default() };

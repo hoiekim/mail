@@ -3,10 +3,10 @@
 //! (A directory module because CI's secrets scan refuses any file named
 //! `env.*` that is not JavaScript or TypeScript.)
 //!
-//! Every setting is read when it is needed rather than cached at start, the
-//! way the Bun server reads `process.env`: certificates are renewed and tests
-//! reconfigure a running process's view only through a restart, but reading
-//! per call keeps one obvious source of truth.
+//! Every setting is read when it is needed rather than cached at start:
+//! certificates are renewed and tests reconfigure a running process's view
+//! only through a restart, but reading per call keeps one obvious source of
+//! truth.
 
 /// The variable's value, or `None` when it is unset or not valid Unicode.
 pub fn var(name: &str) -> Option<String> {

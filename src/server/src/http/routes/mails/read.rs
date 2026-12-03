@@ -1,5 +1,5 @@
 //! The read routes: domain, accounts, one mail's body, its conversation, an
-//! attachment, and search (http/routes/mails/get-*.ts).
+//! attachment, and search.
 
 use std::path::PathBuf;
 

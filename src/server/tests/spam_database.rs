@@ -1,7 +1,6 @@
 //! The spam tables against a real PostgreSQL: training upserts, word counts,
-//! the allowlist with its wildcard, case and ceiling rules, and the same
-//! stages the Bun server ran for `tests/golden/spam/crosscheck.json`, which
-//! was recorded before it was retired and is edited by hand now.
+//! the allowlist with its wildcard, case and ceiling rules, and the stages
+//! recorded in `tests/golden/spam/crosscheck.json`, which is edited by hand.
 //!
 //! These run when `MAIL_TEST_POSTGRES=1` and report themselves skipped
 //! otherwise:
@@ -292,7 +291,7 @@ fn word_counts_hold_only_the_words_asked_for_and_known() {
         assert_eq!(counts["free"], WordCounts { spam_count: 1, ham_count: 1 });
         assert_eq!(counts["meeting"], WordCounts { spam_count: 0, ham_count: 1 });
         assert!(get_word_counts(&user, &[]).await.unwrap().is_empty());
-        // The totals row is a row like any other to this lookup, as in the Bun server.
+        // The totals row is a row like any other to this lookup.
         let totals = get_word_counts(&user, &words(&["__total__"])).await.unwrap();
         assert_eq!(totals["__total__"], WordCounts { spam_count: 1, ham_count: 1 });
     });
@@ -315,7 +314,7 @@ fn clearing_removes_only_that_users_rows() {
 fn a_word_the_column_cannot_hold_fails_the_whole_document() {
     with_database(|| async {
         // The tokenizer has no upper word length and `word` is VARCHAR(100):
-        // the Bun server loses such a document's training, and so does this one.
+        // a word longer than that loses the whole document's training.
         let user = new_user().await;
         train_classifier(&user, &words(&["before"]), true).await.unwrap();
 
@@ -426,7 +425,7 @@ fn add_stores_the_lowercased_pattern_and_lists_newest_first() {
         assert_eq!(first.pattern, "alice@example.com");
         assert_eq!(first.user_id, user);
         assert_eq!(first.allowlist_id.len(), 36);
-        // ISO 8601 in milliseconds, as the Bun pool returns a timestamptz.
+        // ISO 8601 in milliseconds, the format of JavaScript's `toISOString`.
         assert_eq!(first.created_at.len(), 24, "{}", first.created_at);
         assert!(first.created_at.ends_with('Z') && first.created_at.as_bytes()[10] == b'T');
 
@@ -605,7 +604,7 @@ fn matches_a_pattern_another_writer_stored_in_upper_case() {
 #[test]
 fn the_second_component_of_the_address_is_its_domain() {
     with_database(|| async {
-        // `address.split("@")[1]`, as the Bun server reads it.
+        // `address.split("@")[1]` in JavaScript terms, kept as is.
         let user = new_user().await;
         insert_pattern(&user, "*@middle.example").await;
         assert!(is_allowlisted(&user, "a@middle.example@last.example").await.unwrap());
@@ -645,7 +644,7 @@ fn remove_by_id_is_scoped_to_the_user() {
         assert_eq!(patterns(&owner).await, vec!["friend@example.com"]);
         assert!(remove_allowlist_entry_by_id(&owner, &entry.allowlist_id).await.unwrap());
         assert!(!remove_allowlist_entry_by_id(&owner, &entry.allowlist_id).await.unwrap());
-        // An id that is no UUID is the database's error, as in the Bun server.
+        // An id that is no UUID is the database's error.
         assert!(remove_allowlist_entry_by_id(&owner, "not-a-uuid").await.is_err());
     });
 }
@@ -682,7 +681,7 @@ fn the_allowlist_exempts_only_a_corroborated_sender() {
 }
 
 // ---------------------------------------------------------------------------
-// The stages the Bun server ran
+// The stages recorded in crosscheck.json
 // ---------------------------------------------------------------------------
 
 fn golden(name: &str) -> Value {
@@ -700,7 +699,7 @@ fn emails(value: &Value) -> Vec<EmailContext> {
         .collect()
 }
 
-/// An integral score as the integer the Bun server serializes.
+/// An integral score as an integer, as JavaScript's JSON writes it.
 fn number(score: f64) -> Value {
     if score.fract() == 0.0 {
         json!(score as i64)
@@ -766,22 +765,22 @@ async fn run_stage(user_id: &str, input: &Value, name: &str) -> Value {
 }
 
 #[test]
-fn the_stages_leave_what_the_bun_server_left() {
+fn the_stages_leave_what_is_recorded() {
     with_database(|| async {
         let input = golden("crosscheck_input.json");
-        let bun = golden("crosscheck.json");
+        let recorded = golden("crosscheck.json");
         let user = new_user().await;
         for stage in ["a", "b"] {
             let rust = run_stage(&user, &input, stage).await;
             for part in ["allowlistRemove", "allowlistAdd"] {
-                assert_eq!(rust[part], bun[stage][part], "stage {stage}: {part}");
+                assert_eq!(rust[part], recorded[stage][part], "stage {stage}: {part}");
             }
             for part in ["training", "docCounts", "classify", "allowlist", "allowlisted", "checkSpam"] {
-                assert_eq!(rust["snapshot"][part], bun[stage]["snapshot"][part], "stage {stage}: {part}");
+                assert_eq!(rust["snapshot"][part], recorded[stage]["snapshot"][part], "stage {stage}: {part}");
             }
         }
         // The corpus is not trivial: both verdicts, an exemption, a refusal.
-        let last = &bun["b"]["snapshot"];
+        let last = &recorded["b"]["snapshot"];
         assert!(last["training"].as_array().unwrap().len() > 90);
         assert!(last["classify"].as_array().unwrap().iter().any(|result| result["reason"].is_string()));
         assert!(last["classify"].as_array().unwrap().iter().any(|result| result["reason"].is_null()));

@@ -1,5 +1,4 @@
-//! Single-flight coalescing for identical, currently-running work
-//! (repositories/mails/inflight.ts).
+//! Single-flight coalescing for identical, currently-running work.
 //!
 //! If a call arrives while an identical one is in flight, the second caller
 //! awaits the same result instead of starting a duplicate load, so the
@@ -131,7 +130,7 @@ mod tests {
 
     type Outcome = Result<Arc<String>, String>;
 
-    // inflight.test.ts — "singleFlight"
+    // single_flight
 
     #[tokio::test]
     async fn coalesces_two_callers_with_the_same_key_into_one_work_invocation() {
@@ -247,8 +246,7 @@ mod tests {
         assert_eq!(inflight_size(), 0);
     }
 
-    // Beyond inflight.test.ts: what a promise gives for free and a future
-    // does not.
+    // What a future, unlike a JavaScript promise, does not give for free.
 
     #[tokio::test]
     async fn the_work_finishes_and_the_entry_clears_when_every_caller_gives_up() {

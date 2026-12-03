@@ -1,4 +1,4 @@
-//! Sending through Mailgun's HTTP API (mails/mailgun.ts).
+//! Sending through Mailgun's HTTP API.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -64,8 +64,8 @@ pub struct MailgunApiError {
 }
 
 impl MailgunApiError {
-    /// As the TypeScript constructor reads `body`: its `error` field, else
-    /// the status text; `details` is a string body or its `message` field.
+    /// Reads `body`: its `error` field, else the status text; `details` is a
+    /// string body or its `message` field.
     pub fn new(status: u16, status_text: &str, body: &Value) -> MailgunApiError {
         let field = |name: &str| match body {
             Value::Object(fields) => fields.get(name).filter(|value| js::is_truthy(value)).map(js_string),
@@ -220,7 +220,8 @@ fn body_stream(parts: Vec<BodyPart>) -> reqwest::Body {
     reqwest::Body::wrap_stream(pieces)
 }
 
-/// The network failure as the Bun server's `fetch` names it.
+/// The network failure, with the code the error carries; the names are kept
+/// as is.
 fn network_failure(error: &reqwest::Error) -> MailgunApiError {
     let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
     let mut code = None;

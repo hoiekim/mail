@@ -1,4 +1,4 @@
-//! The MIME message parser (mime/parser.ts).
+//! The MIME message parser.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -302,8 +302,8 @@ fn read_message_headers(lines: &[RawHeader]) -> MessageHeaders {
     headers
 }
 
-/// Bun's table of file types by extension (`Bun.file(name).type`): entries of
-/// a MIME type followed by the extensions that have it.
+/// The table of file types by extension, kept as is: entries of a MIME type
+/// followed by the extensions that have it.
 const MIME_TYPE_TABLE: &str = "\
     application/andrew-inset ez;application/applixware aw;application/atom+xml atom;\
     application/atomcat+xml atomcat;application/atomdeleted+xml atomdeleted;application/atomsvc+xml atomsvc;\
@@ -645,7 +645,7 @@ static MIME_TYPES: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new
     types
 });
 
-/// A string in double quotes the way Bun's error messages show one.
+/// A string in double quotes, as the refusal messages show one.
 fn quoted(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
@@ -666,13 +666,12 @@ fn quoted(text: &str) -> String {
     out
 }
 
-/// Longest path, in bytes, Bun takes a file name for.
+/// Longest path, in bytes, taken for a file name.
 const MAX_PATH_BYTES: usize = 4096;
 
-/// The MIME type of a file by its extension, as `Bun.file(name).type` knows
-/// it; `application/octet-stream` for an unknown one. A file name Bun
-/// refuses to make a file of (a NUL in its extension, or an extension as
-/// long as a path may be) is an error here too.
+/// The MIME type of a file by its extension; `application/octet-stream` for
+/// an unknown one. A file name with a NUL in its extension, or with an
+/// extension as long as a path may be, is an error, kept as is.
 pub fn mime_type_from_filename(filename: &str) -> Result<String, MimeParseError> {
     let lower: String = filename
         .to_lowercase()
@@ -1772,8 +1771,8 @@ const DATE_KEYWORDS: [(&[u8], Keyword); 27] = [
 /// Reads a date string token by token, one token ahead.
 struct DateScanner {
     units: Vec<u16>,
-    /// Whether the text has a character outside ASCII. Bun then holds it as
-    /// a 16-bit string, and reads that one with a different idea of white space.
+    /// Whether the text has a character outside ASCII. Such a text is read
+    /// with a different idea of white space, kept as is.
     wide: bool,
     at: usize,
     next: DateToken,
@@ -2185,7 +2184,7 @@ fn parse_es5_date_time(
     Es5End::Complete
 }
 
-/// `Date.parse(text)` as Bun reads it, which is the way V8 does: an
+/// `Date.parse(text)` as V8 reads it: an
 /// ECMAScript date-time string, or failing that the legacy format, where
 /// words before the first number and text in parentheses are ignored,
 /// `n:` is a time, a month name sets the month and other numbers are the
@@ -2961,7 +2960,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_dates_the_way_the_typescript_server_does() {
+    fn reads_dates_the_way_v8_does() {
         let parse = |text: &str| {
             date_parse(text)
                 .and_then(MessageDate::from_millis)

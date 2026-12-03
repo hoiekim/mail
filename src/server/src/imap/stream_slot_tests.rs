@@ -1,5 +1,5 @@
 //! A streamed body gives its body-budget slot and its stream-mutex key back
-//! however its consumer ends (stream-slot-release.test.ts).
+//! however its consumer ends.
 //!
 //! The production shape, as phase 2 will build it: the key on the outside,
 //! the budget slot inside, both held by the stream itself, so dropping the

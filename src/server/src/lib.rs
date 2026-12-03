@@ -1,9 +1,9 @@
 //! The Mail backend: an HTTP API, an IMAP server and an SMTP server over one
 //! PostgreSQL database.
 //!
-//! It replaced the original Bun server as a drop-in: the same environment
-//! variables, ports, database schema, session cookies and attachment layout,
-//! which the black-box suite in `e2e/` pins.
+//! Deployments depend on its environment variables, ports, database schema,
+//! session cookies and attachment layout, which the black-box suite in `e2e/`
+//! pins.
 
 pub mod alarm;
 pub mod auth_client;

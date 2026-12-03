@@ -1,4 +1,4 @@
-//! Sending a mail and recording it in Sent (mails/send.ts).
+//! Sending a mail and recording it in Sent.
 
 use serde_json::{json, Map, Value};
 
@@ -19,8 +19,8 @@ use crate::util::get_domain;
 use crate::{js, logger};
 
 /// What the client asked to send. Each field keeps the JSON value it
-/// arrived as, since what the Bun server does with a value of the wrong type
-/// is part of the behaviour; the shared model's defaults are applied.
+/// arrived as, since what the server does with a value of the wrong type is
+/// part of the behaviour; the shared model's defaults are applied.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MailDataToSend {
     /// The local part of the From address; `""` when falsy.
@@ -118,9 +118,9 @@ pub fn js_string(value: &Value) -> String {
     }
 }
 
-/// The text a value of the `html` field is stored and sent as, the way the
-/// PostgreSQL driver of the Bun server writes it: a list as an array literal,
-/// an object as JSON.
+/// The text a value of the `html` field is stored and sent as: a list as a
+/// PostgreSQL array literal, an object as JSON. Kept as is: stored rows hold
+/// it.
 pub fn pg_text(value: &Value) -> String {
     fn element(value: &Value) -> String {
         match value {
@@ -143,7 +143,7 @@ pub fn pg_text(value: &Value) -> String {
 }
 
 /// The plain text of an `html` field. A non-empty list breaks the HTML
-/// reader, as it does in the Bun server; any other non-string reads as empty.
+/// reader; any other non-string reads as empty.
 pub fn text_of_html(html: &Value) -> anyhow::Result<String> {
     match html {
         Value::String(html) => Ok(get_text(html)),
@@ -256,8 +256,8 @@ fn sending_message(error: &anyhow::Error) -> String {
 }
 
 /// The domain a send names: `senderDomain` trimmed and lower-cased, `None`
-/// when it is absent or empty. A value of another type fails as the Bun
-/// server's `.trim()` does.
+/// when it is absent or empty. A value of another type fails, worded as
+/// JavaScript's `.trim()` fails on it.
 fn named_sender_domain(mail: &MailDataToSend) -> Result<Option<String>, SendMailError> {
     match &mail.sender_domain {
         None | Some(Value::Null) => Ok(None),

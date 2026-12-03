@@ -1,4 +1,4 @@
-//! Finding, linking or creating the local account for a sign-in (sso/accounts.ts).
+//! Finding, linking or creating the local account for a sign-in.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -121,7 +121,7 @@ pub enum SsoAccountResult {
 const EMAIL_MAX_LENGTH: usize = 255;
 
 /// The address of the identity when it is one this app would store. An
-/// `email` claim that is not text is the fault the Bun server makes of it.
+/// `email` claim that is not text is a fault.
 fn email_of(identity: &SsoIdentity) -> Result<Option<&str>> {
     // What JavaScript raises when the address check calls a string method on it.
     let not_text = || anyhow!("email.split is not a function. (In 'email.split(\"@\")', 'email.split' is undefined)");
@@ -718,7 +718,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_email_claim_that_is_not_text_is_a_fault_as_it_is_for_bun() {
+    async fn an_email_claim_that_is_not_text_is_a_fault() {
         for email in [json!(42), json!(true), json!(["alice@example.com"]), json!({ "address": "alice@example.com" })] {
             let dir = MemoryDirectory::default();
             let error = resolve_sso_account(&SsoIdentity { email, ..alice() }, &no_links(), &dir).await.unwrap_err();

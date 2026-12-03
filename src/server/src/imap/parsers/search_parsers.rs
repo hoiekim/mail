@@ -1,27 +1,26 @@
-//! SEARCH criteria (imap/parsers/search-parsers.ts).
+//! SEARCH criteria.
 //!
-//! Two things the Bun parser does here escape as JavaScript exceptions rather
-//! than as a failed result, and callers see them: a search key that is not an
-//! atom (`(`, a quoted string, a missing operand) throws a `TypeError`, and
-//! `NOT` / `OR` nested past the JavaScript stack throw a `RangeError`. Both
-//! are reported as [`ParseThrow`], which `parse_command` turns into the same
-//! `Parse error: …` text the Bun server sends.
+//! Two failures here are thrown rather than returned as a failed result, and
+//! callers see them: a search key that is not an atom (`(`, a quoted string, a
+//! missing operand) throws a `TypeError`, and `NOT` / `OR` nested past
+//! [`MAX_SEARCH_DEPTH`] throw a `RangeError`, both in JavaScript's wording.
+//! Both are reported as [`ParseThrow`], which `parse_command` turns into a
+//! `Parse error: …` text. The wording is kept as is: clients may depend on it.
 
 use super::primitive_parsers::{parse_atom, parse_date, parse_number, parse_sequence_set, parse_string, skip_whitespace};
 use crate::imap::types::{ImapRequest, ParseContext, ParseResult, ParseThrow, SearchCriterion, SearchRequest};
 use crate::imap::util::JsDate;
 
-/// What Bun prints for `atom.value!.toUpperCase()` when the atom did not parse.
+/// JavaScript's wording for `atom.value!.toUpperCase()` when the atom did not parse.
 pub const NOT_AN_ATOM: &str =
     "TypeError: undefined is not an object (evaluating 'parseAtom(context).value.toUpperCase')";
 
-/// What Bun prints when a parser recurses past the JavaScript stack.
+/// JavaScript's wording for a call stack overflow.
 pub const STACK_EXHAUSTED: &str = "RangeError: Maximum call stack size exceeded.";
 
-/// How many `NOT` / `OR` levels a SEARCH may nest before the Bun parser runs
-/// out of stack. Bun's own limit moves with what its JIT has compiled: it
-/// measured between 20,000 and 31,000 levels. The longest nest that fits in
-/// one 64 KiB command line is 16,000 levels, which always parses.
+/// How many `NOT` / `OR` levels a SEARCH may nest before it is refused with
+/// [`STACK_EXHAUSTED`]. The longest nest that fits in one 64 KiB command line
+/// is 16,000 levels, which always parses; the limit is kept as is.
 pub const MAX_SEARCH_DEPTH: usize = 22_000;
 
 /// Parses SEARCH.
@@ -95,9 +94,9 @@ const OR_OPERANDS: &str = "Expected exactly 2 search criteria after OR";
 /// Parses exactly one search key. Leading white space is the caller's to skip.
 ///
 /// `NOT` takes one following key and `OR` takes two, so `NOT SEEN SINCE
-/// 1-Jan-2026` is `[NOT SEEN]` and `[SINCE …]`. The Bun parser recurses for
-/// the operands; this keeps the open operators on a heap stack instead, so a
-/// nest as deep as Bun accepts cannot exhaust the thread's stack.
+/// 1-Jan-2026` is `[NOT SEEN]` and `[SINCE …]`. The open operators are kept on
+/// a heap stack rather than recursed through, so a nest as deep as
+/// [`MAX_SEARCH_DEPTH`] cannot exhaust the thread's stack.
 fn parse_search_key(context: &mut ParseContext, max_depth: usize) -> Result<KeyOutcome, ParseThrow> {
     let mut open: Vec<Operator> = Vec::new();
 

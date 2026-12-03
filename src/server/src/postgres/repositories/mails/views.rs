@@ -1,5 +1,4 @@
-//! Which rows each IMAP mailbox contains, and which UID space it enumerates
-//! (repositories/mails/views.ts).
+//! Which rows each IMAP mailbox contains, and which UID space it enumerates.
 //!
 //! Two kinds of mailbox reach this repository:
 //!
@@ -137,7 +136,7 @@ pub fn membership_condition(mailbox: Option<&str>, sent: bool, prefix: &str, dom
 mod tests {
     use super::*;
 
-    // views.test.ts — "utility views"
+    // utility views
 
     #[test]
     fn utility_views_select_their_rows_by_flag() {
@@ -186,7 +185,7 @@ mod tests {
         assert_eq!(membership_expression(Some("JUNK"), false, "", None), "is_spam = TRUE");
     }
 
-    // views.test.ts — "INBOX"
+    // INBOX
 
     #[test]
     fn inbox_hides_spam_and_drafts() {
@@ -217,9 +216,9 @@ mod tests {
         assert_eq!(membership_condition(Some("Archive"), false, "", None), "");
     }
 
-    // views.test.ts — "the IMAP-side folder table agrees with the predicate".
-    // The folder table lives in imap/util.ts, another slice; the declarations
-    // it has to agree with are restated here until both land.
+    // the IMAP-side folder table agrees with the predicate
+    // The folder table lives in `imap::util`; the declarations it has to
+    // agree with are restated here.
 
     /// Mirrors imap::util::UTILITY_FOLDERS; unify when both land.
     /// `(name, placement, domain-scoped)`.
@@ -259,7 +258,7 @@ mod tests {
         }
     }
 
-    // views.test.ts — "domainViewForDestination"
+    // domain_view_for_destination
 
     #[test]
     fn destination_records_the_unified_view_for_every_box_in_the_inbox_tree() {

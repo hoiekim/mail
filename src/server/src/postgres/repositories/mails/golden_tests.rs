@@ -1,11 +1,9 @@
-//! Golden tests: this port against what the Bun server's repositories build,
-//! issue and return.
+//! Golden tests: what the repositories build, issue and return, against the
+//! fixtures in `tests/golden/storage/`, which are edited by hand.
 //!
-//! The fixtures in `tests/golden/storage/` were recorded from that TypeScript
-//! before the Bun server was retired, and are edited by hand now.
-//! `builders.json` holds the output of the pure functions; `traces.json` holds, for each repository function and
-//! branch, the statements it issues in order and what it returns when the
-//! pool answers from a script.
+//! `builders.json` holds the output of the pure functions; `traces.json`
+//! holds, for each repository function and branch, the statements it issues
+//! in order and what it returns when the pool answers from a script.
 
 use std::collections::BTreeSet;
 
@@ -263,7 +261,7 @@ fn mapping_and_pivot_decisions_match() {
                 .map(|decision| json!({ "mailbox": decision.mailbox, "present": decision.present }))
                 .collect();
         assert_eq!(Value::Array(decisions), case["decisions"], "decideMappedPivots {case}");
-        // core.ts carries its own copy of the rule; here it is one function.
+        // `core` applies the same rule.
         assert_eq!(
             super::core::decide_mapped_pivots(opt_flag(case, "saved"), None, None),
             decide_mapped_pivots(opt_flag(case, "saved"), None, None)
@@ -550,7 +548,7 @@ fn columns_of(value: &Value) -> Vec<&str> {
     value.as_array().map(|columns| columns.iter().filter_map(Value::as_str).collect()).unwrap_or_default()
 }
 
-/// A row as the Bun `Table` hands it back: a model's JSON form.
+/// A row as `Table` hands it back: a model's JSON form.
 fn model_json(table: &str, record: &Record) -> Result<Value, Thrown> {
     Ok(match table {
         "mails" => MailModel::from_record(record)?.to_json(),
@@ -646,7 +644,7 @@ fn optional<T>(value: Option<T>, to_json: impl Fn(&T) -> Value) -> Value {
     value.as_ref().map(to_json).unwrap_or(Value::Null)
 }
 
-/// Runs the Rust counterpart of one TypeScript repository call.
+/// Runs the repository call a fixture case names.
 async fn call(name: &str, args: &Value) -> Outcome {
     let user_id = || text(args, "user_id");
     let mail_id = || text(args, "mail_id");

@@ -1,6 +1,4 @@
-//! Writing a FETCH response (`writeFetchResponse` in imap/fetch-helpers.ts)
-//! and streaming the message bodies it carries (the generators of
-//! imap/session-utils.ts).
+//! Writing a FETCH response and streaming the message bodies it carries.
 //!
 //! A body part arrives from `fetch_format` as a [`StreamPart`]: the literal's
 //! announced length and the segments that make it up. It is emitted here
@@ -12,7 +10,7 @@
 //!
 //! Every emitter produces exactly the octets the literal announced. The one
 //! exception is a database fault halfway through a body, which ends the
-//! response there, as a thrown generator does in the Bun server.
+//! response there.
 
 use std::io::SeekFrom;
 

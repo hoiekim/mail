@@ -1,4 +1,4 @@
-//! HTML to plain text (mails/plain-text.ts).
+//! HTML to plain text.
 //!
 //! Plain-text rendering of mail HTML: block elements start new lines, text
 //! wraps at 80 columns, headings are uppercased, list items get ` * ` or
@@ -11,16 +11,17 @@
 //! (`<p>`, `<li>`, `<td>`...), void elements never take children, and a
 //! stray end tag closes back to its matching start tag or is ignored.
 //!
-//! The TypeScript renderer recurses over the element tree; this one keeps
-//! its own stack, so nesting depth costs memory, not call stack.
+//! The renderer keeps its own stack rather than recursing over the element
+//! tree, so nesting depth costs memory, not call stack.
 
 use std::collections::LinkedList;
 
 use super::entities::{decode_attribute_entities, decode_entities};
 use crate::mime::charset::jsstr;
 
-/// Why the TypeScript renderer throws on an input, with the text rendered
-/// past the failure.
+/// Why rendering fails on an input, with the text rendered past the failure.
+/// The failures and their wording are kept as is: a message that meets one
+/// is refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{reason}")]
 pub struct PlainTextError {
@@ -30,7 +31,7 @@ pub struct PlainTextError {
     pub rendered: String,
 }
 
-/// The inputs the TypeScript renderer throws a `TypeError` on.
+/// The inputs rendering fails on, worded as JavaScript `TypeError`s.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum PlainTextFailure {
     /// A `<constructor>` tag inside an open element: the lookup of which
@@ -984,9 +985,9 @@ impl TextBuilder {
     }
 }
 
-/// The value of the digits of a hexadecimal, octal or binary literal, as
-/// JavaScriptCore computes it: summed in floating point, and past 2^53
-/// summed again from the last digit up, each step rounding.
+/// The value of the digits of a hexadecimal, octal or binary literal: summed
+/// in floating point, and past 2^53 summed again from the last digit up, each
+/// step rounding. Kept as is on purpose.
 fn radix_literal(digits: &str, radix: u32) -> Option<f64> {
     let digits: Vec<f64> = digits
         .chars()
@@ -1534,10 +1535,8 @@ pub struct PlainTextOptions {
 
 /// The plain-text rendering of `html`.
 ///
-/// The TypeScript renderer throws on a few inputs; those are an `Err` that
-/// still carries the text. It also throws once elements nest past what its
-/// call stack holds (some thousands deep), which has no counterpart here:
-/// any depth renders.
+/// A few inputs fail ([`PlainTextFailure`]); those are an `Err` that still
+/// carries the text. Elements nested to any depth render.
 pub fn html_to_plain_text(html: &str, options: PlainTextOptions) -> Result<String, PlainTextError> {
     let truncated;
     let html = if html.len() > MAX_INPUT_LENGTH && jsstr::len(html) > MAX_INPUT_LENGTH {
@@ -1786,7 +1785,7 @@ mod tests {
     }
 
     #[test]
-    fn reports_what_the_typescript_renderer_throws_on() {
+    fn reports_the_inputs_rendering_fails_on() {
         let failed = html_to_plain_text("<p><constructor>x", PlainTextOptions::default()).unwrap_err();
         assert_eq!(failed.reason, PlainTextFailure::ConstructorTag);
         assert_eq!(failed.rendered, "x");

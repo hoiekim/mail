@@ -90,11 +90,11 @@ pub fn spawn_alarm_keyed(title: impl Into<String>, detail: impl Into<String>, ke
     tokio::spawn(async move { send_alarm(&title, &detail, Some(&key)).await });
 }
 
-/// Pages a panic the way the Bun server pages an uncaught exception: an
-/// "Uncaught Exception" alarm with the message and where it happened, and an
-/// error line in the log format operators query. A panic ends only the task it
-/// happens in (usually one connection), so without this it reaches nothing but
-/// a plain-text line on stderr. The default hook still prints afterwards.
+/// Pages a panic: an "Uncaught Exception" alarm with the message and where it
+/// happened, and an error line in the log format operators query. A panic
+/// ends only the task it happens in (usually one connection), so without this
+/// it reaches nothing but a plain-text line on stderr. The default hook still
+/// prints afterwards.
 pub fn install_panic_alarm() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -119,7 +119,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_body_is_one_embed_in_the_order_the_bun_server_writes_it() {
+    fn the_body_is_one_embed_in_a_fixed_field_order() {
         let detail: Vec<u16> = "**Message:** \"quoted\"\nline".encode_utf16().collect();
         assert_eq!(
             alarm_body("Client JS Error", &detail, 0),

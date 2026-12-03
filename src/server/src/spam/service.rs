@@ -1,4 +1,4 @@
-//! The spam decision for one incoming mail (spam/service.ts).
+//! The spam decision for one incoming mail.
 //!
 //! Four layers:
 //! - Layer 0: allowlist (skip trusted senders whose identity corroborates)
@@ -177,7 +177,7 @@ pub async fn check_spam_using(
 
     // Layer 2: Rule engine
     if config.enable_rules {
-        // The default rules, then the custom ones: one list in the Bun server.
+        // The default rules, then the custom ones.
         let default_result = evaluate_rules(email, default_rules());
         let custom_result = evaluate_rules(email, &config.custom_rules);
         let rule_score = default_result.score + custom_result.score;
@@ -493,10 +493,8 @@ mod tests {
         assert!(!has_reason(&result, "Allowlisted sender arrived from a blocklisted address"));
     }
 
-    // Beyond the TypeScript suite.
-
     #[test]
-    fn the_default_configuration_is_the_bun_servers() {
+    fn pins_the_default_configuration() {
         let config = SpamFilterConfig::default();
         assert_eq!(config.spam_threshold, 50);
         assert!(config.enable_dnsbl);
@@ -521,7 +519,7 @@ mod tests {
     }
 
     #[test]
-    fn the_result_serializes_as_the_bun_servers() {
+    fn the_result_serializes_with_its_field_names_in_order() {
         let flagged = SpamCheckResult {
             score: 60,
             reasons: vec!["Subject >50% uppercase".into()],

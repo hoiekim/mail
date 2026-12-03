@@ -1,11 +1,11 @@
 //! One IMAP connection's socket, as the session and the registries hold it.
 //!
-//! The Bun server hands its session a `net.Socket`: a write that never waits,
-//! `end`, `destroy`, an inactivity timeout and the peer's address. This is
-//! that surface over a tokio stream. Everything written goes through one
-//! queue to one writer task, so a response is never interleaved with another
-//! and a write can be issued from anywhere — a command, an IDLE notification,
-//! the credential sweep, shutdown — without waiting for the peer.
+//! A session gets a write that never waits, `end`, `destroy`, an inactivity
+//! timeout and the peer's address, over a tokio stream. Everything written
+//! goes through one queue to one writer task, so a response is never
+//! interleaved with another and a write can be issued from anywhere — a
+//! command, an IDLE notification, the credential sweep, shutdown — without
+//! waiting for the peer.
 //!
 //! The reading half stays with the connection's own task (`handler.rs`).
 
@@ -256,7 +256,7 @@ const PEER_CERT_REJECTION_ALERTS: [&str; 6] = [
 
 /// A peer rejecting this server's certificate (expired, wrong host name,
 /// unknown CA) is a server-side defect even though it surfaces as a TLS
-/// error (lib/peer-cert-rejection.ts).
+/// error.
 pub fn is_peer_cert_rejection(error: &std::io::Error) -> bool {
     // OpenSSL names the alert it received: `sslv3 alert bad certificate`.
     let text = error.to_string().to_uppercase().replace(' ', "_");
@@ -274,8 +274,7 @@ pub fn socket_error_context(error: &std::io::Error, remote: &str) -> serde_json:
     }
 }
 
-/// Logs a socket fault the way the Bun server's `error` listener does: a
-/// reset by the peer is not worth a line.
+/// Logs a socket fault: a reset by the peer is not worth a line.
 pub fn log_socket_error(error: &std::io::Error, remote: &str) {
     if !is_quiet_error(error) {
         logger::error_with("IMAP socket error", socket_error_context(error, remote), error);

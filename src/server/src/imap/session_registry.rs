@@ -1,6 +1,6 @@
-//! The IMAP sessions this process holds (imap/session-registry.ts): the
-//! authenticated ones, by the credential they presented, and every live
-//! connection, for the shutdown sweep.
+//! The IMAP sessions this process holds: the authenticated ones, by the
+//! credential they presented, and every live connection, for the shutdown
+//! sweep.
 
 use std::sync::{Arc, Mutex};
 

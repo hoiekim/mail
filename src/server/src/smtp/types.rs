@@ -1,6 +1,5 @@
 //! What the SMTP server and the code that handles its mail share: the
-//! session, the envelope, the hooks and the listener options
-//! (`smtp/types.ts`).
+//! session, the envelope, the hooks and the listener options.
 
 use std::any::{Any, TypeId};
 use std::collections::{BTreeMap, HashMap};
@@ -15,7 +14,7 @@ pub use super::data_stream::SmtpDataStream;
 /// The value of one ESMTP parameter of `MAIL FROM` / `RCPT TO`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SmtpArgValue {
-    /// A bare keyword, such as `SMTPUTF8` (`true` in the Bun server).
+    /// A bare keyword, such as `SMTPUTF8`.
     Flag,
     /// `KEY=value`, with its xtext `+XX` escapes decoded.
     Value(String),
@@ -26,14 +25,13 @@ pub enum SmtpArgValue {
 pub struct SmtpAddress {
     /// Empty for the null reverse-path `<>`.
     pub address: String,
-    /// The parameters by upper-cased keyword; `None` when there were none
-    /// (`false` in the Bun server).
+    /// The parameters by upper-cased keyword; `None` when there were none.
     pub args: Option<BTreeMap<String, SmtpArgValue>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SmtpEnvelope {
-    /// `None` until `MAIL FROM` is accepted (`false` in the Bun server).
+    /// `None` until `MAIL FROM` is accepted.
     pub mail_from: Option<SmtpAddress>,
     pub rcpt_to: Vec<SmtpAddress>,
     /// `7bit` or `8bitmime`, from the `BODY` parameter.
@@ -54,9 +52,8 @@ impl Default for SmtpEnvelope {
     }
 }
 
-/// Whatever the hooks want to remember about a connection: the Bun handlers
-/// write extra properties (the credential version stamped at AUTH) onto the
-/// session object, and this is where the same state goes. One value per type.
+/// Whatever the hooks want to remember about a connection, such as the
+/// credential version stamped at AUTH. One value per type.
 ///
 /// ```ignore
 /// struct Credential { password_version: i64, read_only: bool }
@@ -64,8 +61,8 @@ impl Default for SmtpEnvelope {
 /// let version = session.state.get::<Credential>().map(|c| c.password_version);
 /// ```
 ///
-/// The server never reads or clears it: like the properties in the Bun
-/// server it outlives RSET, a finished transaction and STARTTLS.
+/// The server never reads or clears it: it outlives RSET, a finished
+/// transaction and STARTTLS.
 #[derive(Default)]
 pub struct SmtpSessionState {
     values: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
@@ -132,7 +129,7 @@ pub enum SmtpAuthMethod {
 }
 
 impl SmtpAuthMethod {
-    /// `PLAIN` or `LOGIN`, as the Bun server names the method.
+    /// `PLAIN` or `LOGIN`.
     pub fn as_str(self) -> &'static str {
         match self {
             SmtpAuthMethod::Plain => "PLAIN",
@@ -215,9 +212,8 @@ impl SmtpAuthResponse {
 /// A hook runs on its connection's task until the connection is gone, so
 /// work that would block a thread (a password hash) belongs in
 /// `spawn_blocking`. One that answers without waiting on anything is
-/// answered at once, the way a hook that calls back synchronously is in the
-/// Bun server. A hook that panics is reported to the listener's `on_error`
-/// and its connection dropped: the session went with it.
+/// answered at once. A hook that panics is reported to the listener's
+/// `on_error` and its connection dropped: the session went with it.
 ///
 /// ```ignore
 /// impl SmtpHandler for Mail {
@@ -258,11 +254,11 @@ pub trait SmtpHandler: Send + Sync + 'static {
     /// the server.
     ///
     /// The listener's `size` is advertised and checked against a declared
-    /// `SIZE=`, but the listener does not count the octets of DATA, as the
-    /// Bun server's does not. A hook that holds the message to it calls
+    /// `SIZE=`, but the listener does not count the octets of DATA. A hook
+    /// that holds the message to it calls
     /// [`SmtpDataStream::enforce_size_limit`]: a read past the ceiling then
-    /// fails with [`super::SmtpDataTooLarge`], which converts into the 552 the
-    /// Bun mail handling answers.
+    /// fails with [`super::SmtpDataTooLarge`], which converts into the 552
+    /// reply.
     fn on_data(
         &self,
         stream: SmtpDataStream,
@@ -370,7 +366,7 @@ pub struct SmtpServerOptions {
     pub allow_insecure_auth: bool,
     /// Server name for the greeting; the host name when unset.
     pub name: Option<String>,
-    /// Set when the listener serves TLS (`key` and `cert` in the Bun server):
+    /// Set when the listener serves TLS:
     /// STARTTLS is then offered, and an implicit-TLS listener can handshake.
     pub tls: Option<SmtpTlsSource>,
     /// Advertised in EHLO and enforced against a `MAIL FROM ... SIZE=` declaration.

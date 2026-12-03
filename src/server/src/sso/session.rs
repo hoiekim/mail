@@ -1,4 +1,4 @@
-//! Holding a session to the sign-in mode (sso/session.ts).
+//! Holding a session to the sign-in mode.
 
 use std::future::Future;
 use std::sync::Arc;

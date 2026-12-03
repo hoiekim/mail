@@ -1,5 +1,5 @@
 //! The mailboxes and messages of one user, as the IMAP session reads and
-//! writes them (imap/store.ts).
+//! writes them.
 //!
 //! A [`Store`] takes mailbox names as the client wrote them, after
 //! `canonical_mailbox`, and turns each into what the mail repository is keyed
@@ -14,10 +14,9 @@
 //! }
 //! ```
 //!
-//! Reads that the Bun server answers with a fallback on a database fault
-//! (an empty list, `INBOX` alone) do the same here; `mailbox_exists`,
-//! `get_uid_next` and `expunge_uids` report theirs, because their callers
-//! must not mistake a fault for an answer.
+//! Some reads answer a database fault with a fallback (an empty list,
+//! `INBOX` alone); `mailbox_exists`, `get_uid_next` and `expunge_uids` report
+//! theirs, because their callers must not mistake a fault for an answer.
 
 use std::collections::HashSet;
 
@@ -126,8 +125,8 @@ fn address_json(address: &Address) -> Value {
 }
 
 impl StoreFetchedMail {
-    /// The mail as the Bun server's object, with its field names: a field
-    /// that was not read is absent.
+    /// The mail as JSON, with the field names the golden fixtures record: a
+    /// field that was not read is absent.
     pub fn to_json(&self) -> Value {
         let mut mail = Map::new();
         let mut set = |key: &str, value: Option<Value>| {
@@ -634,10 +633,9 @@ impl Store {
 
     /// The message and unread counts of a mailbox.
     ///
-    /// `None` is what the Bun server answers when the repository fails. The
-    /// repository absorbs its own faults and reports an empty mailbox, so
-    /// this is always `Some`; the shape is kept for the session, which
-    /// handles both.
+    /// `None` stands for a failed read. The repository absorbs its own faults
+    /// and reports an empty mailbox, so this is always `Some`; the shape is
+    /// kept for the session, which handles both.
     pub async fn count_messages(&self, mailbox: &str) -> Option<MessageCounts> {
         let (mailbox_arg, is_sent) = resolve_mapped_box(mailbox);
         Some(count_messages(&self.user.id, mailbox_arg, is_sent, self.scope.domains.as_deref()).await)
@@ -654,7 +652,7 @@ impl Store {
     ///
     /// `None` stands for a failed read, as distinct from an empty mailbox.
     /// The repository absorbs its own faults and reports an empty mailbox,
-    /// so this is always `Some`, as it is for the Bun server.
+    /// so this is always `Some`.
     pub async fn get_all_uids(&self, mailbox: &str) -> Option<Vec<i64>> {
         let (mailbox_arg, is_sent) = resolve_mapped_box(mailbox);
         Some(get_all_uids(&self.user.id, mailbox_arg, is_sent, self.scope.domains.as_deref()).await)
@@ -749,8 +747,7 @@ impl Store {
     /// their UIDs.
     ///
     /// The repository absorbs a database fault and reports nothing expunged,
-    /// so this is always `Ok`, as the Bun server's never throws; the shape is
-    /// kept for the session.
+    /// so this is always `Ok`; the shape is kept for the session.
     pub async fn expunge(&self, mailbox: &str) -> DbResult<Vec<i64>> {
         let (mailbox_arg, is_sent) = resolve_mapped_box(mailbox);
         Ok(expunge_deleted_mails(&self.user.id, mailbox_arg, is_sent, self.scope.domains.as_deref()).await)
@@ -866,8 +863,8 @@ impl Store {
     }
 }
 
-/// The golden replay of `tests/golden/imapdb/`: this port against what the
-/// Bun server's statement builders, repository and store do.
+/// The golden replay of `tests/golden/imapdb/`: the statement builders,
+/// repository and store against the recorded fixtures.
 #[cfg(test)]
 #[path = "../../tests/golden/imapdb/replay.rs"]
 mod golden;
@@ -927,7 +924,7 @@ mod tests {
 
     const SERVER_BOXES: [&str; 5] = ["INBOX", "Drafts", "Junk", "Starred", "Trash"];
 
-    // store.test.ts — "Store.listMailboxes"
+    // Store::list_mailboxes
 
     #[tokio::test]
     async fn asks_for_the_accounts_of_the_users_own_domain_received_and_sent() {
@@ -1017,7 +1014,7 @@ mod tests {
         );
     }
 
-    // store.test.ts — "Store.storeMail — what the destination box decides (#725)"
+    // Store::store_mail — what the destination box decides (#725)
 
     fn mail() -> Mail {
         Mail { message_id: "m-1".to_string(), subject: "s".to_string(), uid: MailUid { domain: 7, account: 3 }, ..Mail::default() }
@@ -1145,7 +1142,7 @@ mod tests {
         assert_eq!(boxes, ["INBOX", "Drafts", "Junk", "Starred", "Trash", "Archive"]);
     }
 
-    // store.test.ts — "Store.listMailboxEntries — subscription state for LSUB (#688)"
+    // Store::list_mailbox_entries — subscription state for LSUB (#688)
 
     #[tokio::test]
     async fn carries_each_user_mailboxs_subscribed_column_through() {
@@ -1189,7 +1186,7 @@ mod tests {
         ]);
     }
 
-    // store.test.ts — "simplifyCriterion — NOT/OR operand normalisation (regression for #551)"
+    // simplify_criterion — NOT/OR operand normalisation (regression for #551)
 
     fn text(key: TextKey, value: &str) -> SimplifiedCriterion {
         SimplifiedCriterion::text(key, value)
@@ -1299,7 +1296,7 @@ mod tests {
         }
     }
 
-    // store.test.ts — "simplifyCriterion — unexpressible criteria are preserved, not dropped (#672)"
+    // simplify_criterion — unexpressible criteria are preserved, not dropped (#672)
 
     #[test]
     fn preserves_keyword_and_unkeyword_as_a_bare_type() {
@@ -1330,7 +1327,7 @@ mod tests {
         assert_eq!(trace[0].values, vec![Param::from(USER_ID), Param::from(false)]);
     }
 
-    // store.test.ts — "Store.getFirstUnseenUid"
+    // Store::get_first_unseen_uid
 
     #[tokio::test]
     async fn forwards_the_resolved_mailbox_for_inbox_and_returns_the_unseen_uid() {
@@ -1351,7 +1348,7 @@ mod tests {
         assert_eq!(uid, None);
     }
 
-    // store.test.ts — "Store.getMessages — replyTo mapping (#667)"
+    // Store::get_messages — replyTo mapping (#667)
 
     fn model(fields: &[&str], row: Value) -> PartialMailModel {
         PartialMailModel::from_value(fields, &row).expect("the row is valid")
@@ -1468,7 +1465,7 @@ mod tests {
         );
     }
 
-    // store.test.ts — "Store.getAllUids"
+    // Store::get_all_uids
 
     #[tokio::test]
     async fn returns_the_repositorys_uids() {
@@ -1478,9 +1475,8 @@ mod tests {
         assert_eq!(trace, vec![build_all_uids_query(USER_ID, None, false, None)]);
     }
 
-    // The Bun test injects a failing repository and expects `null`. The
-    // repository itself never fails: it absorbs the fault, so a failed read
-    // and an empty mailbox are the same answer here as they are there.
+    // The repository never fails: it absorbs the fault, so a failed read and
+    // an empty mailbox are the same answer.
     #[tokio::test]
     async fn a_failed_query_reads_as_an_empty_mailbox_because_the_repository_absorbs_it() {
         let (uids, _) = with_script(vec![fault("08006")], store().get_all_uids("INBOX")).await;
@@ -1491,7 +1487,7 @@ mod tests {
         assert_eq!(expunged.unwrap(), Vec::<i64>::new());
     }
 
-    // store.test.ts — "Store.getUidNext — counter key axis"
+    // Store::get_uid_next — counter key axis
 
     fn scope_for(mailbox: &str) -> UidScope {
         store().resolve_uid_scope(mailbox)
@@ -1559,9 +1555,8 @@ mod tests {
         assert_eq!(trace[0].values[1..4], [Param::from("mailbox"), Param::from("Trash"), Param::from(false)]);
     }
 
-    // mailbox-existence.test.ts — "Store.mailboxExists (#595)"
-    // mailbox-exists-transient.test.ts — "Store.mailboxExists propagates transient errors (#601)"
-    // inbox-case-insensitive.test.ts — "Store.mailboxExists is case-insensitive for INBOX (#600)"
+    // Store::mailbox_exists (#595): it propagates transient errors (#601) and
+    // is case-insensitive for INBOX (#600)
 
     fn listing() -> Vec<crate::postgres::DbResult<crate::postgres::repositories::mails::table::Rows>> {
         vec![no_rows(), addresses(&["me@alice.example"]), rows(json!([mailbox_row("Archive", true)]))]

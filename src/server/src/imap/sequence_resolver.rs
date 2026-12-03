@@ -1,4 +1,4 @@
-//! Sequence numbers and UIDs (imap/sequence-resolver.ts).
+//! Sequence numbers and UIDs.
 //!
 //! Per RFC 3501, sequence numbers are contiguous 1..N and are rebuilt whenever
 //! the mailbox changes (SELECT, EXPUNGE, APPEND, …).

@@ -1,5 +1,4 @@
-//! Whether the command being run holds a command-budget slot
-//! (imap/command-budget-hold.ts).
+//! Whether the command being run holds a command-budget slot.
 
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

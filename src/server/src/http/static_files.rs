@@ -21,7 +21,7 @@ fn has_parent_segment(decoded_path: &str) -> bool {
     decoded_path.split(['/', '\\']).any(|segment| segment == "..")
 }
 
-/// The content type the Bun server gives a file of this name: by the text
+/// The content type a file of this name is served with: by the text
 /// after the last dot, in any letter case. A name that only starts with a
 /// dot has no extension.
 pub fn content_type_of(path: &Path) -> &'static str {

@@ -2,10 +2,10 @@
 //! `SSL_CERTIFICATE` / `SSL_CERTIFICATE_KEY`, and the acceptor every SMTP and
 //! IMAP listener and both STARTTLS commands shake hands with.
 //!
-//! The handshake is the system OpenSSL's, set up to take what the Bun
-//! server's BoringSSL takes, as measured listener by listener with
-//! `openssl s_client`: TLS 1.2 and 1.3; at TLS 1.2 the AES-GCM, ChaCha20 and
-//! AES-CBC suites, with ECDHE or RSA key exchange; X25519, P-256 and P-384;
+//! The handshake is the system OpenSSL's, set up to take a fixed set, kept
+//! so that deployed clients keep connecting and checked listener by listener
+//! with `openssl s_client`: TLS 1.2 and 1.3; at TLS 1.2 the AES-GCM, ChaCha20
+//! and AES-CBC suites, with ECDHE or RSA key exchange; X25519, P-256 and P-384;
 //! and SHA-1 signatures for a client that offers nothing newer, or no
 //! `signature_algorithms` at all. Old mail servers and Windows 7-era clients
 //! offer no more than that.
@@ -122,9 +122,7 @@ pub fn insecure_connector() -> tokio_rustls::TlsConnector {
 // What the handshake accepts
 // ---------------------------------------------------------------------------
 
-/// The TLS 1.2 suites Bun accepts, by IANA number, in its order: Node's
-/// default list as BoringSSL reads it. The SMTP listeners' own list
-/// (`HIGH:!aNULL:…`) comes to the same suites.
+/// The TLS 1.2 suites accepted, by IANA number, in the server's order.
 const TLS12_SUITES: [(u16, &str); 14] = [
     (0xC02F, "ECDHE-RSA-AES128-GCM-SHA256"),
     (0xC02B, "ECDHE-ECDSA-AES128-GCM-SHA256"),
@@ -145,17 +143,17 @@ const TLS12_SUITES: [(u16, &str); 14] = [
 const TLS13_SUITES: [(u16, &str); 3] =
     [(0x1301, "TLS_AES_128_GCM_SHA256"), (0x1302, "TLS_AES_256_GCM_SHA384"), (0x1303, "TLS_CHACHA20_POLY1305_SHA256")];
 
-/// Key-exchange groups, in Bun's order.
+/// Key-exchange groups, in the server's order.
 const GROUPS: [(u16, &str); 3] = [(0x001D, "X25519"), (0x0017, "P-256"), (0x0018, "P-384")];
 
-/// What the server signs with, in BoringSSL's order, which it follows
-/// whatever order the client lists them in. SHA-1 is last: only for a client
+/// What the server signs with, in this order, which it follows whatever
+/// order the client lists them in. SHA-1 is last: only for a client
 /// that offers nothing else.
 const SIGNATURE_ALGORITHMS: &str = "ed25519:ECDSA+SHA256:rsa_pss_rsae_sha256:RSA+SHA256:ECDSA+SHA384:\
     rsa_pss_rsae_sha384:RSA+SHA384:ECDSA+SHA512:rsa_pss_rsae_sha512:RSA+SHA512:ECDSA+SHA1:RSA+SHA1";
 
-/// `SSL_OP_NO_ENCRYPT_THEN_MAC`, which `openssl-sys` does not name. BoringSSL
-/// does not do encrypt-then-MAC, so a CBC suite is MAC-then-encrypt on both.
+/// `SSL_OP_NO_ENCRYPT_THEN_MAC`, which `openssl-sys` does not name: a CBC
+/// suite is MAC-then-encrypt, kept as is.
 const NO_ENCRYPT_THEN_MAC: SslOptions = SslOptions::from_bits_retain(0x0008_0000);
 
 /// `SSL_R_UNEXPECTED_EOF_WHILE_READING`: the peer closed without a
@@ -167,10 +165,10 @@ const SUPPORTED_GROUPS: u32 = 10;
 
 /// Whose order picks the suite and the group of a TLS 1.2 handshake.
 ///
-/// Bun's own TLS listener (`tls.createServer`, the IMAP implicit-TLS port
-/// without a proxy in front) takes its own order; a socket it wraps in TLS
-/// later (SMTP, both STARTTLS commands, IMAP behind a proxy) takes the
-/// client's. A TLS 1.3 suite is the client's choice either way.
+/// The IMAP implicit-TLS port without a proxy in front takes the server's
+/// order; every other handshake (SMTP, both STARTTLS commands, IMAP behind a
+/// proxy) takes the client's. Kept as is on purpose. A TLS 1.3 suite is the
+/// client's choice either way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Preference {
     Client,
@@ -222,10 +220,10 @@ fn preference_index() -> Result<Index<Ssl, Preference>, ErrorStack> {
     INDEX.get_or_init(Ssl::new_ex_index).clone()
 }
 
-/// Sets what this handshake may pick from, in the order BoringSSL would.
+/// Sets what this handshake may pick from, and in which order.
 ///
-/// The context takes the server's order, so it signs as BoringSSL does.
-/// Where Bun takes the client's order, the suites and groups are set to the
+/// The context takes the server's order, which decides what it signs with.
+/// Where the client's order is taken, the suites and groups are set to the
 /// client's offer, in its order: the server's order is then the client's.
 fn on_client_hello(ssl: &mut SslRef, _alert: &mut SslAlert) -> Result<ClientHelloResponse, ErrorStack> {
     let preference = ssl.ex_data(preference_index()?).copied().unwrap_or(Preference::Client);
@@ -263,16 +261,16 @@ fn build_context(cert: &str, cert_pem: &[u8], key: &str, key_pem: &[u8]) -> anyh
     let mut builder = SslContext::builder(SslMethod::tls_server())?;
     builder.set_min_proto_version(Some(SslVersion::TLS1_2))?;
     builder.set_max_proto_version(Some(SslVersion::TLS1_3))?;
-    // BoringSSL has no security levels. At OpenSSL's default level a
-    // SHA-1 signature is refused, which Bun makes for a client that offers no
-    // other; the lists below are what bounds the handshake.
+    // At OpenSSL's default security level a SHA-1 signature is refused,
+    // which the server makes for a client that offers no other; the lists
+    // below are what bounds the handshake.
     builder.set_security_level(0);
     builder.set_cipher_list(&names(&TLS12_SUITES))?;
     builder.set_ciphersuites(&names(&TLS13_SUITES))?;
     builder.set_groups_list(&names(&GROUPS))?;
     builder.set_sigalgs_list(SIGNATURE_ALGORITHMS)?;
     builder.set_options(SslOptions::CIPHER_SERVER_PREFERENCE | SslOptions::NO_RENEGOTIATION | NO_ENCRYPT_THEN_MAC);
-    // Sessions resume from a ticket, as on Bun, and not by session ID.
+    // Sessions resume from a ticket, not by session ID.
     builder.set_session_cache_mode(SslSessionCacheMode::OFF);
     builder.set_client_hello_callback(on_client_hello);
     builder.set_certificate(leaf)?;
@@ -640,7 +638,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn takes_the_legacy_tls12_handshakes_bun_takes() {
+    async fn takes_the_legacy_tls12_handshakes() {
         let acceptor = rsa_acceptor();
         // CBC only, as a Postfix pinned to an old list offers.
         let cbc = tls12("ECDHE-RSA-AES128-SHA:ECDHE-RSA-AES256-SHA:AES128-SHA:AES256-SHA");
@@ -659,7 +657,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refuses_what_bun_refuses() {
+    async fn refuses_old_versions_and_suites_outside_the_lists() {
         let acceptor = rsa_acceptor();
         for version in [SslVersion::TLS1, SslVersion::TLS1_1] {
             let old = move |builder: &mut SslConnectorBuilder| {
@@ -712,8 +710,7 @@ mod tests {
         client.read_exact(&mut reply).await.unwrap();
         assert_eq!(&reply, b"250 OK\r\n");
 
-        // The client's socket closes without a close_notify: the end of the
-        // stream, as on Bun.
+        // The client's socket closes without a close_notify: the end of the stream.
         drop(client);
         assert_eq!(server.read(&mut [0; 16]).await.unwrap(), 0);
     }

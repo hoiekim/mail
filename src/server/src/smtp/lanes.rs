@@ -1,6 +1,5 @@
 //! The two ways an admitted DATA transaction goes: inbound mail stored for
-//! the local recipients, and an authenticated user's submission sent out
-//! (`onDataIncoming` / `onDataOutgoing` in `smtp.ts`).
+//! the local recipients, and an authenticated user's submission sent out.
 
 use serde_json::{json, Value};
 
@@ -229,7 +228,7 @@ async fn send_outgoing(
 
 #[cfg(test)]
 mod tests {
-    //! What a submission is sent as (`onDataOutgoing` in `smtp.test.ts`).
+    //! What a submission is sent as.
 
     use std::path::Path;
 

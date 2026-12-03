@@ -1,5 +1,4 @@
-//! One IMAP connection's protocol state and the commands that live on it
-//! (imap/session.ts).
+//! One IMAP connection's protocol state and the commands that live on it.
 //!
 //! A session is shared: its connection runs commands on it, the IDLE manager
 //! writes notifications to it, the registries close it. Everything it holds

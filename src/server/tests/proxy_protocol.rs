@@ -1,5 +1,4 @@
-//! PROXY protocol v1 as the mail listeners read it: the cases of the Bun
-//! server's `proxy-protocol.test.ts`.
+//! PROXY protocol v1 as the mail listeners read it.
 
 use std::time::Duration;
 

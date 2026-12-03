@@ -1,6 +1,6 @@
 //! JavaScript semantics the wire format depends on.
 //!
-//! The Bun server's limits, timestamps and escapes are defined by JavaScript
+//! The server's limits, timestamps and escapes are defined by JavaScript
 //! built-ins: a `string.length` counts UTF-16 code units, `Date.parse` accepts
 //! what it accepts, `encodeURIComponent` escapes what it escapes. Anything a
 //! client can observe has to come out the same here, so those built-ins are
@@ -91,10 +91,9 @@ pub fn utc_string(date: &DateTime<Utc>) -> String {
 
 /// `Date.parse(input)`: milliseconds since the epoch, or `None` for NaN.
 ///
-/// Bun's `Date.parse` is lenient well beyond the ECMAScript format
-/// (`"5"` is 1 May 2001, `1-Jan-2026` is a date). The exact rules live with
-/// the IMAP date handling, where they were verified against the Bun runtime
-/// on thousands of inputs.
+/// `Date.parse` is lenient well beyond the ECMAScript format (`"5"` is 1 May
+/// 2001, `1-Jan-2026` is a date). The exact rules live with the IMAP date
+/// handling, where the golden fixtures pin them on thousands of inputs.
 pub fn date_parse(input: &str) -> Option<i64> {
     crate::imap::util::date_parse(input)
 }
@@ -277,7 +276,7 @@ pub fn json_quote_utf16(units: &[u16]) -> String {
 
 /// `JSON.stringify(value)`: compact, with numbers written as JavaScript
 /// writes them (`1e+21` where `serde_json` writes `1e21`), so the text is as
-/// long as the Bun server's wherever a length is measured.
+/// long as JavaScript's wherever a length is measured.
 pub fn json_stringify(value: &serde_json::Value) -> String {
     let mut out = String::new();
     write_json(value, &mut out);

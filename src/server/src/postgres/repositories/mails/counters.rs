@@ -1,4 +1,4 @@
-//! UID and mod-sequence allocation (repositories/mails/counters.ts).
+//! UID and mod-sequence allocation.
 //!
 //! `mail_uid_counters` is the authority that assigns IMAP UIDs and
 //! mod-sequences: one row per (user, kind, scope, sent), incremented by an
@@ -379,7 +379,7 @@ mod tests {
         values.contains(&Param::from(true))
     }
 
-    // counters.test.ts — "buildMailboxUidQuery — 596-collision regression pin (#725)"
+    // build_mailbox_uid_query — 596-collision regression pin (#725)
 
     #[test]
     fn mailbox_seed_does_not_carry_the_sent_column() {
@@ -410,7 +410,7 @@ mod tests {
         assert!(!trash.values.contains(&Param::from("Starred")));
     }
 
-    // counters.test.ts — "buildWriteMailboxUidQuery"
+    // build_write_mailbox_uid_query
 
     #[test]
     fn write_returns_the_persisted_uid_even_when_the_mapping_row_exists() {
@@ -441,7 +441,7 @@ mod tests {
         assert!(query.sql.contains("ON CONFLICT (user_id, mailbox, mail_id)"));
     }
 
-    // mail-modseq.test.ts — "buildModseqQuery"
+    // build_modseq_query
 
     #[test]
     fn modseq_reserves_atomically_on_mail_uid_counters() {
@@ -467,7 +467,7 @@ mod tests {
         assert_eq!(build_modseq_query(USER_ID).values, params![USER_ID, "modseq", "", false]);
     }
 
-    // mail-modseq.test.ts — "mails.modseq column (CONDSTORE groundwork)"
+    // mails.modseq column (CONDSTORE groundwork)
 
     #[test]
     fn modseq_column_is_bigint_not_null_default_1() {
@@ -481,7 +481,7 @@ mod tests {
         assert!(schema().indexes.iter().any(|index| index.sql.ends_with("ON mails (modseq)")));
     }
 
-    // mail-uid-reservation.test.ts — "mail_uid_counters table"
+    // mail_uid_counters table
 
     #[test]
     fn counters_table_declares_the_composite_primary_key() {
@@ -489,7 +489,7 @@ mod tests {
         assert!(table.create_sql.contains("PRIMARY KEY (user_id, uid_kind, uid_scope, sent)"));
     }
 
-    // mail-uid-reservation.test.ts — "buildDomainUidQuery"
+    // build_domain_uid_query
 
     #[test]
     fn domain_reserves_atomically_on_mail_uid_counters() {
@@ -512,7 +512,7 @@ mod tests {
         assert_eq!(build_domain_uid_query(USER_ID, true).values, params![USER_ID, "domain", "", true]);
     }
 
-    // mail-uid-reservation.test.ts — "buildAccountUidQuery"
+    // build_account_uid_query
 
     #[test]
     fn account_reserves_atomically_keyed_by_kind_and_address() {
@@ -544,7 +544,7 @@ mod tests {
         assert!(!query.sql.contains("from_address @>"));
     }
 
-    // mail-uid-reservation.test.ts — "UIDNEXT peek"
+    // UIDNEXT peek
 
     #[test]
     fn peek_reads_the_counter_row_without_allocating() {
@@ -603,7 +603,7 @@ mod tests {
         }
     }
 
-    // mail-uid-reservation.test.ts — "buildMailboxUidNextQuery"
+    // build_mailbox_uid_next_query
 
     #[test]
     fn mailbox_peek_targets_the_same_counter_row_the_reservation_writes() {

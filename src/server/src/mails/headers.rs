@@ -1,5 +1,5 @@
 //! Mail list rows: the per-account list, the unified list, their pages and
-//! deltas (mails/headers.ts).
+//! deltas.
 
 use serde_json::{json, Map, Value};
 

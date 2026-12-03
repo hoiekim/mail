@@ -1,7 +1,6 @@
-//! Tests of the session: session-version.test.ts, the registration wiring of
-//! session-registry.test.ts, notify-mailbox-update.test.ts,
-//! notify-flag-change.test.ts, the STARTTLS refusals of starttls.test.ts,
-//! and what the store-backed commands answer before they reach the store.
+//! Tests of the session: the credential-revocation fence, registration, IDLE
+//! notifications, the STARTTLS refusals, and what the store-backed commands
+//! answer before they reach the store.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -66,7 +65,7 @@ fn prime(session: &ImapSession, authenticated_as: &str, stamped: i64) {
 }
 
 // ---------------------------------------------------------------------------
-// The credential-revocation fence (session-version.test.ts)
+// The credential-revocation fence
 // ---------------------------------------------------------------------------
 
 mod verify_credential_version {
@@ -230,7 +229,7 @@ mod verify_credential_version {
 }
 
 // ---------------------------------------------------------------------------
-// Registration (session-registry.test.ts)
+// Registration
 // ---------------------------------------------------------------------------
 
 mod registration_wiring {
@@ -308,7 +307,7 @@ mod registration_wiring {
 }
 
 // ---------------------------------------------------------------------------
-// IDLE notifications (notify-mailbox-update.test.ts, notify-flag-change.test.ts)
+// IDLE notifications
 // ---------------------------------------------------------------------------
 
 /// A session idling on INBOX under tag A1, having advertised `advertised`.
@@ -565,7 +564,7 @@ mod notify_flag_change {
 }
 
 // ---------------------------------------------------------------------------
-// STARTTLS (starttls.test.ts)
+// STARTTLS
 // ---------------------------------------------------------------------------
 
 mod starttls_refusals {
@@ -813,7 +812,7 @@ mod store_backed_commands {
     }
 
     #[tokio::test]
-    async fn the_checks_made_before_the_store_answer_as_the_bun_server_does() {
+    async fn the_checks_made_before_the_store_answer() {
         let _budget = crate::imap::command_budget::test_lock().await;
         let fixture = selected("INBOX", false, false);
         for (line, answer) in [
@@ -840,9 +839,10 @@ mod store_backed_commands {
         assert_eq!(run(&fixture, &long).await, "a NO [LIMIT] Mailbox name exceeds 255 bytes\r\n");
     }
 
-    // A Bun oddity, kept: SELECT and EXAMINE set the read-only mode before
-    // their checks, and a refused one leaves the mailbox selected before it
-    // selected, now in the refused command's mode.
+    // An oddity, kept as is (clients may depend on it): SELECT and EXAMINE
+    // set the read-only mode before their checks, and a refused one leaves
+    // the mailbox selected before it selected, now in the refused command's
+    // mode.
     #[tokio::test]
     async fn a_refused_examine_leaves_the_selected_mailbox_read_only() {
         let _budget = crate::imap::command_budget::test_lock().await;

@@ -17,7 +17,7 @@ const DETAIL: &str = "Internal server error";
 /// The reason phrase for a client error status this server raises.
 fn status_text(status: u16) -> Option<&'static str> {
     http::StatusCode::from_u16(status).ok().and_then(|code| match status {
-        // Node's table says "Payload Too Large" where the `http` crate says "Content Too Large".
+        // Kept as "Payload Too Large" where the `http` crate says "Content Too Large".
         413 => Some("Payload Too Large"),
         422 => Some("Unprocessable Entity"),
         _ => code.canonical_reason(),

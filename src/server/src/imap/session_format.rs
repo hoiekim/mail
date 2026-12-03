@@ -1,4 +1,4 @@
-//! The pure half of imap/session-utils.ts: section keys, the RFC 822
+//! The pure half of serving a stored mail: section keys, the RFC 822
 //! serialization of a stored mail as a list of segments, the exact sizes of
 //! those segments, and the arithmetic of serving a byte range of them.
 //!
@@ -132,7 +132,7 @@ impl MessageSegment {
         }
     }
 
-    /// `JSON.stringify(segment)` of the Bun server's segment object.
+    /// The segment as JSON, in the shape the golden fixtures record.
     pub fn to_json_string(&self) -> String {
         let with_path = |mut out: String, part_path: &Option<String>| {
             if let Some(path) = part_path {

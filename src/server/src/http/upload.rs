@@ -199,8 +199,8 @@ struct StreamCursor {
     body: Incoming,
     buffer: BytesMut,
     ended: bool,
-    /// Body octets taken in so far, held to [`MAX_REQUEST_BODY_SIZE`] as the
-    /// Bun server's `maxRequestBodySize` holds every body.
+    /// Body octets taken in so far, held to [`MAX_REQUEST_BODY_SIZE`], as
+    /// every body is.
     received: u64,
 }
 

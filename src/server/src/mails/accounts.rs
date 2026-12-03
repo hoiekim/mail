@@ -1,4 +1,4 @@
-//! The account sidebar: mail counts per address (mails/accounts.ts).
+//! The account sidebar: mail counts per address.
 
 use std::collections::{BTreeMap, BTreeSet};
 
