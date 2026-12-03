@@ -1,10 +1,8 @@
-//! The Bun server's `capabilities.test.ts`, `session-buffer.test.ts` and
-//! `trace.test.ts`, case for case.
+//! Unit tests of the capability list, the session buffer and the wire trace.
 
 mod capabilities {
     use mail_server::imap::capabilities::{capabilities, get_capabilities};
 
-    // The Bun tests point `SSL_CERTIFICATE` at files that exist or do not.
     // Whether a certificate is readable is `tls::is_tls_available`'s to
     // decide, and tests in one process share one environment, so these pass
     // that answer in directly.
@@ -380,9 +378,8 @@ mod session_buffer {
 mod trace {
     use mail_server::imap::trace::{clip, imap_trace, redact_credentials, trace_enabled, trace_lines, Direction};
 
-    // The Bun tests reload the module under each `IMAP_TRACE` setting and spy
-    // on the logger. Here the setting is read once per process, so the lines
-    // the trace would journal are asserted through `trace_lines`.
+    // The setting is read once per process, so the lines the trace would
+    // journal are asserted through `trace_lines`.
 
     #[test]
     fn the_switch_follows_imap_trace_and_a_trace_call_is_safe_either_way() {

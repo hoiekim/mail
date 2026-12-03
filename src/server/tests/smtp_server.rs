@@ -1,5 +1,4 @@
-//! The SMTP listener and its connections, driven over real sockets: the
-//! cases of the Bun server's `smtp/server.test.ts`.
+//! The SMTP listener and its connections, driven over real sockets.
 
 mod smtp_support;
 
@@ -941,7 +940,7 @@ async fn keeps_the_client_from_the_header_after_starttls() {
     assert!(delivery.secure);
 }
 
-// ── Hooks beyond what the Bun tests drive ──────────────────────────────────
+// ── The hooks ──────────────────────────────────────────────────────────────
 
 /// The message can be handed to a parser that takes any `AsyncRead`, on any
 /// task, and the session can cross tasks with the hook that holds it.
@@ -956,8 +955,8 @@ fn the_data_stream_and_the_session_can_move_between_tasks() {
     movable::<SmtpServer>();
 }
 
-/// Holds the message to the listener's ceiling, as the Bun mail handling does
-/// in front of its parser, and keeps what it read.
+/// Holds the message to the listener's ceiling in front of a parser, and
+/// keeps what it read.
 struct BoundedHandler(Arc<Mutex<Vec<Result<usize, String>>>>);
 
 impl SmtpHandler for BoundedHandler {

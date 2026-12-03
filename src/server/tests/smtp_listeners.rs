@@ -1,7 +1,6 @@
 //! The SMTP listeners this server starts: which ports open with which
-//! options, and the registry that reaches their connections. The transport
-//! cases of the Bun server's `smtp.test.ts` ("initializeSmtp configuration",
-//! "evictSmtpConnections"), against real listeners.
+//! options, and the registry that reaches their connections, against real
+//! listeners.
 //!
 //! They set environment variables, so they take turns.
 

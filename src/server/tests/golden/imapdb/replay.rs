@@ -1,10 +1,8 @@
-//! Golden tests: the IMAP data layer against what the Bun server's
-//! `repositories/mails/imap-query.ts`, `repositories/mails/imap.ts` and
-//! `imap/store.ts` build, issue and return.
+//! Golden tests: what the IMAP data layer (the statement builders, the mail
+//! repository and the store) builds, issues and returns, against the
+//! fixtures beside this file, which are edited by hand.
 //!
-//! The fixtures beside this file were recorded from that TypeScript before
-//! the Bun server was retired, and are edited by hand now. `builders.json`
-//! holds the output of the pure functions;
+//! `builders.json` holds the output of the pure functions;
 //! `traces.json` holds, for each repository function and store method, the
 //! statements it issues in order, the values it binds and what it returns
 //! when the pool answers from a script.
@@ -287,7 +285,7 @@ fn criterion_of(value: &Value) -> SimplifiedCriterion {
     }
 }
 
-/// A criterion as `enc` writes the Bun server's object.
+/// A criterion as the fixtures write it (`enc`).
 fn enc_criterion(criterion: &SimplifiedCriterion) -> Value {
     match criterion {
         SimplifiedCriterion::Bare(kind) => json!({ "type": kind }),
@@ -318,7 +316,7 @@ fn enc_criterion(criterion: &SimplifiedCriterion) -> Value {
     }
 }
 
-/// The criteria of a `SEARCH` or `UID SEARCH` line, as the Rust parser reads it.
+/// The criteria of a `SEARCH` or `UID SEARCH` line, as the parser reads it.
 fn search_criteria(line: &str) -> Vec<SearchCriterion> {
     let parsed = parse_command(line, None).into_result().unwrap_or_else(|error| panic!("{line}: {error}"));
     let request = match parsed.request {
@@ -450,7 +448,7 @@ fn the_range_builder_emits_the_same_sql_projection_and_values() {
 }
 
 #[test]
-fn criterion_clauses_reduce_and_bind_as_the_bun_server_does() {
+fn criterion_clauses_reduce_and_bind_as_recorded() {
     let fixture = fixture(BUILDERS);
     let cases = list(&fixture, "criterionClause");
     assert_eq!(cases.len(), 1844);
@@ -468,8 +466,8 @@ fn criterion_clauses_reduce_and_bind_as_the_bun_server_does() {
         let label = format!("criterionClause {} on {uid_field}", case["criterion"]);
         let built = query::build_criterion_clause(&criterion, uid_field, &mut values);
         if case.get("threw").is_some() {
-            // The Bun server builds the fragment and then fails to bind its
-            // Invalid Date; the port reports that before binding.
+            // A case that `threw` binds an Invalid Date; the builder reports
+            // that before binding.
             assert_eq!(built, Err(query::InvalidDateParam), "{label}");
             continue;
         }
@@ -509,7 +507,7 @@ fn flag_set_clauses_match_for_every_operation_and_flag_list() {
 }
 
 #[test]
-fn parsed_search_keys_simplify_as_the_bun_server_simplifies_them() {
+fn parsed_search_keys_simplify_as_recorded() {
     let fixture = fixture(BUILDERS);
     let cases = list(&fixture, "simplifyCriterion");
     assert_eq!(cases.len(), 156);
@@ -704,7 +702,7 @@ async fn replay(group: &str, minimum: usize) {
 }
 
 #[tokio::test]
-async fn every_repository_function_issues_and_returns_what_the_bun_server_does() {
+async fn every_repository_function_issues_and_returns_what_is_recorded() {
     replay("repository", 583).await;
 }
 
@@ -851,6 +849,6 @@ async fn run_store(name: &str, args: &Value) -> Value {
 }
 
 #[tokio::test]
-async fn every_store_method_issues_and_returns_what_the_bun_server_does() {
+async fn every_store_method_issues_and_returns_what_is_recorded() {
     replay("store", 1522).await;
 }

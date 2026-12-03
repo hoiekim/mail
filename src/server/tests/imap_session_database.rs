@@ -1,12 +1,10 @@
 //! The IMAP mailbox and message commands against a real PostgreSQL, spoken
-//! over the wire to `serve_connection` (the store-backed cases of
-//! mailbox-existence, mailbox-exists-transient, select-failed-read,
-//! uidnext-wire, inbox-case-insensitive, mailbox-count-limit,
-//! mailbox-name-limit and message-ops .test.ts).
+//! over the wire to `serve_connection`: mailbox existence, a transient fault,
+//! a failed SELECT read, UIDNEXT, INBOX casing, the mailbox limits and the
+//! message commands.
 //!
-//! The Bun suites reach these paths with fake stores and fake pools. Here the
-//! store is the real one, and a backend fault is a table renamed away for the
-//! one command that must meet it.
+//! The store is the real one, and a backend fault is a table renamed away for
+//! the one command that must meet it.
 //!
 //! Runs when `MAIL_TEST_POSTGRES=1` and reports itself skipped otherwise:
 //!
@@ -212,7 +210,7 @@ async fn with_table_gone<F: std::future::Future<Output = T>, T>(table: &str, bod
 // Scenarios
 // ---------------------------------------------------------------------------
 
-/// mailbox-existence.test.ts
+/// A mailbox that does not exist.
 async fn mailbox_existence() {
     let mut client = Client::signed_in("existence").await;
     assert_eq!(client.exchange("SELECT ThisMailboxDoesNotExist").await, ["NO Mailbox does not exist\r\n"]);
@@ -234,7 +232,7 @@ async fn mailbox_existence() {
     assert_eq!(lines[0], "* STATUS \"a\\\"b\\\\\" (MESSAGES 0)\r\n");
 }
 
-/// inbox-case-insensitive.test.ts: SELECT and STATUS canonicalize INBOX.
+/// SELECT and STATUS canonicalize INBOX.
 async fn inbox_case() {
     let mut client = Client::signed_in("casing").await;
     assert!(client.append("INBOX", "()", &message("casing")).await.last().unwrap().contains(" OK "));
@@ -251,7 +249,7 @@ async fn inbox_case() {
     assert_eq!(client.answer("SELECT archive").await, "NO Mailbox does not exist\r\n");
 }
 
-/// uidnext-wire.test.ts: UIDNEXT comes from the counter, not the count.
+/// UIDNEXT comes from the counter, not the count.
 async fn uidnext() {
     let mut client = Client::signed_in("uidnext").await;
     for subject in ["u1", "u2", "u3"] {
@@ -280,13 +278,11 @@ async fn uidnext() {
     assert_eq!(uid, before);
 }
 
-/// select-failed-read.test.ts: a SELECT whose reads fail deselects.
+/// A SELECT whose reads fail deselects.
 ///
-/// The Bun suite's fake store fails the UID read itself ("Failed to read
-/// mailbox"). The real repository absorbs a fault there into an empty
-/// listing, as the Bun one does, so with a real fault it is the UIDNEXT read
-/// that fails, and SELECT answers its generic failure. Either way nothing
-/// stays selected (RFC 3501 §6.3.1).
+/// The repository absorbs a fault in the UID read into an empty listing, so
+/// with a real fault it is the UIDNEXT read that fails, and SELECT answers
+/// its generic failure. Nothing stays selected (RFC 3501 §6.3.1).
 async fn select_failed_read() {
     let mut client = Client::signed_in("failedread").await;
     assert!(client.append("INBOX", "()", &message("f1")).await.last().unwrap().contains(" OK "));
@@ -299,7 +295,7 @@ async fn select_failed_read() {
     assert!(select.contains(&"* 1 EXISTS\r\n".to_string()), "{select:?}");
 }
 
-/// mailbox-exists-transient.test.ts: a backend fault is not "does not exist".
+/// A backend fault is not "does not exist".
 async fn mailbox_exists_transient() {
     let mut client = Client::signed_in("transient").await;
     assert_eq!(client.answer("CREATE Archive").await, "OK CREATE completed\r\n");
@@ -323,7 +319,7 @@ async fn mailbox_exists_transient() {
     assert_eq!(client.exchange("SELECT Ghost").await, ["NO Mailbox does not exist\r\n"]);
 }
 
-/// mailbox-count-limit.test.ts and the accept half of mailbox-name-limit.
+/// The mailbox count limit, and the accept half of the mailbox name limit.
 async fn mailbox_limits() {
     let user_id = new_user("limits").await;
     let mut client = Client::signed_in("limits").await;
@@ -353,7 +349,7 @@ async fn mailbox_limits() {
     assert_eq!(other.answer("CREATE mine").await, "OK CREATE completed\r\n");
 }
 
-/// message-ops.test.ts, end to end on one account: APPEND, FETCH, SEARCH,
+/// The message commands, end to end on one account: APPEND, FETCH, SEARCH,
 /// STORE (and UID STORE), COPY, MOVE, EXPUNGE.
 async fn message_commands() {
     let mut client = Client::signed_in("messages").await;
@@ -446,7 +442,7 @@ async fn message_commands() {
     assert!(moved[1].starts_with(&format!("OK [COPYUID {validity} {} ", uids[2])), "{moved:?}");
     assert!(moved[1].ends_with("] MOVE completed\r\n"), "{moved:?}");
     assert_eq!(moved.len(), 2);
-    // A Bun oddity, as the Bun server has it: a copy filed in a user mailbox
+    // An oddity, kept as is: a copy filed in a user mailbox
     // is a received mail re-addressed to <mailbox>@<domain>, and INBOX lists
     // every received mail of the domain. So the two COPY copies and the MOVE
     // copy show in INBOX too, beside the two originals left there.

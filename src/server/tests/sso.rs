@@ -933,7 +933,7 @@ async fn a_body_that_is_not_a_verified_event_is_refused_with_400() {
         assert_eq!(receive_sso_event_with(&sso, body, &effects).await.unwrap(), invalid);
     }
     assert!(effects.revoked.lock().unwrap().is_empty());
-    // The body is exactly what the Bun server writes, field order included.
+    // The body is pinned exactly, field order included.
     assert_eq!(invalid.body.to_string(), r#"{"status":"failed","message":"Invalid event."}"#);
 }
 

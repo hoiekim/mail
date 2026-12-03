@@ -1,5 +1,5 @@
-//! A panic pages "Uncaught Exception", the alarm the Bun server sends for an
-//! uncaught exception, instead of reaching nothing but stderr.
+//! A panic pages an "Uncaught Exception" alarm instead of reaching nothing
+//! but stderr.
 //!
 //! Its own test binary: it installs a process-wide panic hook and points
 //! `DISCORD_ALARM_WEBHOOK` at a local listener.

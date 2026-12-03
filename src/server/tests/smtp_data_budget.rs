@@ -1,4 +1,4 @@
-//! The SMTP DATA budget: the cases of the Bun server's `smtp-data-budget.test.ts`.
+//! The SMTP DATA budget.
 //!
 //! The budget is one per process, so the tests take turns.
 

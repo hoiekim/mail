@@ -68,7 +68,7 @@ impl Report {
     pub fn finish(self, name: &str, at_least: usize) {
         assert!(
             self.failures.is_empty(),
-            "{name}: {} of {} cases differ from the Bun server\n\n{}",
+            "{name}: {} of {} cases differ from the fixture\n\n{}",
             self.failures.len(),
             self.checked,
             self.failures.iter().take(15).cloned().collect::<Vec<_>>().join("\n\n")
@@ -77,9 +77,9 @@ impl Report {
     }
 }
 
-/// `JSON.parse` of text the port wrote.
+/// `JSON.parse` of text the code wrote.
 pub fn parse_json(text: &str) -> Value {
-    serde_json::from_str(text).unwrap_or_else(|error| panic!("the port wrote invalid JSON ({error}): {text}"))
+    serde_json::from_str(text).unwrap_or_else(|error| panic!("the code wrote invalid JSON ({error}): {text}"))
 }
 
 pub fn literal_from_json(value: &Value) -> Literal {
@@ -177,7 +177,7 @@ pub fn mail_from_json(value: &Value) -> FetchMailInput {
     serde_json::from_value(value.clone()).unwrap_or_else(|error| panic!("mail fixture {value}: {error}"))
 }
 
-/// A mail built from the JSON a Bun test would write as its object literal.
+/// A mail built from a JSON object literal.
 pub fn mail(value: Value) -> FetchMailInput {
     mail_from_json(&value)
 }

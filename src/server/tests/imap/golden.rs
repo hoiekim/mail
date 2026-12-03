@@ -1,6 +1,5 @@
-//! The differential check: every fixture in `tests/golden/imap` replayed
-//! against the port. A fixture holds an input and what the Bun server's code
-//! returned for it; the port has to return the same.
+//! The golden check: every fixture in `tests/golden/imap` replayed against
+//! the code. A fixture holds an input and what the code has to return for it.
 
 use std::collections::HashMap;
 
@@ -475,7 +474,7 @@ fn capability_lists() {
 
 /// The recording did not drain a stream that would read the database (a
 /// row projected without its body strings), so those parts are recorded
-/// without the octets they emit. Where the port can still produce them, from
+/// without the octets they emit. Where the code can still produce them, from
 /// a window that only covers headers, there is nothing to compare them to.
 fn forget_unrecorded_streams(expected: &Value, actual: &mut Value) {
     match (expected, actual) {
@@ -505,8 +504,8 @@ fn fetch_formatting() {
     let read = |id: &str| files.read(id);
 
     let mut report = Report::default();
-    // Cases where the Bun code threw a TypeError on a row no real mail has
-    // (an attachment with no `content`); the port has no exception to match.
+    // Cases the fixture records as a thrown TypeError, on a row no real mail
+    // has (an attachment with no `content`); there is no exception to match.
     let mut threw = 0;
     for case in data["cases"].as_array().unwrap() {
         let name = case["fn"].as_str().unwrap();
@@ -612,5 +611,5 @@ fn fetch_formatting() {
         );
     }
     report.finish("fetch.json", 13000);
-    assert!(threw < 400, "{threw} cases threw in the Bun server");
+    assert!(threw < 400, "{threw} cases are recorded as thrown");
 }

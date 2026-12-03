@@ -1,7 +1,6 @@
-//! The Bun server's `imap/sequence-resolver.test.ts`, case for case.
+//! Unit tests of `sequence_resolver`.
 //!
-//! Where the Bun tests hand the resolver a store, these hand it what the
-//! store read: the caller does the read in the port.
+//! These hand the resolver what the store read: the caller does the read.
 
 use std::collections::HashMap;
 
@@ -44,7 +43,7 @@ fn build_populates_both_maps_from_store_uids() {
 
 #[test]
 fn build_clears_the_mapping_when_there_is_no_store_or_mailbox() {
-    // No store and no selected mailbox are the same thing to the port.
+    // No store and no selected mailbox are the same thing here.
     let mut state = state_of(&[1, 2, 3]);
     assert!(build_sequence_mapping(&mut state, MailboxUids::NotSelected));
     assert!(state.seq_to_uid.is_empty());

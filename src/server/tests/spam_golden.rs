@@ -1,14 +1,13 @@
-//! Holds the spam filter to the Bun server's answers.
+//! Holds the spam filter to the answers recorded in `tests/golden/spam`.
 //!
-//! The fixtures in `tests/golden/spam` record what the Bun server's own spam
-//! code answered for a fixed corpus: unicode, HTML, URLs, long words, every
-//! rule trigger and its near misses, corrupted training counts. They were
-//! recorded before the Bun server was retired and are edited by hand now.
-//! Each test below feeds the same inputs to this crate and requires the same
-//! output. A difference means this crate is wrong.
+//! The fixtures record the answers for a fixed corpus: unicode, HTML, URLs,
+//! long words, every rule trigger and its near misses, corrupted training
+//! counts. They are edited by hand. Each test below feeds the same inputs to
+//! this crate and requires the same output. A difference means this crate is
+//! wrong.
 //!
-//! `resolver.json` records Bun's resolver against a scripted name server, and
-//! the last tests here replay that script to this crate's.
+//! `resolver.json` records what a resolver does against a scripted name
+//! server, and the last tests here replay that script to this crate's.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -58,8 +57,8 @@ fn strings(value: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Collects every difference, so one run shows how far off the port is
-/// rather than the first case only.
+/// Collects every difference, so one run shows them all rather than the
+/// first case only.
 #[derive(Default)]
 struct Differences {
     compared: usize,
@@ -71,14 +70,14 @@ impl Differences {
         self.compared += 1;
         if rust != bun {
             let case: String = case.to_string().chars().take(600).collect();
-            self.found.push(format!("case {case}\n   rust: {rust:?}\n   bun:  {bun:?}"));
+            self.found.push(format!("case {case}\n   actual:  {rust:?}\n   fixture: {bun:?}"));
         }
     }
 
     fn finish(self, minimum: usize) {
         assert!(
             self.found.is_empty(),
-            "{} of {} comparisons differ from the Bun server; the first few:\n{}",
+            "{} of {} comparisons differ from the fixtures; the first few:\n{}",
             self.found.len(),
             self.compared,
             self.found.iter().take(8).cloned().collect::<Vec<_>>().join("\n")
@@ -124,7 +123,7 @@ fn lowercasing_is_javascripts() {
 }
 
 #[test]
-fn tokenize_matches_the_bun_server() {
+fn tokenize_matches_the_fixture() {
     let fixture = fixture("tokenize.json");
     let mut differences = Differences::default();
     for case in cases(&fixture) {
@@ -135,7 +134,7 @@ fn tokenize_matches_the_bun_server() {
 }
 
 #[test]
-fn extract_tokens_matches_the_bun_server() {
+fn extract_tokens_matches_the_fixture() {
     let fixture = fixture("extract_tokens.json");
     let mut differences = Differences::default();
     for case in cases(&fixture) {
@@ -145,7 +144,7 @@ fn extract_tokens_matches_the_bun_server() {
 }
 
 #[test]
-fn default_rules_are_the_bun_servers() {
+fn default_rules_match_the_fixture() {
     let fixture = fixture("rules.json");
     let rust: Vec<Value> = default_rules()
         .iter()
@@ -155,7 +154,7 @@ fn default_rules_are_the_bun_servers() {
 }
 
 #[test]
-fn evaluate_rules_matches_the_bun_server() {
+fn evaluate_rules_matches_the_fixture() {
     let fixture = fixture("rules.json");
     let mut differences = Differences::default();
     for case in cases(&fixture) {
@@ -171,7 +170,7 @@ fn evaluate_rules_matches_the_bun_server() {
 }
 
 #[test]
-fn alignment_matches_the_bun_server() {
+fn alignment_matches_the_fixture() {
     let fixture = fixture("alignment.json");
     let mut differences = Differences::default();
     for case in cases(&fixture) {
@@ -235,7 +234,7 @@ fn spelled(score: f64) -> Value {
 }
 
 #[tokio::test]
-async fn classify_email_matches_the_bun_server() {
+async fn classify_email_matches_the_fixture() {
     let fixture = fixture("classifier.json");
     let emails: Vec<EmailContext> = fixture["emails"].as_array().unwrap().iter().map(email).collect();
     let mut differences = Differences::default();
@@ -322,7 +321,7 @@ fn config_with(overrides: &Value) -> SpamFilterConfig {
 }
 
 #[tokio::test]
-async fn check_spam_matches_the_bun_server() {
+async fn check_spam_matches_the_fixture() {
     let fixture = fixture("service.json");
     let emails: Vec<EmailContext> = fixture["emails"].as_array().unwrap().iter().map(email).collect();
     let mut differences = Differences::default();
@@ -354,7 +353,7 @@ fn verdict(value: &Value) -> DnsblVerdict {
 }
 
 #[tokio::test]
-async fn dnsbl_matches_the_bun_server() {
+async fn dnsbl_matches_the_fixture() {
     let fixture = fixture("dnsbl.json");
     assert_eq!(serde_json::to_value(default_dnsbls()).unwrap(), fixture["defaultDnsbls"]);
 
@@ -514,9 +513,9 @@ fn reversed(ip: &str) -> String {
 /// The network path of the blocklist check: what this crate's resolver makes
 /// of listings, warnings, missing names, failures, refusals, silence, answers
 /// on either side of the timeout and names that cannot be asked, against what
-/// Bun's resolver made of the same name server.
+/// `resolver.json` records for the same name server.
 #[tokio::test]
-async fn the_resolver_path_matches_the_bun_server() {
+async fn the_resolver_path_matches_the_fixture() {
     let fixture = fixture("resolver.json");
     let ip = fixture["ip"].as_str().unwrap();
     let name_server = ScriptedNameServer::start(fixture["script"].clone(), reversed(ip)).await;
@@ -543,9 +542,9 @@ async fn the_resolver_path_matches_the_bun_server() {
 /// What the resolver carries from one question to the next: answers it
 /// keeps, a question it repeats, a name server it stops asking once another
 /// has to answer for it. Each step is one check; the verdict and how often
-/// each name server was asked must be what Bun's resolver did.
+/// each name server was asked must be what `resolver.json` records.
 #[tokio::test]
-async fn the_resolver_remembers_what_the_bun_servers_does() {
+async fn the_resolver_remembers_as_recorded() {
     let fixture = fixture("resolver.json");
     let ip = fixture["ip"].as_str().unwrap();
     let sequences = fixture["sequences"].as_array().expect("sequences");

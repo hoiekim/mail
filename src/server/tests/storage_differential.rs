@@ -1,11 +1,10 @@
 //! The differential database test for the mail storage core.
 //!
-//! `scenario.expected.json` is what the Bun server's repositories returned,
-//! and the tables they left, when driven through the scripted scenario in
-//! `scenario.steps.json` against a fresh database; it was recorded before the
-//! Bun server was retired and is edited by hand now. This test runs the same
-//! steps through the Rust repositories against a fresh database and requires
-//! the same record.
+//! `scenario.expected.json` is the record of what the repositories return,
+//! and the tables they leave, when driven through the scripted scenario in
+//! `scenario.steps.json` against a fresh database; it is edited by hand. This
+//! test runs the same steps through the repositories against a fresh database
+//! and requires the same record.
 //!
 //! It needs PostgreSQL, so it only runs when asked to:
 //!
@@ -777,15 +776,15 @@ fn differences(path: &str, actual: &Value, expected: &Value, out: &mut Vec<Strin
             for key in keys {
                 match (actual.get(key), expected.get(key)) {
                     (Some(a), Some(e)) => differences(&format!("{path}.{key}"), a, e, out),
-                    (Some(a), None) => out.push(format!("{path}.{key}: Rust has {a}, Bun has no such field")),
-                    (None, Some(e)) => out.push(format!("{path}.{key}: Rust has no such field, Bun has {e}")),
+                    (Some(a), None) => out.push(format!("{path}.{key}: the run has {a}, the record has no such field")),
+                    (None, Some(e)) => out.push(format!("{path}.{key}: the run has no such field, the record has {e}")),
                     (None, None) => {}
                 }
             }
         }
         (Value::Array(actual), Value::Array(expected)) => {
             if actual.len() != expected.len() {
-                out.push(format!("{path}: Rust has {} entries, Bun has {}", actual.len(), expected.len()));
+                out.push(format!("{path}: the run has {} entries, the record has {}", actual.len(), expected.len()));
             }
             for (index, (a, e)) in actual.iter().zip(expected).enumerate() {
                 let name = match (a.get("op").and_then(Value::as_str), a.get("as").and_then(Value::as_str)) {
@@ -796,7 +795,7 @@ fn differences(path: &str, actual: &Value, expected: &Value, out: &mut Vec<Strin
                 differences(&name, a, e, out);
             }
         }
-        (actual, expected) if actual != expected => out.push(format!("{path}: Rust has {actual}, Bun has {expected}")),
+        (actual, expected) if actual != expected => out.push(format!("{path}: the run has {actual}, the record has {expected}")),
         _ => {}
     }
 }
@@ -839,7 +838,7 @@ impl Server {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_rust_repositories_leave_the_database_the_bun_repositories_leave() {
+async fn the_repositories_answer_and_leave_the_database_as_recorded() {
     if std::env::var("MAIL_TEST_POSTGRES").as_deref() != Ok("1") {
         eprintln!("skipped: set MAIL_TEST_POSTGRES=1 to run the differential database test");
         return;
@@ -890,7 +889,7 @@ async fn the_rust_repositories_leave_the_database_the_bun_repositories_leave() {
     differences("tables", &actual["tables"], &expected["tables"], &mut found);
     assert!(
         found.is_empty(),
-        "the Rust port differs from the Bun server in {} places:\n{}",
+        "the repositories differ from the record in {} places:\n{}",
         found.len(),
         found.iter().take(60).cloned().collect::<Vec<_>>().join("\n")
     );

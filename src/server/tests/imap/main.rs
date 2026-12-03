@@ -1,9 +1,8 @@
 //! Tests of the pure half of the IMAP server.
 //!
 //! `golden` replays the fixtures in `tests/golden/imap`, which record what the
-//! Bun server's own code returned for a large corpus; they are edited by hand
-//! now that it is retired. The other modules are the Bun server's unit tests
-//! for the same code, case for case.
+//! code returns for a large corpus and are edited by hand. The other modules
+//! are unit tests of the same code.
 
 mod fetch;
 mod golden;

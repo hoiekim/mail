@@ -324,7 +324,7 @@ async fn start_login_sends_the_browser_to_the_provider_with_the_login_cookie() {
     let value = pair.strip_prefix("__Host-login=").unwrap();
     let json = String::from_utf8(URL_SAFE_NO_PAD.decode(value).unwrap()).unwrap();
     let saved: Value = serde_json::from_str(&json).unwrap();
-    // The fields, in the order the Bun server writes them.
+    // The fields, in the order they are written.
     let state = saved["state"].as_str().unwrap();
     let nonce = saved["nonce"].as_str().unwrap();
     let verifier = saved["verifier"].as_str().unwrap();
@@ -1585,7 +1585,7 @@ async fn read_event_refuses_anything_that_is_not_one_well_formed_event() {
         let token = issuer.event_token(events.clone(), json!({}));
         assert_eq!(refusal(token).await, invalid_token(message), "{events}");
     }
-    // A type named like a member of every JavaScript object is a fault, as it is for the Bun server.
+    // A type named like a member of every JavaScript object is a fault.
     for event_type in ["constructor", "toString", "__proto__"] {
         let token = issuer.event_token(json!({ event_type: { "sub": "usr_alice" } }), json!({}));
         assert!(matches!(refusal(token).await, AuthError::Other(_)), "{event_type}");

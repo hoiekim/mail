@@ -1,9 +1,8 @@
-//! Differential tests against the TypeScript server.
+//! Golden tests.
 //!
-//! `tests/golden/fixtures` holds a corpus of inputs and what the TypeScript
-//! functions returned for them, recorded before the Bun server was retired
-//! and edited by hand now. Each test here runs the Rust port of one module
-//! over the same inputs and requires the same output for every case.
+//! `tests/golden/fixtures` holds a corpus of inputs and the output each
+//! function must give for them, edited by hand. Each test here runs one
+//! module over the inputs and requires the recorded output for every case.
 
 use std::path::{Path, PathBuf};
 
@@ -112,7 +111,7 @@ fn shorten(value: &Value) -> String {
     }
 }
 
-/// Collects the cases where the port and the TypeScript disagree.
+/// Collects the cases where the code and the fixture disagree.
 struct Comparison {
     name: &'static str,
     total: usize,
@@ -146,7 +145,7 @@ impl Comparison {
         if !self.failures.is_empty() {
             let shown: Vec<&str> = self.failures.iter().take(12).map(String::as_str).collect();
             panic!(
-                "{}: {} of {} cases differ from the TypeScript\n\n  {}",
+                "{}: {} of {} cases differ from the fixture\n\n  {}",
                 self.name,
                 self.failures.len(),
                 self.total,
@@ -581,7 +580,7 @@ fn file_types_by_extension() {
         file_type(text_of(input))
     });
 
-    // The table holds no extension of up to three letters and digits that Bun's does not.
+    // The code knows no extension of up to three letters and digits that the fixture's table does not.
     let known: std::collections::HashSet<&str> = table.iter().map(|entry| text_of(&entry[0])).collect();
     let alphabet: Vec<char> = "abcdefghijklmnopqrstuvwxyz0123456789".chars().collect();
     let mut names: Vec<String> = alphabet.iter().map(char::to_string).collect();
@@ -764,9 +763,9 @@ async fn parser_parse_message() {
 // known differences
 // ---------------------------------------------------------------------------
 
-/// The cases the port cannot answer as the TypeScript does. Each records
-/// what the TypeScript answers, what the port answers instead and why; the
-/// port is held to its side.
+/// The cases whose fixture keeps an earlier answer (`typescript`) beside the
+/// one the code gives (`rust`), and why they differ; the code is held to
+/// `rust`.
 #[test]
 fn known_differences() {
     let fixture = fixture("known-differences");
@@ -785,13 +784,13 @@ fn known_differences() {
                 };
                 json!([render(false), render(true)])
             }
-            // The TypeScript throws; the port answers the text it could render.
+            // Rendering fails; `get_text` answers the text it could render.
             "getText" => {
                 get_text(text_of(input));
                 assert!(html_to_plain_text(text_of(input), PlainTextOptions::default()).is_err());
                 Value::Null
             }
-            other => panic!("no port to run for the known difference of {other}"),
+            other => panic!("nothing to run for the known difference of {other}"),
         };
         comparison.check(&(function, input), &entry["rust"], actual);
     }
