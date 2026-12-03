@@ -8,3 +8,5 @@ export * from "./stubs";
 export * from "./tls";
 export * from "./deliver";
 export type { HeaderPolicyExemption } from "./header-policy";
+export { expectViolation } from "./contract";
+export * from "./push-service";

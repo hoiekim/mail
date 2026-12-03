@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import type { ApiClient, ApiResult } from "./client";
+import { reportViolation } from "./contract";
 
 /**
  * What tokens carry in `iss` unless a test says otherwise: a public-looking
@@ -128,6 +129,80 @@ export const formEncode = (value: string) => encodeURIComponent(value).replace(/
 
 export const jsonReply = (status: number, body: unknown): Response =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+/** The endpoints of an OpenID provider the server calls, by what they are for. */
+export type OidcEndpoint = "discovery" | "jwks" | "token" | "introspection" | "revocation";
+
+/** What a provider's checks read from a request. */
+export interface OidcRequest {
+  method: string;
+  headers: Headers;
+  form: URLSearchParams;
+}
+
+/**
+ * Why an OpenID provider would refuse `request` to `endpoint`, with its
+ * answer, or undefined for one it takes. A provider serves its discovery
+ * document and keys to a GET. Its token (RFC 6749 §3.2), introspection
+ * (RFC 7662 §2.1) and revocation (RFC 7009 §2.1) endpoints take a POST of an
+ * `application/x-www-form-urlencoded` form (400 `invalid_request`) from the
+ * registered client, authenticated with the Basic scheme of RFC 6749 §2.3.1,
+ * each part form-encoded (401 `invalid_client`), carrying the endpoint's
+ * required parameters (400 `invalid_request`): `token` to introspect or
+ * revoke; `grant_type`, and for `authorization_code` the `code`, the
+ * `redirect_uri` when the authorization request had one (RFC 6749 §4.1.3) and
+ * the `code_verifier` when it had a PKCE challenge (RFC 7636 §4.5), or for
+ * `refresh_token` the `refresh_token` (§6). Any other grant type is
+ * `unsupported_grant_type`.
+ *
+ * `grant` is what the provider recorded for the code being redeemed, if it
+ * knows the code.
+ */
+export const oidcRefusal = (
+  endpoint: OidcEndpoint,
+  request: OidcRequest,
+  client: { id: string; secret: string },
+  grant?: { challenge: string | null; redirectUri: string | null }
+): { problem: string; answer: Response } | undefined => {
+  const refuse = (problem: string, status: number, error: string) => ({
+    problem,
+    answer: jsonReply(status, { error, error_description: problem }),
+  });
+  if (endpoint === "discovery" || endpoint === "jwks") {
+    return request.method === "GET" ? undefined : refuse(`${request.method} instead of GET`, 405, "invalid_request");
+  }
+  if (request.method !== "POST") return refuse(`${request.method} instead of POST`, 405, "invalid_request");
+  const type = request.headers.get("content-type");
+  if ((type ?? "").split(";")[0]!.trim().toLowerCase() !== "application/x-www-form-urlencoded") {
+    return refuse(`a body of type ${type ?? "none"}, not a form`, 400, "invalid_request");
+  }
+  const basic = `Basic ${Buffer.from(`${formEncode(client.id)}:${formEncode(client.secret)}`).toString("base64")}`;
+  if (request.headers.get("authorization") !== basic) {
+    return refuse("no Basic authentication as the registered client", 401, "invalid_client");
+  }
+  const missing = (name: string) => (request.form.get(name) ? undefined : refuse(`no ${name}`, 400, "invalid_request"));
+  if (endpoint === "introspection" || endpoint === "revocation") return missing("token");
+  const grantType = request.form.get("grant_type");
+  if (!grantType) return refuse("no grant_type", 400, "invalid_request");
+  if (grantType === "authorization_code") {
+    return (
+      missing("code") ??
+      (grant?.redirectUri === null ? undefined : missing("redirect_uri")) ??
+      (grant?.challenge ? missing("code_verifier") : undefined)
+    );
+  }
+  if (grantType === "refresh_token") return missing("refresh_token");
+  return refuse(`grant_type ${grantType}`, 400, "unsupported_grant_type");
+};
+
+/** The paths of the fake's own endpoints that `oidcRefusal` checks. */
+const ENDPOINTS: Record<string, OidcEndpoint> = {
+  "/.well-known/openid-configuration": "discovery",
+  "/.well-known/jwks.json": "jwks",
+  "/oauth/token": "token",
+  "/oauth/introspect": "introspection",
+  "/oauth/revoke": "revocation",
+};
 
 /** The fields the server writes into its login cookie. */
 export interface LoginCookieState {
@@ -330,6 +405,19 @@ export const startIssuer = async (options: IssuerOptions = {}) => {
       form: new URLSearchParams(body),
     };
     fake.calls.push(call);
+    // A request the real provider would refuse gets its error, whatever the test scripted.
+    const endpoint = ENDPOINTS[path];
+    const refused =
+      endpoint &&
+      oidcRefusal(endpoint, call, { id: clientId, secret: clientSecret }, codes.get(call.form.get("code") ?? ""));
+    if (refused) {
+      reportViolation({
+        service: "OpenID provider",
+        request: `${req.method} ${url.pathname}`,
+        problems: [refused.problem],
+      });
+      return refused.answer;
+    }
     await holds.get(path)?.promise;
     const reply = once.get(path)?.shift() ?? always.get(path) ?? always.get("*") ?? defaults[path];
     return reply ? reply(call) : jsonReply(404, { error: "not_found" });

@@ -1,3 +1,6 @@
-# The black-box suite has no unit-test preload: it drives a server process
-# from outside and imports nothing from src/.
+# The black-box suite drives a server process from outside and imports
+# nothing from src/, so it has none of the unit tests' preload. Its own
+# preload fails a test whenever the server sent a fake of an outside service
+# a request the real service would refuse (harness/contract.ts).
 [test]
+preload = ["./harness/preload.ts"]

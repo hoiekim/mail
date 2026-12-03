@@ -8,7 +8,7 @@ import { CLIENT_DIR, DOMAIN, POSTGRES, REPO_ROOT, SERVER_BINARY, STREAM_LOGS } f
 import { ApiClient, type ClientOptions } from "./client";
 import { freePorts, sleep } from "./net";
 import { createTestDatabase, type TestDatabase } from "./postgres";
-import { startAlarmStub, startMailgunStub, type AlarmStub, type MailgunStub } from "./stubs";
+import { acceptMailgunKey, startAlarmStub, startMailgunStub, type AlarmStub, type MailgunStub } from "./stubs";
 import { generateCertificate, type TestCertificate } from "./tls";
 import { seedAdmin } from "./fixtures";
 
@@ -227,6 +227,8 @@ const buildEnv = (
     env.SSL_CERTIFICATE_KEY = certificate.keyPath;
   }
   Object.assign(env, options.env ?? {});
+  // Mailgun takes the key of the account it serves: the stub this server is pointed at takes this server's key.
+  acceptMailgunKey(env.MAILGUN_URL, env.MAILGUN_KEY);
   return Object.fromEntries(
     Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined)
   );
@@ -304,6 +306,7 @@ export const startServer = async (options: ServerOptions = {}): Promise<TestServ
         Object.entries(next).filter((entry): entry is [string, string] => entry[1] !== undefined)
       );
       server.env = env;
+      acceptMailgunKey(env.MAILGUN_URL, env.MAILGUN_KEY);
       child = await launch({ env, cwd, url, startupTimeoutMs, output });
     },
     stop: async () => {

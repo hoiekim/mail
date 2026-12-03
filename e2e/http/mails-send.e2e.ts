@@ -113,6 +113,10 @@ describe("POST /api/mails/send — the answer and the Mailgun request", () => {
     expect(requests()[0]!.path).toBe("/v3/mail.test/messages");
   });
 
+  // NOTE: Mailgun refuses a message with neither html nor text (400 "Need at least
+  // one of 'text', 'html', 'amp-html' or 'template' parameters specified"), so in
+  // production such a send fails. The stub lets it through as a known server
+  // issue (harness/stubs.ts, NO_BODY_LET_THROUGH).
   test("subject defaults to No Subject; an empty body sends neither html nor text", async () => {
     await send({ sender: "box", to: "friend@remote.example" });
     expect(requests()[0]!.fields).toEqual({ from: [box.address()], to: ["friend@remote.example"], subject: ["No Subject"] });

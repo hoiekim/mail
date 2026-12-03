@@ -1,19 +1,19 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import crypto from "crypto";
-import fs from "fs";
-import os from "os";
-import path from "path";
 import webPush from "web-push";
 import {
   ADMIN_PASSWORD,
   adminUser,
   bootExpectingExit,
   createUser,
+  decryptPush,
   deliverMail,
-  generateCertificate,
   missingId,
+  newPushSubscriber,
   rawHttp,
+  startPushService,
+  waitFor,
   type ApiClient,
+  type PushSubscriber,
   type TestServer,
   type TestUser,
 } from "../harness";
@@ -761,6 +761,90 @@ describe("DELETE /api/push/subscribe/:id", () => {
 });
 
 describe("sending a push", () => {
+  // Push is on only with a VAPID pair. The fake push services answer over
+  // plain HTTP: the server's push client trusts no test certificate.
+  let pushing: TestServer;
+  beforeAll(async () => {
+    pushing = await startServer({
+      env: { PUSH_VAPID_PUBLIC_KEY: vapid.publicKey, PUSH_VAPID_PRIVATE_KEY: vapid.privateKey },
+    });
+  }, 90_000);
+
+  afterAll(async () => {
+    await pushing?.stop();
+  });
+
+  /**
+   * Subscribes `user` at `endpoint` as a browser would. Written to the table
+   * directly: the subscribe route takes only a public https name.
+   */
+  const subscribe = async (user: TestUser, endpoint: string, subscriber: PushSubscriber = newPushSubscriber()) => {
+    const [row] = await pushing.db.query(
+      "INSERT INTO push_subscriptions (user_id, endpoint, keys_p256dh, keys_auth) VALUES ($1, $2, $3, $4) RETURNING push_subscription_id",
+      [user.id, endpoint, subscriber.p256dh, subscriber.auth]
+    );
+    return { id: row.push_subscription_id as string, subscriber };
+  };
+
+  const mailTo = async (user: TestUser) => {
+    const recipient = `hello@${user.username}.${pushing.domain}`;
+    const delivered = await deliverMail(pushing, {
+      from: "someone@remote.example",
+      to: [recipient],
+      data: `From: someone@remote.example\r\nTo: ${recipient}\r\nSubject: hi\r\n\r\nhello\r\n`,
+    });
+    expect(delivered.accepted).toBe(true);
+  };
+
+  test("a new mail is pushed: encrypted to the subscription, signed for its push service", async () => {
+    const service = startPushService({ vapidPublicKey: vapid.publicKey });
+    try {
+      const carol = await createUser(pushing, "carol");
+      const { id, subscriber } = await subscribe(carol, `${service.url}/push`);
+      const before = Math.floor(Date.now() / 1000);
+      await mailTo(carol);
+      await waitFor(() => service.requests.length > 0, { what: "a push" });
+
+      expect(service.requests).toHaveLength(1);
+      const push = service.requests[0]!;
+      const header = (name: string) => push.headers.get(name);
+      expect({ method: push.method, path: push.path }).toEqual({ method: "POST", path: "/push" });
+      expect({
+        ttl: header("ttl"),
+        contentType: header("content-type"),
+        contentEncoding: header("content-encoding"),
+        urgency: header("urgency"),
+      }).toEqual({
+        ttl: "2419200",
+        contentType: "application/octet-stream",
+        contentEncoding: "aes128gcm",
+        urgency: "normal",
+      });
+
+      // RFC 8292: a token for the push service's origin, from the server's key.
+      const [, token, key] = /^vapid t=([^,]+), k=(.+)$/.exec(header("authorization") ?? "")!;
+      expect(key).toBe(vapid.publicKey);
+      const [head, claims] = token!
+        .split(".")
+        .slice(0, 2)
+        .map((part) => JSON.parse(Buffer.from(part, "base64url").toString("utf8")));
+      expect(head).toEqual({ typ: "JWT", alg: "ES256" });
+      expect(claims).toEqual({ aud: service.url, exp: expect.any(Number), sub: `mailto:admin@${pushing.domain}` });
+      expect(claims.exp - before).toBeGreaterThanOrEqual(12 * 60 * 60 - 1);
+      expect(claims.exp - before).toBeLessThanOrEqual(12 * 60 * 60 + 60);
+
+      // What the browser reads once it decrypts the push.
+      expect(JSON.parse(decryptPush(push.body, subscriber))).toEqual({
+        title: "You have a new mail",
+        icon: "/icons/logo192.png",
+        badge_count: 1,
+        push_subscription_id: id,
+      });
+    } finally {
+      service.stop();
+    }
+  });
+
   test("a redirect from the push service is not followed", async () => {
     const inside: string[] = [];
     const internal = Bun.serve({
@@ -771,53 +855,20 @@ describe("sending a push", () => {
         return new Response("ok");
       },
     });
-    const pushed: string[] = [];
-    const redirect = async (request: Request) => {
-      pushed.push(new URL(request.url).protocol);
-      await request.arrayBuffer();
-      return new Response(null, { status: 307, headers: { Location: `http://127.0.0.1:${internal.port}/inside` } });
-    };
-    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "mail-e2e-push-"));
-    const certificate = await generateCertificate(dir);
-    const tls = { cert: Bun.file(certificate.certPath), key: Bun.file(certificate.keyPath) };
-    const secureService = Bun.serve({ port: 0, hostname: "127.0.0.1", tls, fetch: redirect });
-    const plainService = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: redirect });
-    const pushing = await startServer({
-      env: {
-        PUSH_VAPID_PUBLIC_KEY: vapid.publicKey,
-        PUSH_VAPID_PRIVATE_KEY: vapid.privateKey,
-        NODE_TLS_REJECT_UNAUTHORIZED: "0",
-      },
-    });
+    const service = startPushService({ vapidPublicKey: vapid.publicKey });
+    service.replyAlways(
+      () => new Response(null, { status: 307, headers: { Location: `http://127.0.0.1:${internal.port}/inside` } })
+    );
     try {
       const dave = await createUser(pushing, "dave");
-      // Written to the table directly: the subscribe route takes only a
-      // public https name. One endpoint each server's push client can reach.
-      for (const endpoint of [`https://127.0.0.1:${secureService.port}/push`, `http://127.0.0.1:${plainService.port}/push`]) {
-        const ecdh = crypto.createECDH("prime256v1");
-        ecdh.generateKeys();
-        await pushing.db.query(
-          "INSERT INTO push_subscriptions (user_id, endpoint, keys_p256dh, keys_auth) VALUES ($1, $2, $3, $4)",
-          [dave.id, endpoint, ecdh.getPublicKey().toString("base64url"), crypto.randomBytes(16).toString("base64url")]
-        );
-      }
-      const recipient = `hello@${dave.username}.${pushing.domain}`;
-      const delivered = await deliverMail(pushing, {
-        from: "someone@remote.example",
-        to: [recipient],
-        data: `From: someone@remote.example\r\nTo: ${recipient}\r\nSubject: hi\r\n\r\nhello\r\n`,
-      });
-      expect(delivered.accepted).toBe(true);
-      for (let i = 0; i < 200 && pushed.length === 0; i++) await Bun.sleep(50);
-      expect(pushed.length).toBeGreaterThan(0);
+      await subscribe(dave, `${service.url}/push`);
+      await mailTo(dave);
+      await waitFor(() => service.requests.length > 0, { what: "a push" });
       await Bun.sleep(1000);
       expect(inside).toEqual([]);
     } finally {
-      await pushing.stop();
-      secureService.stop(true);
-      plainService.stop(true);
+      service.stop();
       internal.stop(true);
-      await fs.promises.rm(dir, { recursive: true, force: true });
     }
-  }, 90_000);
+  });
 });

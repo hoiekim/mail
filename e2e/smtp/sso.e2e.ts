@@ -1,5 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { ADMIN_PASSWORD, createUser, type TestServer, type TestUser } from "../harness";
+import { reportViolation } from "../harness/contract";
+import { oidcRefusal, type OidcEndpoint } from "../harness/issuer";
 import { proxyLine } from "../harness/smtp";
 import { bootAll, closeClients, crlf, ehloReply, open, uniqueName, type Listener } from "./support";
 
@@ -12,8 +14,15 @@ const CLIENT_SECRET = "test_client_secret_not_real";
 interface IntrospectionCall {
   token: string | null;
   authorization: string | null;
+  contentType: string | null;
+  accept: string | null;
   realIp: string | null;
 }
+
+const PROVIDER_ENDPOINTS: Record<string, OidcEndpoint> = {
+  "/.well-known/openid-configuration": "discovery",
+  "/introspect": "introspection",
+};
 
 const startProvider = () => {
   const calls: IntrospectionCall[] = [];
@@ -24,6 +33,19 @@ const startProvider = () => {
     hostname: "127.0.0.1",
     fetch: async (req): Promise<Response> => {
       const { pathname } = new URL(req.url);
+      const form = new URLSearchParams(req.method === "POST" ? await req.text() : "");
+      // A request a real provider would refuse gets its error (harness/issuer.ts `oidcRefusal`).
+      const endpoint = PROVIDER_ENDPOINTS[pathname];
+      const client = { id: CLIENT_ID, secret: CLIENT_SECRET };
+      const refused = endpoint && oidcRefusal(endpoint, { method: req.method, headers: req.headers, form }, client);
+      if (refused) {
+        reportViolation({
+          service: "OpenID provider",
+          request: `${req.method} ${pathname}`,
+          problems: [refused.problem],
+        });
+        return refused.answer;
+      }
       if (pathname === "/.well-known/openid-configuration") {
         return Response.json({
           issuer,
@@ -33,9 +55,15 @@ const startProvider = () => {
           introspection_endpoint: `${issuer}/introspect`,
         });
       }
-      if (pathname === "/introspect" && req.method === "POST") {
-        const token = new URLSearchParams(await req.text()).get("token");
-        calls.push({ token, authorization: req.headers.get("authorization"), realIp: req.headers.get("x-real-ip") });
+      if (pathname === "/introspect") {
+        const token = form.get("token");
+        calls.push({
+          token,
+          authorization: req.headers.get("authorization"),
+          contentType: req.headers.get("content-type"),
+          accept: req.headers.get("accept"),
+          realIp: req.headers.get("x-real-ip"),
+        });
         return (answers.get(token ?? "") ?? (() => Response.json({ active: false })))();
       }
       return new Response("not found", { status: 404 });
@@ -123,6 +151,8 @@ describe("single sign-on without local passwords", () => {
       {
         token: "app-password-1",
         authorization: `Basic ${Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString("base64")}`,
+        contentType: "application/x-www-form-urlencoded",
+        accept: "application/json",
         realIp: address,
       },
     ]);
