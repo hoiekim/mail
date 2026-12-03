@@ -1,5 +1,5 @@
 import { describe, it, expect } from "bun:test";
-import { ReplyData } from "common";
+import { ReplyData } from "client/common";
 import {
   EMPTY_ORIGINAL_META,
   wrapQuoteHtml,

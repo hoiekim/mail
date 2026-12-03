@@ -11,7 +11,7 @@ import {
   afterEach
 } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
-import { Account, SignedUser } from "common";
+import { Account, SignedUser } from "client/common";
 import { Category, call, queryClient } from "client";
 
 // Re-entering search while already searching used to re-park the live

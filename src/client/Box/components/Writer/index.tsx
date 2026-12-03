@@ -15,7 +15,7 @@ import {
   BodyGetResponse,
   SendMailPostBody,
   SendMailPostResponse
-} from "common";
+} from "client/common";
 
 import {
   Context,

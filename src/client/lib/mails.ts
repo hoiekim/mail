@@ -1,4 +1,4 @@
-import { MailHeaderData } from "common";
+import { MailHeaderData } from "client/common";
 import { Category } from "client";
 import { isOnDomains } from "./domains";
 

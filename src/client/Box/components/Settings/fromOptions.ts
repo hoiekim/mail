@@ -1,4 +1,4 @@
-import { AccountsGetResponse } from "common";
+import { AccountsGetResponse } from "client/common";
 import { isOnDomains } from "client";
 
 /**

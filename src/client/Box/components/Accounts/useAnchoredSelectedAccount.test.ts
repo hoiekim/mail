@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
-import { Account } from "common";
+import { Account } from "client/common";
 import { Category } from "client";
 import { AccountLists } from "./selectableAccounts";
 

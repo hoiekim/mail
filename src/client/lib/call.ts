@@ -1,4 +1,4 @@
-import { ApiResponse } from "common";
+import { ApiResponse } from "client/common";
 
 const call = async <T = unknown>(path: string, options?: RequestInit): Promise<ApiResponse<T>> => {
   const method = options?.method || "GET";

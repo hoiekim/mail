@@ -1,4 +1,4 @@
-import { ReplyData } from "common";
+import { ReplyData } from "client/common";
 import { getDateForMailHeader } from "client/lib/formatters";
 
 export interface OriginalMessage {

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "bun:test";
-import { Account, MailHeaderData } from "common";
+import { Account, MailHeaderData } from "client/common";
 import { Category } from "client";
 import {
   accountCountForCategory,

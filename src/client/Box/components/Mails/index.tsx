@@ -20,7 +20,7 @@ import {
   MailDeleteResponse,
   SpamMarkPostBody,
   SpamMarkPostResponse
-} from "common";
+} from "client/common";
 
 import {
   MailHeader,

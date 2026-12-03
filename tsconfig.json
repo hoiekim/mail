@@ -21,9 +21,7 @@
     "baseUrl": "./src",
     "paths": {
       "client": ["./client"],
-      "client/*": ["./client/*"],
-      "common": ["./common"],
-      "common/*": ["./common/*"]
+      "client/*": ["./client/*"]
     },
     "types": ["bun-types"]
   },

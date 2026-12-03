@@ -1,5 +1,5 @@
 import { describe, it, expect } from "bun:test";
-import { MailHeaderData } from "common";
+import { MailHeaderData } from "client/common";
 import {
   pendingReadCount,
   trackMarkRead,

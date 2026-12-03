@@ -1,4 +1,4 @@
-import { Account } from "common";
+import { Account } from "client/common";
 
 export const mergeSavedAccounts = (
   received: Account[],

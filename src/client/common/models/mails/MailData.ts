@@ -1,4 +1,4 @@
-import { getRandomId, DateString } from "common";
+import { getRandomId, DateString } from "client/common";
 import { AttachmentType, MailAddressType } from "./Mail";
 import { Insight } from "./Insight";
 import { Model } from "../Model";

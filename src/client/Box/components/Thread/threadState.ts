@@ -1,5 +1,5 @@
 import { QueryClient } from "react-query";
-import { MailHeaderData } from "common";
+import { MailHeaderData } from "client/common";
 import { accountsQueryUrl } from "client/Box/components/Accounts";
 import { restoreListPaging, snapshotListPaging } from "../Mails/listPages";
 

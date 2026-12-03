@@ -27,23 +27,23 @@ src/
 ├── client/           # React frontend
 │   ├── Box/          # Main email UI components
 │   ├── ErrorBoundary/ # Error handling
+│   ├── common/       # Models and the API's types
+│   │   ├── models/   # Data models
+│   │   └── api.ts    # API request and response types
 │   ├── lib/          # Client utilities
 │   └── App.tsx       # Root component
-├── server/           # Backend in Rust (see "The server" below)
-│   ├── src/
-│   │   ├── http/     # HTTP server + API routes
-│   │   │   └── routes/ # API endpoints
-│   │   ├── imap/     # IMAP server implementation
-│   │   ├── smtp/     # SMTP server
-│   │   ├── mails/    # Mail processing utilities
-│   │   ├── postgres/ # Database layer
-│   │   ├── spam/     # Spam classification (rules + Naive Bayes)
-│   │   └── main.rs   # Server entry point
-│   ├── tests/        # Integration tests and golden fixtures
-│   └── schema.json   # The database schema
-└── common/           # Shared code
-    ├── models/       # Data models
-    └── api.ts        # API request and response types
+└── server/           # Backend in Rust (see "The server" below)
+    ├── src/
+    │   ├── http/     # HTTP server + API routes
+    │   │   └── routes/ # API endpoints
+    │   ├── imap/     # IMAP server implementation
+    │   ├── smtp/     # SMTP server
+    │   ├── mails/    # Mail processing utilities
+    │   ├── postgres/ # Database layer
+    │   ├── spam/     # Spam classification (rules + Naive Bayes)
+    │   └── main.rs   # Server entry point
+    ├── tests/        # Integration tests and golden fixtures
+    └── schema.json   # The database schema
 scripts/              # The account script (user.ts, lib/) and the e2e runner
 e2e/                  # Black-box suite, run against the server
 ```
@@ -106,7 +106,7 @@ pub async fn get_domain(_req: &mut HttpRequest) -> anyhow::Result<Reply> {
 
 ### Response Format
 
-The shape the client reads (`src/common/api.ts`):
+The shape the client reads (`src/client/common/api.ts`):
 
 ```typescript
 interface ApiResponse<T> {
@@ -698,7 +698,7 @@ The image's Bun stage (`oven/bun:<version>`) and CI use one Bun release. Keep th
 
 1. Write the handler in `src/server/src/http/routes/<domain>.rs` (or its directory)
 2. Add `Route::new(method, path, handler)` to that router's route list
-3. Add the response type the client reads to `src/common/api.ts`
+3. Add the response type the client reads to `src/client/common/api.ts`
 
 ### Adding IMAP Commands
 

@@ -2,7 +2,7 @@
 
 - `src`: Source code
   - `src/client`: React components. Subdirectories follow mounting order.
-  - `src/common`: TypeScript shared by the client and the scripts: models and the API's request and response types.
+    - `src/client/common`: The client's models and the API's request and response types.
   - `src/server`: The backend server, in Rust (see `src/server/README.md`)
     - `src/server/src/http`: HTTP server, request pipeline and API route handlers (`src/server/src/http/routes`).
     - `src/server/src/imap`: IMAP server implementation.

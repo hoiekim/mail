@@ -5,7 +5,7 @@ import {
   MailHeaderData,
   ReplyData,
   BodyGetResponse
-} from "common";
+} from "client/common";
 import {
   Category,
   Context,

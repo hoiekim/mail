@@ -8,7 +8,7 @@ import {
   afterEach
 } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
-import { Account } from "common";
+import { Account } from "client/common";
 import { Category, call } from "client";
 import path from "path";
 

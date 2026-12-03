@@ -1,5 +1,5 @@
 import { describe, it, expect } from "bun:test";
-import { Account } from "common";
+import { Account } from "client/common";
 import { mergeSavedAccounts } from "./savedAccounts";
 
 const makeAccount = (

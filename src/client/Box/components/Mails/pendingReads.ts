@@ -5,7 +5,7 @@
  * putting the unread copy back until the next refetch.
  */
 
-import { MailHeaderData } from "common";
+import { MailHeaderData } from "client/common";
 
 /** When each mark-read request succeeded; null while it is in flight. */
 const marks = new Map<string, number | null>();

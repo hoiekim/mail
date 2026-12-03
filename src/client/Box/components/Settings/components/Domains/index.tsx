@@ -1,7 +1,7 @@
 import { useContext, useState, KeyboardEventHandler } from "react";
 import { useMutation, useQuery } from "react-query";
 
-import { DomainEntry, DomainClaimEntry, DomainsGetResponse } from "common";
+import { DomainEntry, DomainClaimEntry, DomainsGetResponse } from "client/common";
 import { Context, call, queryClient, useIsOnline } from "client";
 
 import "../Allowlist/index.scss";

@@ -1,4 +1,4 @@
-import { MailHeaderData } from "common";
+import { MailHeaderData } from "client/common";
 
 export interface CacheCatalogEntry {
   /** Stable identifier — for debugging and the Phase 2 service worker. */

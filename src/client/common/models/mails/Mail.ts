@@ -1,4 +1,4 @@
-import { DateString, getRandomId } from "common";
+import { DateString, getRandomId } from "client/common";
 import { Insight } from "./Insight";
 import { Model } from "../Model";
 

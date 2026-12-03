@@ -1,6 +1,6 @@
 import { describe, it, expect } from "bun:test";
 import { QueryClient } from "react-query";
-import { MailHeaderData } from "common";
+import { MailHeaderData } from "client/common";
 import { call } from "client";
 import { fetchList, fetchNextListPage, snapshotListPaging } from "../Mails/listPages";
 import {

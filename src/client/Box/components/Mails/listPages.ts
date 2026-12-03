@@ -7,8 +7,8 @@
  * loaded, so it refreshes the list without shrinking it.
  */
 
-import { MailHeaderData } from "common";
-import type { AccountsGetResponse, HeadersPageGetResponse } from "common";
+import { MailHeaderData } from "client/common";
+import type { AccountsGetResponse, HeadersPageGetResponse } from "client/common";
 import { Category, call } from "client";
 import { queryClient } from "../../../lib/queryClient";
 import { withoutPendingDeletes } from "./pendingDeletes";

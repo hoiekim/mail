@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto";
 import { describe, it, expect, beforeEach } from "bun:test";
-import { MailHeaderData } from "common";
+import { MailHeaderData } from "client/common";
 import { queryClient } from "./queryClient";
 import {
   hydrateQueryCache,

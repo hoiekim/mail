@@ -3,7 +3,7 @@ import {
   MailAddressType,
   MailHeaderData,
   AccountsGetResponse
-} from "common";
+} from "client/common";
 import { Category } from "client";
 
 export type AccountsBucket = "received" | "sent" | "spam";

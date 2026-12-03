@@ -15,7 +15,7 @@ import {
   SpamMarkPostBody,
   SpamMarkPostResponse,
   ThreadGetResponse
-} from "common";
+} from "client/common";
 import {
   Context,
   call,

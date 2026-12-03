@@ -1,4 +1,4 @@
-import { WithRequired } from "common";
+import { WithRequired } from "client/common";
 import { Model } from "../Model";
 
 export class Account extends Model<Account> {

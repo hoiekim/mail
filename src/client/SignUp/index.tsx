@@ -11,7 +11,7 @@ import {
   ApiResponse,
   SetInfoPostResponse,
   TokenPostResponse
-} from "common";
+} from "client/common";
 import { Context, call, getSignInMode } from "client";
 
 import { copyFor, statusFor, SignUpMode } from "./messages";

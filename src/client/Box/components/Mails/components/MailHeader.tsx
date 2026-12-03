@@ -3,7 +3,7 @@ import { getDateForMailHeader, onKeyboardActivate, Density } from "client";
 import {
   MailAddressType,
   MailHeaderData
-} from "common";
+} from "client/common";
 
 export interface MailHeaderProps extends Omit<
   ComponentProps<"div">,

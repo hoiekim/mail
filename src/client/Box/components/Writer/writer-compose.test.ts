@@ -7,7 +7,7 @@ import {
   beforeEach
 } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
-import { ReplyData } from "common";
+import { ReplyData } from "client/common";
 
 // Compose behavior (design doc §7): pre-filled From, labeled Cc/Bcc,
 // Discard, formatting toolbar, placeholder copy, editable/removable quote.

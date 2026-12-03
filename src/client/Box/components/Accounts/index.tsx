@@ -29,7 +29,7 @@ import {
   AccountsGetResponse,
   LoginDeleteResponse,
   SearchAccountsGetResponse
-} from "common";
+} from "client/common";
 import {
   Context,
   Category,

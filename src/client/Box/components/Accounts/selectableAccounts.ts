@@ -1,4 +1,4 @@
-import { Account } from "common";
+import { Account } from "client/common";
 import { Category } from "client";
 import { mergeSavedAccounts } from "./savedAccounts";
 

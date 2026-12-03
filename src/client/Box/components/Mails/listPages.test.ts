@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
-import { MailHeaderData, AccountsGetResponse } from "common";
+import { MailHeaderData, AccountsGetResponse } from "client/common";
 import { call } from "client";
 import { queryClient } from "../../../lib/queryClient";
 import { Category } from "client";

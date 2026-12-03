@@ -1,4 +1,4 @@
-import { MailHeaderData } from "common";
+import { MailHeaderData } from "client/common";
 import { isOnDomains } from "client";
 import {
   IsOwnAddress,
@@ -8,7 +8,7 @@ import {
   linkedIds,
   matchesBySubject,
   normalizeSubject
-} from "common";
+} from "client/common";
 
 /**
  * One row of a folder list: the messages of one conversation that are in

@@ -1,4 +1,4 @@
-import { WithRequired, getRandomId, DateString } from "common";
+import { WithRequired, getRandomId, DateString } from "client/common";
 import { Model } from "../Model";
 
 export interface UserType {
