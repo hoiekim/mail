@@ -44,6 +44,7 @@ import {
   useFeedback
 } from "client";
 import { MailsSynchronizer } from "client/Box";
+import { idbClearDraftAttachments } from "client/lib/idbStore";
 import {
   accountsForCategory,
   categoryForAccount
@@ -583,9 +584,11 @@ const Accounts = ({
         "initialContent",
         "originalMessage",
         "originalMessageMeta",
+        "attachmentNames",
         "isCcOpen",
         "push_subscription_id"
       ].forEach((key) => localStorage.removeItem(key));
+      await idbClearDraftAttachments();
       setUserInfo(undefined);
       setSelectedAccount("");
       // A single sign-on session ends at the provider too, which sends the

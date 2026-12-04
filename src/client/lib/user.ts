@@ -1,7 +1,7 @@
 import { LoginGetResponse } from "client/common";
 import { call } from "./call";
 import { getLocalStorageItem, setLocalStorageItem } from "./cache";
-import { idbClearQueries } from "./idbStore";
+import { idbClearDraftAttachments, idbClearQueries } from "./idbStore";
 
 export type SignInMode = LoginGetResponse["sso"];
 
@@ -27,6 +27,8 @@ export const callUser = () =>
         // query cache too so hydration can't seed a stale-schema response.
         // Awaited so the purge completes before mountApp's hydrate reads it.
         await idbClearQueries();
+        // The draft went with localStorage; its files go with it.
+        await idbClearDraftAttachments();
         setLocalStorageItem("app", app);
       }
     }

@@ -197,6 +197,25 @@
     white-space: normal;
   }
 
+  .writer-notice {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin: 0.5rem 0 0;
+    padding: 0.5rem 0.75rem;
+    border-left: 3px solid var(--orange);
+    border-radius: 4px;
+    background-color: var(--surfaceRaised);
+    color: var(--textBrighter);
+    font-size: 14px;
+    white-space: normal;
+
+    span {
+      flex: 1;
+      overflow-wrap: anywhere;
+    }
+  }
+
   .writer-body {
     display: flex;
     flex-direction: column;
