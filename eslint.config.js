@@ -3,6 +3,15 @@ import tsParser from "@typescript-eslint/parser";
 import tsPlugin from "@typescript-eslint/eslint-plugin";
 import globals from "globals";
 
+// tsconfig's bun-types declare Node's globals for every file, so TypeScript
+// accepts them in browser code; this list is what refuses them.
+const nodeOnlyGlobals = Object.keys(globals.node)
+  .filter((name) => !(name in globals.browser))
+  .map((name) => ({
+    name,
+    message: "The web client runs in the browser, which has no Node globals.",
+  }));
+
 export default [
   {
     files: ["src/**/*.ts", "src/**/*.tsx"],
@@ -12,10 +21,7 @@ export default [
         ecmaVersion: "latest",
         sourceType: "module",
       },
-      globals: {
-        ...globals.browser,
-        ...globals.node,
-      },
+      globals: globals.browser,
     },
     plugins: {
       "@typescript-eslint": tsPlugin,
@@ -31,6 +37,7 @@ export default [
       // Disable base rules that conflict with TypeScript
       "no-unused-vars": "off",
       "no-undef": "off", // TypeScript handles this
+      "no-restricted-globals": ["error", ...nodeOnlyGlobals],
 
       // From eslint:recommended but applicable
       "no-extra-boolean-cast": "error",
@@ -41,6 +48,16 @@ export default [
       // Helpful rules
       "no-console": "off", // Allow console
       "prefer-const": "error",
+    },
+  },
+  {
+    // Tests run under Bun.
+    files: ["src/**/*.test.ts", "src/**/*.test.tsx"],
+    languageOptions: {
+      globals: globals.node,
+    },
+    rules: {
+      "no-restricted-globals": "off",
     },
   },
   {
