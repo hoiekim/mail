@@ -24,7 +24,7 @@ beforeAll(async () => {
   server = await startServer();
   owner = await newMailbox(server, "owner");
   viewer = await newMailbox(server, "viewer");
-  // The operator vouches for the domain, as `bun run user add-domain` does.
+  // The operator vouches for the domain, as `mail-server user add-domain` does.
   await giveDomains(server, owner.id, [SHARED]);
   writeAttachment(server, ATTACHMENT_ID, "the shared file");
   shared = await owner.mail({

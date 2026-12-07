@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { SERVER_BINARY } from "./config";
 import type { TestServer } from "./server";
 
 /** A bcrypt digest the server verifies; cost 4 keeps a test run fast. */
@@ -41,7 +42,7 @@ export const createUser = async (
 };
 
 /**
- * Makes `userId` the owner of each of `domains`, as `bun run user add-domain`
+ * Makes `userId` the owner of each of `domains`, as `mail-server user add-domain`
  * does. A name someone already owns stays theirs.
  */
 export const giveDomains = async (server: TestServer, userId: string, domains: string[]) => {
@@ -51,6 +52,33 @@ export const giveDomains = async (server: TestServer, userId: string, domains: s
       [domain.toLowerCase(), userId]
     );
   }
+};
+
+/** What one run of `mail-server user …` answered. */
+export interface UserCommandResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+}
+
+/**
+ * Runs `mail-server user <args>` as an operator does next to a running server:
+ * the same binary, settings and database, and `input` piped to it. Only
+ * errors are logged, so standard output carries the command's answer alone.
+ */
+export const runUserCommand = async (server: TestServer, args: string[], input = ""): Promise<UserCommandResult> => {
+  const child = Bun.spawn([SERVER_BINARY, "user", ...args], {
+    env: { ...server.env, LOG_LEVEL: "error" },
+    stdin: new TextEncoder().encode(input),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  return { exitCode, stdout, stderr };
 };
 
 /**

@@ -100,7 +100,7 @@ describe("SECRET", () => {
 });
 
 describe("accounts at boot", () => {
-  // An operator creates accounts with `bun run user` (or single sign-on does);
+  // An operator creates accounts with `mail-server user` (or single sign-on does);
   // the server itself seeds none, and ADMIN_PASSWORD, ADMIN_PASSWORD_RESET and
   // ADMIN_RO_PASSWORD are not read.
   test("a first boot creates no account, whatever ADMIN_* say", async () => {

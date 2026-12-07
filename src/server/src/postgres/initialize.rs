@@ -109,10 +109,9 @@ pub async fn boot_maintenance(cancel: CancellationToken) {
     }
 }
 
-/// Brings the domain rows to what this version expects, as the account
-/// script's `initializeDomains` (`scripts/lib/initialize.ts`) also does. No
-/// account is created here: an operator creates accounts with `bun run user`,
-/// or single sign-on does.
+/// Brings the domain rows to what this version expects, at every boot and
+/// before every `mail-server user` command. No account is created here: an
+/// operator creates accounts with `mail-server user`, or single sign-on does.
 ///
 /// Every boot gives each account that has none its own name under the served
 /// zone (idempotent; a taken name stays with its owner), and warns while no
@@ -138,7 +137,7 @@ pub async fn initialize_domains() -> Result<()> {
     if find_domain(&zone).await?.is_none() {
         logger::warn(
             format!(
-                "[CONFIG WARNING] No account owns {zone}, so mail to *@{zone} is refused.\n  Give it to an account with: bun run user add-domain <username> {zone}\n  (from the built files, as in the Docker image: bun ./build/cli/user.js add-domain <username> {zone})"
+                "[CONFIG WARNING] No account owns {zone}, so mail to *@{zone} is refused.\n  Give it to an account with: mail-server user add-domain <username> {zone}\n  (in development: bun --env-file=.env.local run user add-domain <username> {zone})"
             ),
             json!({}),
         );
