@@ -379,7 +379,7 @@ mod tests {
         values.contains(&Param::from(true))
     }
 
-    // build_mailbox_uid_query — 596-collision regression pin (#725)
+    // build_mailbox_uid_query — the mailbox counter row's seed and key
 
     #[test]
     fn mailbox_seed_does_not_carry_the_sent_column() {

@@ -1014,7 +1014,7 @@ mod tests {
         );
     }
 
-    // Store::store_mail — what the destination box decides (#725)
+    // Store::store_mail — what the destination box decides
 
     fn mail() -> Mail {
         Mail { message_id: "m-1".to_string(), subject: "s".to_string(), uid: MailUid { domain: 7, account: 3 }, ..Mail::default() }
@@ -1142,7 +1142,7 @@ mod tests {
         assert_eq!(boxes, ["INBOX", "Drafts", "Junk", "Starred", "Trash", "Archive"]);
     }
 
-    // Store::list_mailbox_entries — subscription state for LSUB (#688)
+    // Store::list_mailbox_entries — subscription state for LSUB
 
     #[tokio::test]
     async fn carries_each_user_mailboxs_subscribed_column_through() {
@@ -1186,7 +1186,7 @@ mod tests {
         ]);
     }
 
-    // simplify_criterion — NOT/OR operand normalisation (regression for #551)
+    // simplify_criterion — NOT/OR operand normalisation
 
     fn text(key: TextKey, value: &str) -> SimplifiedCriterion {
         SimplifiedCriterion::text(key, value)
@@ -1296,7 +1296,7 @@ mod tests {
         }
     }
 
-    // simplify_criterion — unexpressible criteria are preserved, not dropped (#672)
+    // simplify_criterion — unexpressible criteria are preserved, not dropped
 
     #[test]
     fn preserves_keyword_and_unkeyword_as_a_bare_type() {
@@ -1348,7 +1348,7 @@ mod tests {
         assert_eq!(uid, None);
     }
 
-    // Store::get_messages — replyTo mapping (#667)
+    // Store::get_messages — replyTo mapping
 
     fn model(fields: &[&str], row: Value) -> PartialMailModel {
         PartialMailModel::from_value(fields, &row).expect("the row is valid")
@@ -1555,8 +1555,7 @@ mod tests {
         assert_eq!(trace[0].values[1..4], [Param::from("mailbox"), Param::from("Trash"), Param::from(false)]);
     }
 
-    // Store::mailbox_exists (#595): it propagates transient errors (#601) and
-    // is case-insensitive for INBOX (#600)
+    // Store::mailbox_exists — propagates transient errors, case-insensitive for INBOX
 
     fn listing() -> Vec<crate::postgres::DbResult<crate::postgres::repositories::mails::table::Rows>> {
         vec![no_rows(), addresses(&["me@alice.example"]), rows(json!([mailbox_row("Archive", true)]))]

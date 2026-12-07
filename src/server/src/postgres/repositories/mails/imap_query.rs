@@ -1568,7 +1568,7 @@ mod tests {
         }
     }
 
-    // build_criterion_clause — NOT/OR SQL generation (regression for #551)
+    // build_criterion_clause — NOT/OR SQL generation
 
     #[test]
     fn not_wraps_the_inner_clause_instead_of_dropping_it() {
@@ -1645,7 +1645,7 @@ mod tests {
         }
     }
 
-    // build_criterion_clause — UID_SET ORs its ranges (#659)
+    // build_criterion_clause — UID_SET ORs its ranges
 
     #[test]
     fn renders_a_single_exact_element_without_an_or_wrapper() {
@@ -1700,7 +1700,7 @@ mod tests {
         assert!(values.is_empty());
     }
 
-    // build_criterion_clause — BODY/TEXT search the message body (#552)
+    // build_criterion_clause — BODY/TEXT search the message body
 
     #[test]
     fn body_matches_the_body_column_only() {
@@ -1738,7 +1738,7 @@ mod tests {
         }
     }
 
-    // build_criterion_clause — unexpressible criteria fail closed (#672)
+    // build_criterion_clause — unexpressible criteria fail closed
 
     fn header(field: &str, text: &str) -> SimplifiedCriterion {
         SimplifiedCriterion::Header { field: field.to_string(), text: text.to_string() }
@@ -1833,7 +1833,7 @@ mod tests {
         assert_eq!(clause(&SimplifiedCriterion::not(bare("ALL")), &mut Vec::new()), some("FALSE"));
     }
 
-    // build_criterion_clause — combinators don't orphan bound params (#672)
+    // build_criterion_clause — combinators don't orphan bound params
 
     fn seeded() -> Vec<Param> {
         params!["user-1", false]

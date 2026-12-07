@@ -1029,7 +1029,7 @@ mod tests {
         assert!(result.read);
     }
 
-    // build_flag_set_clause — empty/unknown-only STORE is a no-op (#671)
+    // build_flag_set_clause — empty/unknown-only STORE is a no-op
 
     #[test]
     fn returns_nothing_for_add_or_remove_with_an_empty_flag_list() {
@@ -1082,7 +1082,7 @@ mod tests {
         assert_eq!(StoreOperationType::parse("FLAGS.SILENT"), None);
     }
 
-    // set_mail_flags — no-op STORE skips the UPDATE (#671)
+    // set_mail_flags — no-op STORE skips the UPDATE
 
     fn flag_row(uid: i64, modseq: i64) -> Value {
         json!({ "mail_id": MAIL, "uid": uid, "read": true, "saved": false, "deleted": false, "draft": false, "answered": true, "modseq": modseq })
@@ -1207,7 +1207,7 @@ mod tests {
         assert_eq!(result, SetMailFlagsResult::default());
     }
 
-    // page_by_code_points reassembles the column exactly (#765)
+    // page_by_code_points reassembles the column exactly
 
     /// `SUBSTRING(col FROM offset FOR take)` over a string: 1-indexed,
     /// counting characters, empty once the offset is past the end.
