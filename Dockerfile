@@ -10,15 +10,14 @@ COPY src src
 COPY scripts scripts
 COPY public public
 COPY index.html ./
-# `bun test` checks .env.example against what the server, the account script
-# and the healthcheck read (scripts/env-example.test.ts).
+# `bun test` checks .env.example against what the server and the healthcheck
+# read (scripts/env-example.test.ts).
 COPY .env.example healthcheck.sh ./
 
 RUN bun install --frozen-lockfile
 RUN bun run typecheck
 RUN bun test
 RUN bun run build-client
-RUN bun run build-cli
 
 FROM rust:1.97.0-slim-trixie AS rust
 
@@ -45,11 +44,9 @@ RUN apt-get update \
 
 WORKDIR /app
 
+# Run bare, the binary is the server; `mail-server user …` manages accounts.
 COPY --from=rust /src/target/release/mail-server /usr/local/bin/mail-server
 COPY --from=bun /app/build/client ./build/client
-# The account script (`bun ./build/cli/user.js`) is the way to create accounts.
-COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
-COPY --from=bun /app/build/cli ./build/cli
 COPY healthcheck.sh ./healthcheck.sh
 
 EXPOSE 3004 25 465 587 143 993

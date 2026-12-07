@@ -36,6 +36,21 @@ paths depend on the working directory:
 `bun run start-server` and `bun run dev-server` run it from the repository
 root, so both resolve there.
 
+Run bare, the binary is the server. `mail-server user …` instead runs one
+account command on the same settings and database, and exits:
+
+```bash
+mail-server user create <username> [--email <address>] [--domain <name>]...
+mail-server user set-password <username>
+mail-server user add-domain <username> <domain>
+mail-server user disable <username>
+```
+
+It brings the schema to what the server expects first, as a boot does. The
+password is read without echo on a terminal and as the first line of standard
+input otherwise. From the repository root, `bun run user …` runs it through
+`cargo run` (`docs/how_to_setup.md` has the details).
+
 ## Docker
 
 `Dockerfile`, at the repository root, builds the server's image with the
@@ -48,8 +63,8 @@ docker build -t mail .
 It is the image production runs: working directory `/app`, ports 3004, 25,
 465, 587, 143 and 993, and attachments in `/app/attachments`. It runs as root,
 so an existing attachments volume, written as root, stays writable. Its Bun
-stage runs `bun run typecheck` and `bun test` and builds the web client and
-the account script. CD runs the Rust tests in a job of its own before it
+stage runs `bun run typecheck` and `bun test` and builds the web client; the
+final image has no Bun. CD runs the Rust tests in a job of its own before it
 builds the image.
 
 - **Configuration** comes from the process environment only: the server reads
@@ -61,8 +76,9 @@ builds the image.
 - **Stopping.** The server is PID 1 and shuts down on SIGTERM: HTTP drains for
   up to 10 s, then SMTP gives an open DATA up to 5 s. Give it more than
   Docker's 10 s default: `docker stop -t 20`, or `stop_grace_period: 20s`.
-- **Accounts.** Bun is in the image for the account script only:
-  `bun ./build/cli/user.js` (see `docs/how_to_setup.md`).
+- **Accounts.** `mail-server user …` (`/usr/local/bin/mail-server`, on the
+  `PATH`), for example `docker-compose exec mail mail-server user create alice`
+  (see `docs/how_to_setup.md`).
 
 ## Test
 
@@ -92,8 +108,7 @@ See `e2e/README.md` for what the black-box suite needs.
 `schema.json` is the DDL the server issues at boot: each table's
 `CREATE TABLE` and its columns (a boot adds the ones an existing table lacks),
 the search trigger, the indexes and the maintenance statements, with a hash
-for each half. It is edited by hand. This crate embeds it, and the account
-script (`scripts/user.ts`) applies the same file.
+for each half. It is edited by hand. This crate embeds it.
 
 A changed table (edit its `createSql` and its `columns` together) or search
 trigger needs a new 16-character `schemaHash` (`openssl rand -hex 8`): a

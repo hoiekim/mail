@@ -179,6 +179,24 @@ A session started before the upgrade keeps the cookie attributes it was issued
 with until it ends; `DELETE FROM sessions` ends them all now, which signs
 everyone out.
 
+### Upgrading from an image with `bun ./build/cli/user.js`
+
+Earlier images carried Bun and a separate account script, run as
+`bun ./build/cli/user.js …`. The image no longer has either: the account
+commands are part of the server binary, `mail-server user …`, with the same
+arguments, and a password is read the same way (see "5. Enjoy!"). Change any
+script or runbook that runs the old command:
+
+```
+docker-compose exec mail bun ./build/cli/user.js create alice   # before
+docker-compose exec mail mail-server user create alice          # now
+```
+
+The image's command is unchanged: run bare, `mail-server` starts the server.
+From source, `bun run user …` still runs the commands, now through `cargo run`,
+and no longer loads `.env.local` by itself: run it as
+`bun --env-file=.env.local run user …`, like `bun run dev`.
+
 ## 5. Enjoy!
 
 The server listens on port 3004. Serve it to browsers over HTTPS through a
@@ -194,36 +212,45 @@ its `Secure` session cookie, and Chrome keeps a `Secure` cookie that
 only.
 
 No account exists until you create one. Without single sign-on, create accounts
-with the user script, which reads the same environment as the server (the
-database settings and `EMAIL_DOMAIN`) and reads the password from standard
-input, never from the command line:
+with the server binary's `user` commands. Run bare, `mail-server` is the
+server; `mail-server user …` runs one command and exits. The commands read the
+same environment as the server (the database settings and `EMAIL_DOMAIN`) and
+read the password from standard input, never from the command line:
 
 ```
-bun run user create alice                       # alice receives *@alice.<EMAIL_DOMAIN>
-bun run user create alice --domain example.com  # ...and *@example.com too
-bun run user create bob --email bob@example.org # where bob's password resets go
-bun run user set-password alice                 # a new password, for a lost one
-bun run user add-domain alice example.org       # give an existing account a domain
-bun run user disable bob                        # end bob's password sign-in and sessions
+mail-server user create alice                       # alice receives *@alice.<EMAIL_DOMAIN>
+mail-server user create alice --domain example.com  # ...and *@example.com too
+mail-server user create bob --email bob@example.org # where bob's password resets go
+mail-server user set-password alice                 # a new password, for a lost one
+mail-server user add-domain alice example.org       # give an existing account a domain
+mail-server user disable bob                        # end bob's password sign-in and sessions
 ```
 
-In the Docker image, which carries only the built files, the same script is
-`bun ./build/cli/user.js`. With the `docker-compose.yml` setup, run it in the
-`mail` service, which has the server's environment and reaches its database;
-`exec` gives it a terminal, so a password is prompted for without echo:
+In the Docker image the binary is `/usr/local/bin/mail-server`, on the `PATH`.
+With the `docker-compose.yml` setup, run it in the `mail` service, which has
+the server's environment and reaches its database; `exec` gives it a
+terminal, so a password is prompted for without echo:
 
 ```
-docker-compose exec mail bun ./build/cli/user.js create alice
-docker-compose exec mail bun ./build/cli/user.js add-domain alice example.org
-printf '%s\n' "$PASSWORD" | docker-compose exec -T mail bun ./build/cli/user.js set-password alice
+docker-compose exec mail mail-server user create alice
+docker-compose exec mail mail-server user add-domain alice example.org
+printf '%s\n' "$PASSWORD" | docker-compose exec -T mail mail-server user set-password alice
 ```
 
 `-T` (no terminal) is for a piped password, as in the last line. With plain
 `docker`, use `docker exec -it <container> …` to type a password and
 `docker exec -i <container> …` to pipe one.
 
+From source, for development, `bun run user …` builds the server with
+`cargo run` and runs the same commands. Like `bun run dev`, it sees
+`.env.local` only when Bun is told to load it:
+
+```
+bun --env-file=.env.local run user create alice
+```
+
 `--domain` and `add-domain` assign a domain without the DNS check described
-below: run by the operator, the script vouches for it. That is how the account
+below: run by the operator, the command vouches for it. That is how the account
 that should receive the bare `*@<EMAIL_DOMAIN>` gets it. A domain someone else
 already owns is refused. `set-password` ends the account's web sessions, and
 its mail apps lose their connection at their next command.
@@ -319,8 +346,8 @@ bare `*@<EMAIL_DOMAIN>`, and offered a read-only `admin-ro` login through
    create the new tables and leave the previous version's working):
 
    ```
-   bun run user add-domain admin <EMAIL_DOMAIN>   # admin keeps receiving *@<EMAIL_DOMAIN>
-   bun run user disable admin-ro                  # retire the read-only login
+   mail-server user add-domain admin <EMAIL_DOMAIN>   # admin keeps receiving *@<EMAIL_DOMAIN>
+   mail-server user disable admin-ro                  # retire the read-only login
    ```
 
    With the `docker-compose.yml` setup, build the new image and run the
@@ -330,8 +357,8 @@ bare `*@<EMAIL_DOMAIN>`, and offered a read-only `admin-ro` login through
 
    ```
    docker-compose build mail
-   docker-compose run --rm mail bun ./build/cli/user.js add-domain admin <EMAIL_DOMAIN>
-   docker-compose run --rm mail bun ./build/cli/user.js disable admin-ro
+   docker-compose run --rm mail mail-server user add-domain admin <EMAIL_DOMAIN>
+   docker-compose run --rm mail mail-server user disable admin-ro
    ```
 
    A container started another way needs the server's `POSTGRES_*` settings
@@ -345,9 +372,8 @@ bare `*@<EMAIL_DOMAIN>`, and offered a read-only `admin-ro` login through
 4. Remove `ADMIN_PASSWORD` and `ADMIN_PASSWORD_RESET`.
 
 `admin` is an ordinary account from then on: it keeps its password, and resets
-it like any other account, or with `bun run user set-password admin`
-(`bun ./build/cli/user.js set-password admin` in the image). To give
-someone the access `admin-ro` had, give their account the viewer role on
+it like any other account, or with `mail-server user set-password admin`. To
+give someone the access `admin-ro` had, give their account the viewer role on
 `<EMAIL_DOMAIN>`. A session `admin-ro` signed in before the upgrade ends at its
 next request.
 

@@ -95,7 +95,7 @@ Required for full functionality:
 - `SECRET` — Signs session cookies; the server refuses to boot without a private one
 - `EMAIL_DOMAIN` — The served zone: each account receives mail at `*@<username>.<EMAIL_DOMAIN>`
 
-Accounts are created with `bun run user create <username>` (without single sign-on), or `bun ./build/cli/user.js create <username>` from the built files, as in the Docker image; nothing creates one at boot. `bun run build-cli` bundles that script.
+Without single sign-on, accounts are created with `mail-server user create <username>` (in the Docker image: `docker-compose exec mail mail-server user create <username>`), or from source with `bun --env-file=.env.local run user create <username>`, which runs the same command through `cargo run`; nothing creates one at boot.
 
 Optional:
 - `APP_HOSTNAME` — Server hostname for IMAP/SMTP TLS (falls back to `EMAIL_DOMAIN`)

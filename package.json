@@ -10,10 +10,9 @@
   "scripts": {
     "start": "bun run build && bun run start-server",
     "start-server": "./src/server/target/release/mail-server",
-    "build": "bun run build-server && bun run build-client && bun run build-cli",
+    "build": "bun run build-server && bun run build-client",
     "build-client": "bun vite build",
     "build-server": "cd src/server && cargo build --release --locked",
-    "build-cli": "bun build ./scripts/user.ts --target=bun --outfile=./build/cli/user.js",
     "dev": "bun run dev-client & bun run dev-server",
     "dev-client": "bun vite",
     "dev-server": "cd src/server && cargo build && cd ../.. && ./src/server/target/debug/mail-server",

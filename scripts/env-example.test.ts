@@ -3,17 +3,15 @@ import { existsSync, readdirSync, readFileSync, statSync } from "fs";
 import path from "path";
 import ts from "typescript";
 
-import { accountScriptSources } from "./sources";
-
 const REPO_ROOT = path.resolve(import.meta.dir, "..");
 
 /**
  * The two directions ask different questions, so they scan different trees.
  *
  * "Is every read documented?" is about the knobs an operator supplies to what
- * the image runs: the server, the web client it serves, and the account script,
- * which runs in the same container on the same environment. Any other script's
- * env surface has no business in a deployment's env file.
+ * the image runs: the server, its `mail-server user` commands included, and the
+ * web client it serves. A script's env surface has no business in a
+ * deployment's env file.
  *
  * "Is this entry dead?" is about whether anything at all reads the name, so it
  * spans every tree that ships or runs — including files at the repo root, which
@@ -499,9 +497,7 @@ const once = <T>(compute: () => T): (() => T) => {
 };
 
 const rustServer = once(scanRustServer);
-const deployedTypeScript = once(() =>
-  scanTypeScript([...typeScriptFilesUnder(DEPLOYED_TS_ROOTS), ...accountScriptSources()]),
-);
+const deployedTypeScript = once(() => scanTypeScript(typeScriptFilesUnder(DEPLOYED_TS_ROOTS)));
 const allTypeScript = once(() => scanTypeScript(typeScriptFilesUnder(ALL_TS_ROOTS)));
 
 const variables = (...sources: Iterable<string>[]): Set<string> =>
@@ -513,7 +509,7 @@ const documentedVariables = (): Set<string> => {
 };
 
 describe(".env.example", () => {
-  it("documents every variable the server, the web client and the account script read", () => {
+  it("documents every variable the server and the web client read", () => {
     const documented = documentedVariables();
     const read = variables(rustServer().read, deployedTypeScript().read);
     const undocumented = [...read].filter((name) => !documented.has(name)).sort();

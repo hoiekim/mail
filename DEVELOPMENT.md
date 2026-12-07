@@ -13,7 +13,10 @@ bun test                        # web client and scripts
 # Run development server (requires PostgreSQL; loads .env.local)
 bun --env-file=.env.local run dev
 
-# Build the release server, the web client and the account script
+# Create an account (the server's `mail-server user` commands, from source)
+bun --env-file=.env.local run user create alice
+
+# Build the release server and the web client
 bun run build
 
 # Build and start the release server
@@ -44,7 +47,7 @@ src/
     │   └── main.rs   # Server entry point
     ├── tests/        # Integration tests and golden fixtures
     └── schema.json   # The database schema
-scripts/              # The account script (user.ts, lib/) and the e2e runner
+scripts/              # The e2e runner, the coverage gate and the .env.example check
 e2e/                  # Black-box suite, run against the server
 ```
 
@@ -215,9 +218,9 @@ session cookies, password digests and attachment directory.
   call to an outside service gets rules in that service's fake; a change to
   the headers the server sends changes `e2e/harness/header-policy.ts` in the
   same change.
-- **Environment.** `.env.example` lists every variable the server, the web
-  client and the account script read, and `scripts/env-example.test.ts`
-  checks it both ways; see "Environment" in `src/server/README.md`.
+- **Environment.** `.env.example` lists every variable the server and the web
+  client read, and `scripts/env-example.test.ts` checks it both ways; see
+  "Environment" in `src/server/README.md`.
 - **Golden fixtures.** Several modules are checked against fixtures
   (`src/server/tests/golden/`). They are edited by hand: a deliberate change
   of behaviour changes the fixture with it.
@@ -696,9 +699,9 @@ Rate limit counters should be shared across HTTP/IMAP/SMTP to prevent protocol-s
 
 ### Deployment
 
-Merges to `main` trigger Docker image build and deployment. The image is `Dockerfile`; its Bun stage runs `bun run typecheck` and `bun test`, and builds the web client and the account script. Before the image is built, CD's `rust-test` job runs the Rust unit and integration tests against PostgreSQL (`cargo test --locked` with `MAIL_TEST_POSTGRES=1`, as `e2e.yml`'s `rust-unit` does) — the deployment fails if any of these fail. CD does not wait for a CI run; the black-box suite (`e2e/`) runs on pull requests only.
+Merges to `main` trigger Docker image build and deployment. The image is `Dockerfile`; its Bun stage runs `bun run typecheck` and `bun test`, and builds the web client; the final image has the server binary and the built client, and no Bun. Before the image is built, CD's `rust-test` job runs the Rust unit and integration tests against PostgreSQL (`cargo test --locked` with `MAIL_TEST_POSTGRES=1`, as `e2e.yml`'s `rust-unit` does) — the deployment fails if any of these fail. CD does not wait for a CI run; the black-box suite (`e2e/`) runs on pull requests only.
 
-The image's Bun stage (`oven/bun:<version>`) and CI use one Bun release. Keep them pinned to one version, and do not go below Bun 1.4.4: before it `Bun.SQL` returns no column metadata, which the account script's database pool needs to shape its results (it refuses to run without it).
+The image's Bun stage (`oven/bun:<version>`) and CI use one Bun release, 1.4.4, the minimum `package.json` names. Keep them pinned to one version.
 
 ## Common Tasks
 

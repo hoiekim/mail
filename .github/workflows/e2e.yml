@@ -21,17 +21,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.4
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-      - name: Account script tests against PostgreSQL
-        env:
-          # Opts in the database tests in scripts/lib, against the service above.
-          INBOX_TEST_PG_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
-        run: bun test scripts/lib
       - name: Cache cargo
         uses: actions/cache@v4
         with:
