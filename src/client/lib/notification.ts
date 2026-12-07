@@ -1,4 +1,4 @@
-import { PushSubscription } from "web-push";
+import type { PushSubscription } from "web-push";
 import { PublicKeyGetResponse, RefreshGetResponse, SubscribePostBody, SubscribePostResponse } from "client/common";
 import { call } from "./call";
 import { getLocalStorageItem, setLocalStorageItem } from "./cache";

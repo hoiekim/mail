@@ -1,4 +1,4 @@
-import { PushSubscription } from "web-push";
+import type { PushSubscription } from "web-push";
 
 /**
  * ISO format string that represents specific date and time.
