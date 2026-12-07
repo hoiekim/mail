@@ -28,6 +28,7 @@ pub mod smtp;
 pub mod spam;
 pub mod sso;
 pub mod tls;
+pub mod user_admin;
 pub mod users;
 pub mod util;
 pub mod verify_password;

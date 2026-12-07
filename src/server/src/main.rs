@@ -75,6 +75,18 @@ async fn start() -> anyhow::Result<()> {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args_os().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect();
+    match args.split_first() {
+        None => serve(),
+        Some((command, rest)) if command == "user" => std::process::exit(mail_server::user_admin::command::run(rest)),
+        Some(_) => {
+            eprintln!("Usage:\n  mail-server\n{}", mail_server::user_admin::command::COMMANDS);
+            std::process::exit(1);
+        }
+    }
+}
+
+fn serve() {
     mail_server::alarm::install_panic_alarm();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

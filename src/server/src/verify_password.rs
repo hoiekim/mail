@@ -70,4 +70,13 @@ mod tests {
         assert!(verify_password(Some(&"a".repeat(72)), Some(&hash)).await);
         assert!(!verify_password(Some(&"a".repeat(71)), Some(&hash)).await);
     }
+
+    #[tokio::test]
+    async fn the_72_byte_cut_counts_bytes_not_characters() {
+        let long = format!("pässwörd-longer-than-seventy-two-bytes-{}", "x".repeat(50));
+        let hash = hash_password(&long).await;
+        let prefix = std::str::from_utf8(&long.as_bytes()[..72]).unwrap();
+        assert!(verify_password(Some(prefix), Some(&hash)).await);
+        assert!(!verify_password(Some(&prefix[..71]), Some(&hash)).await);
+    }
 }

@@ -68,11 +68,16 @@ mod tests {
         assert!(is_routable_username("alice"));
         assert!(is_routable_username("a"));
         assert!(is_routable_username("a-1"));
+        assert!(is_routable_username("bob-smith"));
+        assert!(is_routable_username(&"a".repeat(63)));
         assert!(!is_routable_username("-a"));
         assert!(!is_routable_username("a-"));
         assert!(!is_routable_username("Alice"));
         assert!(!is_routable_username(""));
         assert!(!is_routable_username(&"a".repeat(64)));
+        for unroutable in ["al_ice", "a.b", "a b", "alice\n"] {
+            assert!(!is_routable_username(unroutable), "{unroutable:?}");
+        }
     }
 
     #[test]

@@ -312,11 +312,19 @@ mod tests {
     fn valid_emails() {
         assert!(is_valid_email("a@b.co"));
         assert!(is_valid_email("first.last+tag@sub.example.com"));
+        assert!(is_valid_email("a.b_c-d%e@example.com"));
+        assert!(is_valid_email("user@my-host.example.co.uk"));
+        assert!(is_valid_email("USER@EXAMPLE.COM"));
         assert!(!is_valid_email("a@b"));
         assert!(!is_valid_email("a@@b.co"));
+        assert!(!is_valid_email("a@b@example.com"));
+        assert!(!is_valid_email("userexample.com"));
         assert!(!is_valid_email("@b.co"));
+        assert!(!is_valid_email("user@"));
         assert!(!is_valid_email("a b@c.co"));
+        assert!(!is_valid_email("user!@example.com"));
         assert!(!is_valid_email("a@b_c.co"));
+        assert!(!is_valid_email("user@exa mple.com"));
         assert!(!is_valid_email(""));
     }
 }

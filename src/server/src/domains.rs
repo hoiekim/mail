@@ -302,9 +302,29 @@ mod tests {
     fn domain_names_are_normalized_or_refused() {
         assert_eq!(normalize_domain_name(" Example.NET. ").as_deref(), Some("example.net"));
         assert_eq!(normalize_domain_name("a.b.example").as_deref(), Some("a.b.example"));
-        for bad in ["", "example", "-a.example", "a_b.example", "1.2.3.4", "a..example", &"a.".repeat(130)] {
+        assert_eq!(normalize_domain_name("xn--bcher-kva.example").as_deref(), Some("xn--bcher-kva.example"));
+        for bad in [
+            "",
+            "example",
+            "localhost",
+            "-a.example",
+            "a-.example",
+            "a_b.example",
+            "1.2.3.4",
+            "a..example",
+            "white space.example",
+            "quote'.example",
+            &format!("{}.example", "a".repeat(64)),
+            &format!("{}example", "a.".repeat(127)),
+            &"a.".repeat(130),
+        ] {
             assert_eq!(normalize_domain_name(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn an_account_owns_its_lower_cased_name_under_the_served_zone() {
+        assert_eq!(account_domain("Bob"), format!("bob.{}", served_zone()));
     }
 
     #[test]
