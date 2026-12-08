@@ -6768,6 +6768,7 @@
    "html_line_count",
    "in_reply_to",
    "reference_ids",
+   "ingested",
    "updated",
    "search_vector"
   ],
@@ -6810,6 +6811,7 @@
    "html_line_count",
    "in_reply_to",
    "reference_ids",
+   "ingested",
    "updated",
    "search_vector",
    "uid_mailbox",
@@ -6855,6 +6857,7 @@
    "html_line_count",
    "in_reply_to",
    "reference_ids",
+   "ingested",
    "updated",
    "search_vector"
   ],
