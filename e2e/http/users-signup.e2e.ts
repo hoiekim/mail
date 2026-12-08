@@ -31,6 +31,9 @@ import {
 
 const HOUR = 3_600_000;
 const INVALID_EMAIL = { status: "failed", message: "Signup failed because email is invalid." };
+const INVALID_LINK = { status: "failed", message: "This link is invalid or has already been used. Request a new one." };
+const EXPIRED_LINK = { status: "failed", message: "This link has expired. Request a new one." };
+const USERNAME_TAKEN = { status: "failed", message: "That username is already taken." };
 const SUCCESS = { status: "success" };
 
 /** Every client has its own address and token quota. */
@@ -492,12 +495,14 @@ describe("POST /api/users/set-info — what it refuses", () => {
     );
   });
 
-  test("an address nobody asked a token for (500)", async () => {
+  test("an address nobody asked a token for is refused without alarming", async () => {
+    const alarmsBefore = server.alarms.alarms.length;
     const { status, body, setCookies } = await setInfo({ ...valid, email: "stranger@elsewhere.example" });
-    expect(status).toBe(500);
-    expect(body).toEqual(INTERNAL_ERROR);
+    expect(status).toBe(200);
+    expect(body).toEqual(INVALID_LINK);
     expect(setCookies).toEqual([]);
     expect(await userRowByEmail(server, "stranger@elsewhere.example")).toBeUndefined();
+    expect(server.alarms.alarms.length).toBe(alarmsBefore);
   });
 
   test("an account whose address someone else reads, before anything is written", async () => {
@@ -611,9 +616,11 @@ describe("POST /api/users/set-info — resetting a password", () => {
     const { user, token } = await userWithToken();
     const body = { email: user.email, username: user.username, password: "first-new-password", token };
     expect((await server.client().post("/api/users/set-info", body)).body.status).toBe("success");
+    const alarmsBefore = server.alarms.alarms.length;
     const again = await server.client().post("/api/users/set-info", { ...body, password: "second-new-password" });
-    expect(again.status).toBe(500);
-    expect(again.body).toEqual(INTERNAL_ERROR);
+    expect(again.status).toBe(200);
+    expect(again.body).toEqual(INVALID_LINK);
+    expect(server.alarms.alarms.length).toBe(alarmsBefore);
     expect((await userRow(server, user.username))!.password_version).toBe(2);
     const login = await server.client().post("/api/users/login", { username: user.username, password: "first-new-password" });
     expect(login.body.status).toBe("success");
@@ -680,11 +687,21 @@ describe("POST /api/users/set-info — resetting a password", () => {
     expect((await client.get("/api/users/login")).body.body.user.username).toBe(user.username);
   });
 
-  test("a wrong, empty or missing token is a 500 and changes nothing", async () => {
+  test("a wrong, empty or missing token is refused with the same answer as an unknown address and changes nothing", async () => {
     const { user, token } = await userWithToken();
     const before = (await userRow(server, user.username))!;
     const session = server.client();
     await session.login(user.username, user.password);
+    const alarmsBefore = server.alarms.alarms.length;
+
+    const unknown = await server.client().post("/api/users/set-info", {
+      email: "does-not-exist@elsewhere.example",
+      username: "nobody",
+      password: "new-password",
+      token: "wrong",
+    });
+    expect(unknown.status).toBe(200);
+    expect(unknown.body).toEqual(INVALID_LINK);
 
     for (const attempt of [`${token}x`, token.toUpperCase(), "", undefined]) {
       const result = await server.client().post("/api/users/set-info", {
@@ -695,11 +712,12 @@ describe("POST /api/users/set-info — resetting a password", () => {
       });
       expect({ attempt, status: result.status, body: result.body }).toEqual({
         attempt,
-        status: 500,
-        body: INTERNAL_ERROR,
+        status: unknown.status,
+        body: unknown.body,
       });
       expect(result.setCookies).toEqual([]);
     }
+    expect(server.alarms.alarms.length).toBe(alarmsBefore);
     const after = (await userRow(server, user.username))!;
     expect(after).toMatchObject({ password: before.password, password_version: 1, token });
     expect(after.expiry).toEqual(before.expiry);
@@ -708,6 +726,7 @@ describe("POST /api/users/set-info — resetting a password", () => {
 
   test("a registered user with no token pending cannot be reset, even with an empty token", async () => {
     const user = await createUser(server, "notoken");
+    const alarmsBefore = server.alarms.alarms.length;
     for (const token of [undefined, "", "guess"]) {
       const result = await server.client().post("/api/users/set-info", {
         email: user.email,
@@ -715,8 +734,8 @@ describe("POST /api/users/set-info — resetting a password", () => {
         password: "new-password",
         token,
       });
-      expect(result.status).toBe(500);
-      expect(result.body).toEqual(INTERNAL_ERROR);
+      expect(result.status).toBe(200);
+      expect(result.body).toEqual(INVALID_LINK);
     }
     await server.db.update("users", { user_id: user.id }, { token: "" });
     const emptyStored = await server.client().post("/api/users/set-info", {
@@ -725,23 +744,27 @@ describe("POST /api/users/set-info — resetting a password", () => {
       password: "new-password",
       token: "",
     });
-    expect(emptyStored.status).toBe(500);
+    expect(emptyStored.status).toBe(200);
+    expect(emptyStored.body).toEqual(INVALID_LINK);
+    expect(server.alarms.alarms.length).toBe(alarmsBefore);
     const login = await server.client().post("/api/users/login", { username: user.username, password: user.password });
     expect(login.body.status).toBe("success");
   });
 
-  test("an expired token is a 500, and is cleared off the account", async () => {
+  test("an expired token is refused as expired without alarming, and is cleared off the account", async () => {
     const { user, token } = await userWithToken(now().sub(seconds(1)));
     const before = (await userRow(server, user.username))!;
+    const alarmsBefore = server.alarms.alarms.length;
     const result = await server.client().post("/api/users/set-info", {
       email: user.email,
       username: user.username,
       password: "new-password",
       token,
     });
-    expect(result.status).toBe(500);
-    expect(result.body).toEqual(INTERNAL_ERROR);
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual(EXPIRED_LINK);
     expect(result.setCookies).toEqual([]);
+    expect(server.alarms.alarms.length).toBe(alarmsBefore);
     const after = (await userRow(server, user.username))!;
     expect(after).toMatchObject({ password: before.password, password_version: 1, token: null, expiry: null });
     const login = await server.client().post("/api/users/login", { username: user.username, password: user.password });
@@ -805,9 +828,11 @@ describe("POST /api/users/set-info — the username", () => {
     });
     const body = { email: "nameless@elsewhere.example", password: "new-password", token: "nameless-token" };
 
+    const alarmsBefore = server.alarms.alarms.length;
     const taken = await server.client().post("/api/users/set-info", { ...body, username: "occupied" });
-    expect(taken.status).toBe(500);
-    expect(taken.body).toEqual(INTERNAL_ERROR);
+    expect(taken.status).toBe(200);
+    expect(taken.body).toEqual(USERNAME_TAKEN);
+    expect(server.alarms.alarms.length).toBe(alarmsBefore);
     expect((await userRowByEmail(server, "nameless@elsewhere.example"))!).toMatchObject({
       username: "",
       token: "nameless-token",
@@ -895,13 +920,14 @@ describe("POST /api/users/set-info — completing a new sign-up", () => {
       password: "a-second-password",
       token: placeholder.token,
     });
-    expect(again.status).toBe(500);
-    expect(again.body).toEqual(INTERNAL_ERROR);
+    expect(again.status).toBe(200);
+    expect(again.body).toEqual(INVALID_LINK);
   });
 
-  test("a wrong, empty or missing token is a 500 and leaves the sign-up waiting", async () => {
+  test("a wrong, empty or missing token is refused and leaves the sign-up waiting", async () => {
     const email = "doubtful@elsewhere.example";
     const placeholder = await signUp(email);
+    const alarmsBefore = server.alarms.alarms.length;
 
     for (const token of ["wrong", `${placeholder.token}x`, "", undefined]) {
       const result = await server.client().post("/api/users/set-info", {
@@ -910,9 +936,10 @@ describe("POST /api/users/set-info — completing a new sign-up", () => {
         password: "a-first-password",
         token,
       });
-      expect({ token, status: result.status, body: result.body }).toEqual({ token, status: 500, body: INTERNAL_ERROR });
+      expect({ token, status: result.status, body: result.body }).toEqual({ token, status: 200, body: INVALID_LINK });
       expect(result.setCookies).toEqual([]);
     }
+    expect(server.alarms.alarms.length).toBe(alarmsBefore);
     const after = (await userRowByEmail(server, email))!;
     expect(after).toMatchObject({
       username: placeholder.username,
@@ -945,7 +972,9 @@ describe("POST /api/users/set-info — completing a new sign-up", () => {
     expect(link).not.toContain("&u=");
 
     const body = { email, username: "twice", password: "a-first-password" };
-    expect((await server.client().post("/api/users/set-info", { ...body, token: first.token })).status).toBe(500);
+    const stale = await server.client().post("/api/users/set-info", { ...body, token: first.token });
+    expect(stale.status).toBe(200);
+    expect(stale.body).toEqual(INVALID_LINK);
     const result = await server.client().post("/api/users/set-info", { ...body, token: second.token });
     expect(result.body.body).toEqual({ id: first.user_id, email, username: "twice", passwordVersion: 2 });
     expect(await imapLogin("twice", "a-first-password")).toBe("OK");
@@ -958,11 +987,13 @@ describe("POST /api/users/set-info — completing a new sign-up", () => {
     const body = { email, password: "a-first-password", token: placeholder.token };
 
     // `admin` has a row on this server, so it is taken too.
+    const alarmsBefore = server.alarms.alarms.length;
     for (const username of ["claimed", "admin"]) {
       const result = await server.client().post("/api/users/set-info", { ...body, username });
-      expect({ username, status: result.status, body: result.body }).toEqual({ username, status: 500, body: INTERNAL_ERROR });
+      expect({ username, status: result.status, body: result.body }).toEqual({ username, status: 200, body: USERNAME_TAKEN });
       expect(result.setCookies).toEqual([]);
     }
+    expect(server.alarms.alarms.length).toBe(alarmsBefore);
     const after = (await userRowByEmail(server, email))!;
     expect(after).toMatchObject({
       user_id: placeholder.user_id,
@@ -999,20 +1030,22 @@ describe("POST /api/users/set-info — completing a new sign-up", () => {
     }
   }, 90_000);
 
-  test("an expired sign-up is a 500, and its row is removed so the address can start again", async () => {
+  test("an expired sign-up is refused as expired without alarming, and its row is removed so the address can start again", async () => {
     const email = "late@elsewhere.example";
     const placeholder = await signUp(email);
     await server.db.update("users", { user_id: placeholder.user_id }, { expiry: now().sub(seconds(1)) });
 
+    const alarmsBefore = server.alarms.alarms.length;
     const result = await server.client().post("/api/users/set-info", {
       email,
       username: "late",
       password: "a-first-password",
       token: placeholder.token,
     });
-    expect(result.status).toBe(500);
-    expect(result.body).toEqual(INTERNAL_ERROR);
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual(EXPIRED_LINK);
     expect(result.setCookies).toEqual([]);
+    expect(server.alarms.alarms.length).toBe(alarmsBefore);
     expect(await userRowByEmail(server, email)).toBeUndefined();
 
     const fresh = await signUp(email);

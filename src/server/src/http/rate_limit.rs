@@ -168,6 +168,11 @@ pub fn token_limiter() -> &'static RateLimiter {
     LIMITER.get_or_init(|| RateLimiter::new(3, "Too many token requests, try again later", false))
 }
 
+pub fn set_info_limiter() -> &'static RateLimiter {
+    static LIMITER: OnceLock<RateLimiter> = OnceLock::new();
+    LIMITER.get_or_init(|| RateLimiter::new(5, "Too many attempts, try again later", false))
+}
+
 pub fn mailgun_events_limiter() -> &'static RateLimiter {
     static LIMITER: OnceLock<RateLimiter> = OnceLock::new();
     LIMITER.get_or_init(|| RateLimiter::new(60, "Too many Mailgun webhook requests, try again later", false))
