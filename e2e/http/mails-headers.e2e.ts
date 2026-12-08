@@ -487,12 +487,18 @@ describe("GET /api/mails/headers/:account — which mails, in which order", () =
   test("the full list holds at most 10000 rows, the newest", async () => {
     const box = await newMailbox(server);
     const me = box.address();
-    await server.db.query(
-      `INSERT INTO mails (user_id, message_id, subject, date, to_address, to_text, envelope_to, text)
-       SELECT $1, '<bulk-' || g || '@x>', 'bulk ' || g, timestamptz '2026-01-01T00:00:00Z' + g * interval '1 second',
-              $2::jsonb, $3, $2::jsonb, 'body ' || g
-       FROM generate_series(1, 10001) g`,
-      [box.id, [{ address: me }], me]
+    await server.db.insertMany(
+      "mails",
+      Array.from({ length: 10001 }, (_, i) => ({
+        user_id: box.id,
+        message_id: `<bulk-${i + 1}@x>`,
+        subject: `bulk ${i + 1}`,
+        date: new Date(Date.UTC(2026, 0, 1) + (i + 1) * 1000),
+        to_address: [{ address: me }],
+        to_text: me,
+        envelope_to: [{ address: me }],
+        text: `body ${i + 1}`,
+      }))
     );
     const rows = await list(box);
     expect(rows).toHaveLength(10000);

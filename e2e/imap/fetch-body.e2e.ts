@@ -601,13 +601,13 @@ describe("BODY[]: stored shapes a delivery does not produce", () => {
     // The same fixtures for another account, then reshaped in the table.
     other = await createUser(server, "shapes1");
     for (const name of names) shaped[name] = await deliverFixture(server, name, other.username);
-    const set = (name: (typeof names)[number], columns: string) =>
-      server.db.query(`UPDATE mails SET ${columns} WHERE mail_id = $1`, [shaped[name].mail_id]);
-    await set("alternative", "html = ''"); // text only
-    await set("html", "text = ''"); // HTML only
-    await set("attachmentBase64", "html = ''"); // text + attachment
-    await set("attachmentQp", "text = '', html = ''"); // attachments only
-    await set("inlineImage", "text = ''"); // HTML + attachment
+    const set = (name: (typeof names)[number], columns: Record<string, string>) =>
+      server.db.update("mails", { mail_id: shaped[name].mail_id }, columns);
+    await set("alternative", { html: "" }); // text only
+    await set("html", { text: "" }); // HTML only
+    await set("attachmentBase64", { html: "" }); // text + attachment
+    await set("attachmentQp", { text: "", html: "" }); // attachments only
+    await set("inlineImage", { text: "" }); // HTML + attachment
     own = await openSession(server, other.username, other.password, "INBOX");
   });
 
@@ -701,9 +701,7 @@ describe("BODY[]: stored shapes a delivery does not produce", () => {
 
   test("an attachment whose file is gone is served as a notice of the same advertised length", async () => {
     // The stored attachment of message 3 disappears from the attachment directory.
-    const [row] = await server.db.query("SELECT attachments FROM mails WHERE mail_id = $1", [
-      shaped.attachmentBase64.mail_id,
-    ]);
+    const [row] = await server.db.pick("mails", ["attachments"], { mail_id: shaped.attachmentBase64.mail_id });
     const fileId = row!.attachments[0].content.data as string;
     const file = path.join(server.cwd, "attachments", fileId);
     expect(fs.existsSync(file)).toBe(true);
@@ -738,7 +736,7 @@ describe("BODY[]: messages stored by APPEND", () => {
     );
     expect((await own.command(["APPEND INBOX ", lit(message)])).status).toBe("OK");
     await own.command("SELECT INBOX");
-    const [row] = await server.db.query("SELECT mail_id FROM mails WHERE user_id = $1", [appender.id]);
+    const row = await server.db.one("mails", { user_id: appender.id });
     // Not the octets that were appended: the message is parsed, stored as its
     // parts (the text doubling as the HTML body) and rebuilt on FETCH.
     const rebuilt = wireMessage({

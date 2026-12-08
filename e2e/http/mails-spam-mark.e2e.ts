@@ -31,9 +31,11 @@ const NOT_FOUND = failed("Mail not found or you don't have permission");
 const spamMark = (body: unknown, client = box.client) => client.post("/api/mails/spam/mark", body);
 
 const training = (userId: string) =>
-  server.db.query<{ word: string; spam_count: number; ham_count: number }>(
-    "SELECT word, spam_count, ham_count FROM spam_training WHERE user_id = $1 ORDER BY word",
-    [userId]
+  server.db.pick<{ word: string; spam_count: number; ham_count: number }>(
+    "spam_training",
+    ["word", "spam_count", "ham_count"],
+    { user_id: userId },
+    "word"
   );
 
 /** Waits until the user's training holds `spam` spam documents and `ham` ham documents. */

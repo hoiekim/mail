@@ -10,8 +10,8 @@ import {
   ANONYMOUS_LOGIN_TEXT,
   BAD_REQUEST,
   HSTS,
-  INTERNAL_ERROR,
   INVALID_BODY,
+  INVALID_CREDENTIALS,
   JSON_TYPE,
   NOT_FOUND,
   NOT_LOGGED_IN,
@@ -307,15 +307,14 @@ describe("a JSON request body", () => {
     }
   });
 
-  // NOTE: a NUL character reaches the database, which refuses it as text, and
-  // the route fails instead of answering "not found".
-  test("a NUL character in a looked-up field is a 500", async () => {
+  test("a NUL character in a looked-up field gets the answer for an unknown user", async () => {
     const result = await server.client().request("POST", "/api/users/login", {
       body: '{"username":"a\\u0000b","password":"x"}',
       headers: { "Content-Type": "application/json" },
     });
-    expect(result.status).toBe(500);
-    expect(result.body).toEqual(INTERNAL_ERROR);
+    // The earlier database (PostgreSQL) refused the NUL as text, and the route answered 500.
+    expect({ status: result.status, body: result.body }).toEqual({ status: 200, body: INVALID_CREDENTIALS });
+    expect(result.setCookies).toEqual([]);
   });
 });
 
@@ -963,13 +962,15 @@ describe("validators on API answers", () => {
       expect(result.headers.get("etag")).toMatch(/^W\/"[0-9a-f]+-[A-Za-z0-9+/]{27}"$/);
     }
     // A body with characters of more than one byte: the length is in bytes.
-    await server.db.query(
-      "INSERT INTO users (username, password, email) VALUES ('ünï-🔑', 'x', 'unicode@elsewhere.example') ON CONFLICT DO NOTHING"
+    await server.db.insert(
+      "users",
+      { username: "ünï-🔑", password: "x", email: "unicode@elsewhere.example" },
+      { onConflictDoNothing: true }
     );
     const signedIn = server.client();
     await signedIn.login("admin", ADMIN_PASSWORD);
-    const [session] = await server.db.query("SELECT session_id FROM sessions ORDER BY updated DESC LIMIT 1");
-    await server.db.query("UPDATE sessions SET session_username = 'ünï-🔑 日本' WHERE session_id = $1", [session!.session_id]);
+    const session = await server.db.one("sessions", {}, "updated DESC");
+    await server.db.update("sessions", { session_id: session!.session_id }, { session_username: "ünï-🔑 日本" });
     const who = await signedIn.get("/api/users/login");
     expect(who.body.body.user.username).toBe("ünï-🔑 日本");
     expect(who.headers.get("etag")).toBe(weakEtag(who.text));

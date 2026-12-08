@@ -253,10 +253,9 @@ describe("CREATE", () => {
     const user = await newUser();
     const imap = await session(user);
     await imap.command("CREATE Stored");
-    const rows = await server.db.query(
-      "SELECT name, address, special_use, subscribed, parent_id FROM mailboxes WHERE user_id = $1",
-      [user.id]
-    );
+    const rows = await server.db.pick("mailboxes", ["name", "address", "special_use", "subscribed", "parent_id"], {
+      user_id: user.id,
+    });
     expect(rows).toEqual([
       { name: "Stored", address: null, special_use: null, subscribed: true, parent_id: null },
     ]);
@@ -327,9 +326,7 @@ describe("CREATE", () => {
     await imap.command('CREATE "&AOk-t&AOk-"');
     await imap.command('CREATE "trailing/"');
 
-    const stored = await server.db.query<{ name: string }>("SELECT name FROM mailboxes WHERE user_id = $1", [
-      user.id,
-    ]);
+    const stored = await server.db.pick<{ name: string }>("mailboxes", ["name"], { user_id: user.id });
     expect(stored.map((row) => row.name).sort()).toEqual([...names].sort());
 
     // LIST answers each in a quoted string: " and \ escaped, UTF-8 sent as is.
@@ -399,9 +396,9 @@ describe("CREATE", () => {
 
   test("refuses the 1001st mailbox, but still reports an existing name as existing", async () => {
     const user = await newUser();
-    await server.db.query(
-      "INSERT INTO mailboxes (user_id, name) SELECT $1, 'seed-' || n FROM generate_series(1, 999) AS n",
-      [user.id]
+    await server.db.insertMany(
+      "mailboxes",
+      Array.from({ length: 999 }, (_, i) => ({ user_id: user.id, name: `seed-${i + 1}` }))
     );
     const imap = await session(user);
     expect((await imap.command("CREATE the-thousandth")).lines).toEqual(["A2 OK CREATE completed"]);
@@ -426,7 +423,7 @@ describe("DELETE", () => {
     expect((await imap.command("DELETE Archive")).lines).toEqual(["A3 OK DELETE completed"]);
     expect((await imap.command('LIST "" Archive')).untagged).toEqual([]);
     expect((await imap.command("SELECT Archive")).lines).toEqual(["A5 NO Mailbox does not exist"]);
-    expect(await server.db.query("SELECT name FROM mailboxes WHERE user_id = $1", [user.id])).toEqual([]);
+    expect(await server.db.pick("mailboxes", ["name"], { user_id: user.id })).toEqual([]);
     imap.close();
   });
 
@@ -513,7 +510,7 @@ describe("RENAME", () => {
       '* LIST (\\HasNoChildren) "/" "Archive2"',
     ]);
     // The row keeps its identity and its per-row validity counter is bumped.
-    expect(await server.db.query("SELECT name, uid_validity FROM mailboxes WHERE user_id = $1", [user.id])).toEqual([
+    expect(await server.db.pick("mailboxes", ["name", "uid_validity"], { user_id: user.id })).toEqual([
       { name: "Archive2", uid_validity: 2 },
     ]);
     imap.close();
@@ -645,7 +642,7 @@ describe("SUBSCRIBE, UNSUBSCRIBE and LSUB", () => {
     ]);
     expect((await imap.command('LIST "" "alpha"')).untagged).toEqual(['* LIST (\\HasNoChildren) "/" "alpha"']);
     expect(
-      await server.db.query("SELECT name, subscribed FROM mailboxes WHERE user_id = $1 ORDER BY name", [user.id])
+      await server.db.pick("mailboxes", ["name", "subscribed"], { user_id: user.id }, "name")
     ).toEqual([
       { name: "alpha", subscribed: false },
       { name: "beta", subscribed: true },

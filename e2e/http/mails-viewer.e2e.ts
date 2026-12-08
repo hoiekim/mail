@@ -175,7 +175,7 @@ describe("what a viewer cannot do", () => {
       expect({ path, status, outcome: body.status }).toEqual({ path, status: 200, outcome: "failed" });
     }
     await untouched();
-    expect(await server.db.query("SELECT 1 FROM spam_training WHERE user_id = $1", [owner.id])).toEqual([]);
+    expect(await server.db.count("spam_training", { user_id: owner.id })).toBe(0);
   });
 
   test("send as the domain", async () => {

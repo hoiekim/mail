@@ -200,7 +200,7 @@ describe("GET /api/mails/body/:id — marks the mail read", () => {
   test("a revalidation answered 304 still marks the mail read", async () => {
     const mail = await box.mail({ read: true });
     const etag = (await box.client.get(`/api/mails/body/${mail.mail_id}`)).headers.get("etag")!;
-    await server.db.query("UPDATE mails SET read = FALSE WHERE mail_id = $1", [mail.mail_id]);
+    await server.db.update("mails", { mail_id: mail.mail_id }, { read: false });
     const again = await box.client.get(`/api/mails/body/${mail.mail_id}`, { headers: { "If-None-Match": etag } });
     expect(again.status).toBe(304);
     expect((await readMail(server, mail.mail_id))!.read).toBe(true);

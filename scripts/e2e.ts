@@ -5,8 +5,9 @@
  *   bun scripts/e2e.ts users                # only files whose path contains "users"
  *   bun scripts/e2e.ts --debug              # debug build (faster to compile)
  *
- * Needs a reachable Postgres (see `e2e/README.md`). Everything after the
- * recognized flags that starts with `-` is passed to `bun test`.
+ * Needs a reachable hoie-database server, at `MAIL_E2E_DATABASE_URL` (see
+ * `e2e/README.md`). Everything after the recognized flags that starts with
+ * `-` is passed to `bun test`.
  */
 import fs from "fs";
 import path from "path";

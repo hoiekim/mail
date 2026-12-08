@@ -237,9 +237,9 @@ describe("GET /api/mails/headers/:account?since= — after real changes", () => 
     await box.client.get(`/api/mails/body/${mail.mail_id}`);
     const first = await delta(box, since, "", box.address("body"));
     expect(first.headers).toEqual([headerOf(mail, { read: true })]);
-    const updated = (await server.db.query("SELECT updated FROM mails WHERE mail_id = $1", [mail.mail_id]))[0]!.updated;
+    const updated = (await server.db.one("mails", { mail_id: mail.mail_id }))!.updated;
     await box.client.get(`/api/mails/body/${mail.mail_id}`);
-    const again = (await server.db.query("SELECT updated FROM mails WHERE mail_id = $1", [mail.mail_id]))[0]!.updated;
+    const again = (await server.db.one("mails", { mail_id: mail.mail_id }))!.updated;
     expect(+again).toBe(+updated);
   });
 

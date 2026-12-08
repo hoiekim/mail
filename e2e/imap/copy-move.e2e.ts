@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { createUser, type TestServer, type TestUser } from "../harness";
+import { createUser, oneOf, type TestServer, type TestUser } from "../harness";
 import { ImapClient, openSession } from "../harness/imap";
 import {
   deliver,
@@ -79,19 +79,19 @@ describe("COPY", () => {
   test("the copy is a new row with a derived Message-ID, filed under the destination", async () => {
     const { imap, mails, user } = await inbox(1);
     await imap.command("COPY 1 folder");
-    const rows = await server.db.query(
-      "SELECT message_id, subject, sent, read, expunged, uid_domain, text, html FROM mails WHERE user_id = $1 ORDER BY uid_domain",
-      [user.id]
+    const rows = await server.db.pick(
+      "mails",
+      ["message_id", "subject", "sent", "read", "expunged", "uid_domain", "text", "html"],
+      { user_id: user.id },
+      "uid_domain"
     );
     expect(rows).toHaveLength(2);
     const [source, copy] = rows;
     expect(source!.message_id).toBe(mails[0]!.message_id);
     expect(copy!.message_id).toMatch(/^[0-9a-f]{16}\.copy@server$/);
     expect<Record<string, unknown>>({ ...copy, message_id: "" }).toEqual({ ...source, message_id: "", uid_domain: 2 });
-    const filed = await server.db.query(
-      "SELECT x.mailbox, x.uid FROM mail_mailbox_uid x JOIN mails m USING (mail_id) WHERE m.user_id = $1 AND m.uid_domain = 2",
-      [user.id]
-    );
+    const copied = (await server.db.one("mails", { user_id: user.id, uid_domain: 2 }))!;
+    const filed = await server.db.pick("mail_mailbox_uid", ["mailbox", "uid"], { mail_id: copied.mail_id });
     expect(filed).toEqual([{ mailbox: "folder", uid: "1" }]);
     imap.close();
   });
@@ -280,10 +280,7 @@ describe("COPY: where each kind of destination puts the copy", () => {
     expect(await listing(imap, "Drafts")).toEqual(["1/2 Mail 1 (\\Draft)"]);
     expect(await listing(imap, "Junk")).toEqual(["1/3 Mail 1 ()"]);
     expect(await listing(imap, "INBOX")).toEqual(["1/1 Mail 1 ()"]);
-    const rows = await server.db.query(
-      "SELECT uid_domain, draft, is_spam FROM mails WHERE user_id = $1 ORDER BY uid_domain",
-      [user.id]
-    );
+    const rows = await server.db.pick("mails", ["uid_domain", "draft", "is_spam"], { user_id: user.id }, "uid_domain");
     expect(rows).toEqual([
       { uid_domain: 1, draft: false, is_spam: false },
       { uid_domain: 2, draft: true, is_spam: false },
@@ -359,11 +356,15 @@ describe("MOVE", () => {
   test("the source row is marked expunged, not deleted, and keeps its \\Deleted flag clear", async () => {
     const { imap, user } = await folderWithTwo();
     await imap.command("MOVE 1 other");
-    const rows = await server.db.query(
-      `SELECT m.subject, m.deleted, m.expunged, x.mailbox FROM mails m JOIN mail_mailbox_uid x USING (mail_id)
-       WHERE m.user_id = $1 AND x.mailbox IN ('folder', 'other') ORDER BY x.mailbox, x.uid`,
-      [user.id]
-    );
+    const rows: Record<string, unknown>[] = [];
+    for (const { mail_id, mailbox } of await server.db.rows(
+      "mail_mailbox_uid",
+      { user_id: user.id, mailbox: oneOf(["folder", "other"]) },
+      "mailbox, uid"
+    )) {
+      const { subject, deleted, expunged } = (await server.db.one("mails", { mail_id }))!;
+      rows.push({ subject, deleted, expunged, mailbox });
+    }
     expect(rows).toEqual([
       { subject: "Mail 1", deleted: false, expunged: true, mailbox: "folder" },
       { subject: "Mail 2", deleted: false, expunged: false, mailbox: "folder" },

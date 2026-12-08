@@ -32,13 +32,14 @@ export const createUser = async (
 ): Promise<TestUser> => {
   const password = overrides.password ?? `password-of-${username}`;
   const email = overrides.email ?? `${username}@elsewhere.example`;
-  const [row] = await server.db.query<{ user_id: string }>(
-    "INSERT INTO users (username, password, email) VALUES ($1, $2, $3) RETURNING user_id",
-    [username, await hashPassword(password), email]
-  );
+  const row = await server.db.insert<{ user_id: string }>("users", {
+    username,
+    password: await hashPassword(password),
+    email,
+  });
   // A finished sign-up owns its own name under the served zone.
-  await giveDomains(server, row!.user_id, [`${username}.${server.domain}`]);
-  return { id: row!.user_id, username, email, password };
+  await giveDomains(server, row.user_id, [`${username}.${server.domain}`]);
+  return { id: row.user_id, username, email, password };
 };
 
 /**
@@ -47,11 +48,23 @@ export const createUser = async (
  */
 export const giveDomains = async (server: TestServer, userId: string, domains: string[]) => {
   for (const domain of domains) {
-    await server.db.query(
-      "INSERT INTO domains (name, user_id) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING",
-      [domain.toLowerCase(), userId]
-    );
+    await server.db.insert("domains", { name: domain.toLowerCase(), user_id: userId }, { onConflictDoNothing: true });
   }
+};
+
+/**
+ * Lets `userId` read the mail of `domain` as a viewer (`domain_roles`), as
+ * its owner's sharing does. A name nobody owns gives nothing, and a role the
+ * account has already stays.
+ */
+export const giveViewerRole = async (server: TestServer, userId: string, domain: string = server.domain) => {
+  const owned = await server.db.one("domains", { name: domain.toLowerCase() });
+  if (!owned) return;
+  await server.db.insert(
+    "domain_roles",
+    { domain_id: owned.domain_id, user_id: userId, role: "viewer" },
+    { onConflictDoNothing: true }
+  );
 };
 
 /** What one run of `mail-server user …` answered. */
@@ -87,10 +100,10 @@ export const runUserCommand = async (server: TestServer, args: string[], input =
  * Idempotent, and a server that seeds `admin` itself keeps its row.
  */
 export const seedAdmin = async (server: TestServer, password: string) => {
-  await server.db.query(
-    `INSERT INTO users (username, password, email) VALUES ('admin', $1, $2)
-     ON CONFLICT (username) DO NOTHING`,
-    [await hashPassword(password), `admin@${server.domain}`]
+  await server.db.insert(
+    "users",
+    { username: "admin", password: await hashPassword(password), email: `admin@${server.domain}` },
+    { onConflictDoNothing: true }
   );
   const admin = await adminUser(server);
   await giveDomains(server, admin.id, [server.domain, `admin.${server.domain}`]);
@@ -98,9 +111,7 @@ export const seedAdmin = async (server: TestServer, password: string) => {
 
 /** The `admin` account the harness seeds (see {@link seedAdmin}). */
 export const adminUser = async (server: TestServer): Promise<{ id: string; email: string }> => {
-  const [row] = await server.db.query<{ user_id: string; email: string }>(
-    "SELECT user_id, email FROM users WHERE username = 'admin'"
-  );
+  const row = await server.db.one<{ user_id: string; email: string }>("users", { username: "admin" });
   return { id: row!.user_id, email: row!.email };
 };
 
@@ -118,8 +129,9 @@ const addressText = (list: AddressValue[]) =>
 
 /**
  * A row of the `mails` table. Every field is optional; `insertMail` fills the
- * ones a real delivery always sets. JSONB columns take plain values, and
- * `null` stores SQL NULL.
+ * ones a real delivery always sets. JSON columns take plain values, and
+ * `null` stores NULL. `thread_subject_key` follows `subject` unless it is
+ * given (`threadSubjectKey`); every row has one, so it is never `null`.
  */
 export interface MailRow {
   mail_id?: string;
@@ -158,6 +170,7 @@ export interface MailRow {
   in_reply_to?: string | null;
   reference_ids?: unknown;
   updated?: string | Date;
+  thread_subject_key?: string;
 }
 
 export interface InsertedMail extends MailRow {
@@ -209,19 +222,12 @@ export const insertMail = async (
   if (to && columns.envelope_to === undefined) row.envelope_to = to.map(({ address }) => ({ address }));
   Object.assign(row, columns);
 
-  const names = Object.keys(row).filter((name) => row[name] !== undefined);
-  const placeholders = names.map((_, i) => `$${i + 1}`);
-  const [inserted] = await server.db.query<InsertedMail>(
-    `INSERT INTO mails (${names.join(", ")}) VALUES (${placeholders.join(", ")}) RETURNING *`,
-    names.map((name) => row[name])
-  );
-  return inserted!;
+  return server.db.insert<InsertedMail>("mails", row);
 };
 
 /** The current row for a mail, or undefined once it is gone. */
 export const readMail = async (server: TestServer, mailId: string) => {
-  const [row] = await server.db.query("SELECT * FROM mails WHERE mail_id = $1", [mailId]);
-  return row;
+  return server.db.one("mails", { mail_id: mailId });
 };
 
 /** A UUID no row has. */

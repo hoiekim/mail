@@ -52,12 +52,13 @@ export const mailByMessageId = async (
   messageId: string,
   username?: string
 ): Promise<DeliveredMail> => {
-  const rows = await server.db.query<DeliveredMail>(
+  const owner = username === undefined ? undefined : await server.db.one("users", { username });
+  const rows =
     username === undefined
-      ? "SELECT * FROM mails WHERE message_id = $1 ORDER BY uid_domain"
-      : "SELECT m.* FROM mails m JOIN users u ON u.user_id = m.user_id WHERE m.message_id = $1 AND u.username = $2",
-    username === undefined ? [messageId] : [messageId, username]
-  );
+      ? await server.db.rows<DeliveredMail>("mails", { message_id: messageId }, "uid_domain")
+      : owner
+        ? await server.db.rows<DeliveredMail>("mails", { message_id: messageId, user_id: owner.user_id })
+        : [];
   if (rows.length !== 1) {
     throw new Error(`Expected one mail with Message-ID ${messageId}, found ${rows.length}`);
   }
@@ -172,10 +173,7 @@ export const deliver = async (
 
 /** The UIDVALIDITY the server has stored for `username` (it is set on first use). */
 export const storedUidValidity = async (server: TestServer, username: string): Promise<number> => {
-  const [row] = await server.db.query<{ imap_uid_validity: number | null }>(
-    "SELECT imap_uid_validity FROM users WHERE username = $1",
-    [username]
-  );
+  const row = await server.db.one<{ imap_uid_validity: string | null }>("users", { username });
   if (!row || row.imap_uid_validity === null) {
     throw new Error(`No UIDVALIDITY is stored for ${username} yet`);
   }

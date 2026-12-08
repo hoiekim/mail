@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { waitFor, type TestServer } from "../harness";
+import { contains, waitFor, type TestServer } from "../harness";
 import { SmtpClient } from "../harness/smtp";
 import { HOST, MAX_MESSAGE_BYTES, boot, closeClients, crlf, ehloReply, mailByMessageId, messageId, open, plain, raws, session } from "./support";
 
@@ -502,9 +502,9 @@ describe("message text of a transaction that only has headers", () => {
     expect((await smtp.send("DATA")).raw).toBe("354 End data with <CR><LF>.<CR><LF>");
     smtp.write(crlf("."));
     expect((await smtp.read()).raw).toBe("250 OK: message queued");
-    const [row] = await server.db.query("SELECT subject, text, html, from_address FROM mails WHERE envelope_to @> $1", [
-      [{ address: "x-empty@mail.test" }],
-    ]);
+    const [row] = await server.db.pick("mails", ["subject", "text", "html", "from_address"], {
+      envelope_to: contains([{ address: "x-empty@mail.test" }]),
+    });
     expect(row).toEqual({ subject: "", text: "", html: "", from_address: null });
   });
 });

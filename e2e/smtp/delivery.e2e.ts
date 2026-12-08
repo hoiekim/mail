@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import fs from "fs";
 import path from "path";
-import { ADMIN_PASSWORD, createUser, waitFor, type TestServer } from "../harness";
+import { ADMIN_PASSWORD, WRITE_REFUSED, contains, createUser, threadSubjectKey, waitFor, type TestServer } from "../harness";
 import {
   FIXED_DATE,
   FIXED_DATE_ISO,
@@ -129,12 +129,15 @@ describe("what one delivery stores", () => {
       html_line_count: null,
       in_reply_to: "<parent-0@remote.example>",
       reference_ids: ["<root@remote.example>", "<parent-0@remote.example>"],
-      // Built by the table's trigger from the subject, the text and the From and To lines.
-      search_vector:
-        "'deliveri':2 'first':1 'hello':3 'inbox':10 " +
-        `'${user.at("inbox")}':11 ` +
-        "'line':6 'remot':7 'second':5 'second@remote.example':12 'sender':8 'sender@remote.example':9 'world':4",
+      thread_subject_key: threadSubjectKey("First delivery"),
     });
+    // Searchable by the words of the subject, the text and the From and To lines.
+    const client = server.client();
+    await client.login(user.username, user.password);
+    for (const term of ["delivery", "world", "sender@remote.example", "second@remote.example"]) {
+      const found = (await client.get(`/api/mails/search/${encodeURIComponent(term)}`)).body.body.map((hit: { id: string }) => hit.id);
+      expect({ term, found }).toEqual({ term, found: [mail_id] });
+    }
   });
 
   test("the mailbox rows and UID counters it creates", async () => {
@@ -418,7 +421,7 @@ describe("the DATA stream", () => {
     expect((await smtp.send("DATA")).raw).toBe(GO_AHEAD);
     for (const chunk of chunks) await smtp.writeFlushed(chunk);
     const reply = await smtp.read();
-    const rows = await server.db.query("SELECT text FROM mails WHERE envelope_to @> $1", [[{ address: recipient }]]);
+    const rows = await server.db.pick("mails", ["text"], { envelope_to: contains([{ address: recipient }]) });
     return { smtp, reply: reply.raw, text: rows[0]?.text as string | undefined };
   };
 
@@ -465,7 +468,7 @@ describe("the DATA stream", () => {
     await smtp.send(`RCPT TO:<${recipient}>`);
     smtp.write("DATA\r\nSubject: eager\r\n\r\nsent before the 354\r\n.\r\nNOOP\r\n");
     expect(raws([await smtp.read(), await smtp.read(), await smtp.read()])).toEqual([GO_AHEAD, QUEUED, "250 OK"]);
-    const [row] = await server.db.query("SELECT text FROM mails WHERE envelope_to @> $1", [[{ address: recipient }]]);
+    const [row] = await server.db.pick("mails", ["text"], { envelope_to: contains([{ address: recipient }]) });
     expect(row!.text).toBe("sent before the 354\n");
   });
 
@@ -491,8 +494,9 @@ describe("the DATA stream", () => {
   });
 
   test("a NUL character is left out of everything stored, and the delivery is accepted", async () => {
-    // PostgreSQL text cannot hold one, nor JSONB `\u0000`: kept, it would fail
-    // the save on every retry of the delivery.
+    // The server's earlier database (PostgreSQL) could hold one neither in
+    // text nor in JSONB (`\u0000`): kept, it failed the save on every retry
+    // of the delivery.
     const dumpDir = path.join(server.cwd, "error");
     const dumpsBefore = fs.existsSync(dumpDir) ? fs.readdirSync(dumpDir).length : 0;
     const alarmsBefore = server.alarms.alarms.length;
@@ -535,27 +539,23 @@ describe("the DATA stream", () => {
   });
 
   test("a database fault the message is not to blame for is a transient 450, alarmed and dumped", async () => {
-    // A trigger stands in for a fault nobody foresaw. The message itself is
-    // storable, so the sender's retry may well succeed.
-    await server.db.query(
-      "CREATE FUNCTION e2e_refuse_mail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
-        "IF NEW.subject = 'refused by the database' THEN RAISE EXCEPTION 'the database is unwell'; END IF; RETURN NEW; END $$"
-    );
-    await server.db.query("CREATE TRIGGER e2e_refuse_mail BEFORE INSERT ON mails FOR EACH ROW EXECUTE FUNCTION e2e_refuse_mail()");
-    try {
+    // A database that refuses this one mail's row stands in for a fault
+    // nobody foresaw. The message itself is storable, so the sender's retry
+    // may well succeed.
+    await server.db.refuseWrites("mails", { subject: "refused by the database" }, async () => {
       const dumpDir = path.join(server.cwd, "error");
       const dumpsBefore = fs.existsSync(dumpDir) ? fs.readdirSync(dumpDir).length : 0;
       const alarmsBefore = server.alarms.alarms.length;
       const { final } = await mailer.send("Subject: refused by the database\r\nMessage-ID: <unwell@remote.example>\r\n\r\nbody\r\n");
-      expect(final.raw).toBe("450 the database is unwell");
-      expect(await server.db.query("SELECT 1 FROM mails WHERE message_id = '<unwell@remote.example>'")).toEqual([]);
+      expect(final.raw).toBe(`450 ${WRITE_REFUSED}`);
+      expect(await server.db.count("mails", { message_id: "<unwell@remote.example>" })).toBe(0);
 
       const alarm = await waitFor(
         () => server.alarms.alarms.slice(alarmsBefore).find((entry) => entry.title.includes("Mail Receive Failed")),
         { what: "the receive-failure alarm" }
       );
       expect(alarm.title).toBe("🚨 Mail Server Error: Mail Receive Failed");
-      expect(alarm.description).toBe("**Error:** the database is unwell");
+      expect(alarm.description).toBe(`**Error:** ${WRITE_REFUSED}`);
 
       const dumps = fs.readdirSync(dumpDir);
       expect(dumps.length).toBe(dumpsBefore + 1);
@@ -565,10 +565,7 @@ describe("the DATA stream", () => {
 
       // The session survives it.
       expect((await mailer.store(plain())).subject).toBe("Test message");
-    } finally {
-      await server.db.query("DROP TRIGGER e2e_refuse_mail ON mails");
-      await server.db.query("DROP FUNCTION e2e_refuse_mail()");
-    }
+    });
   });
 
   test("a connection dropped before the terminator stores nothing and frees its delivery slot", async () => {
@@ -587,7 +584,7 @@ describe("the DATA stream", () => {
     const id = messageId("after");
     expect((await deliver(server, { to: ["after@mail.test"], data: plain({ messageId: id }) })).final.raw).toBe(QUEUED);
     expect((await mailsOf(server, "admin")).length).toBe(before + 1);
-    expect(await server.db.query("SELECT 1 FROM mails WHERE subject = 'never finished'")).toEqual([]);
+    expect(await server.db.count("mails", { subject: "never finished" })).toBe(0);
   });
 
   test("the reply waits for the terminator", async () => {
@@ -645,7 +642,7 @@ describe("message size ceiling", () => {
     smtp.write(".\r\n");
     expect((await smtp.read(30_000)).raw).toBe(`552 Error: message exceeds fixed maximum message size ${MAX_MESSAGE_BYTES}`);
 
-    expect(await server.db.query("SELECT 1 FROM mails WHERE envelope_to @> $1", [[{ address: "toobig@mail.test" }]])).toEqual([]);
+    expect(await server.db.count("mails", { envelope_to: contains([{ address: "toobig@mail.test" }]) })).toBe(0);
     expect(attachmentFiles(server).length).toBe(before);
     await waitFor(() => incomingLeftovers(server).length === 0, { what: "the transaction's working files to go" });
 

@@ -128,15 +128,16 @@ describe("GET /api/mails/search/:value — what matches", () => {
     expect(await hits("zebra lunch")).toEqual([]);
   });
 
-  test("sender and recipient names and whole addresses, but not parts of an address", async () => {
+  test("sender and recipient names, whole addresses and the words of an address", async () => {
     expect(await hits("alice")).toEqual(["Lunch plans"]);
     expect(await hits("wonder")).toEqual(["Lunch plans"]);
     expect(await hits("boxy")).toEqual(["Lunch plans"]);
     expect(await hits("alice.wonder@partner.example")).toEqual(["Lunch plans"]);
     expect(await hits("customer@client.example")).toEqual(["Sent report"]);
-    expect(await hits("partner")).toEqual([]);
-    expect(await hits("partner.example")).toEqual([]);
-    expect(await hits("customer")).toEqual([]);
+    // The earlier database (PostgreSQL) kept an address as one token, and these found nothing.
+    expect(await hits("partner")).toEqual(["Lunch plans"]);
+    expect(await hits("partner.example")).toEqual(["Lunch plans"]);
+    expect(await hits("customer")).toEqual(["Sent report"]);
   });
 
   test("not Cc, Bcc, the envelope recipient or the HTML body", async () => {
@@ -169,15 +170,15 @@ describe("GET /api/mails/search/:value — what matches", () => {
     expect(await hits("😀")).toEqual([]);
   });
 
-  test("punctuation in the value is dropped: operators and quotes are just text", async () => {
+  test("punctuation in the value is dropped: operators, quotes and angle brackets are just text", async () => {
     for (const value of ["!zebra", "zebra:*", "'zebra'", '"zebra"', "zebra;", "-zebra", "(zebra)", "zebra & invoice", "zebra, invoice."]) {
       expect({ value, hits: await hits(value) }).toEqual({ value, hits: ["Quarterly invoice for Zebra"] });
     }
     for (const value of ["zebra | lunch", "zebra OR lunch", "zebra -crossing lunch", "zebra) OR (1=1"]) {
       expect({ value, hits: await hits(value) }).toEqual({ value, hits: [] });
     }
-    // A word in angle brackets reads as a markup tag, and tags are not searched.
-    expect(await hits("<zebra>")).toEqual([]);
+    // The earlier database (PostgreSQL) read a word in angle brackets as a markup tag and found nothing.
+    expect(await hits("<zebra>")).toEqual(["Quarterly invoice for Zebra"]);
     expect(await hits("C++")).toEqual(["Sent report"]);
     expect(await hits("100%")).toEqual(["Sent report"]);
   });
@@ -197,18 +198,17 @@ describe("GET /api/mails/search/:value — what matches", () => {
     }
   });
 
-  test("an encoded slash is part of the value, where it glues two words into one path-like token", async () => {
-    expect(await hits("zebra/invoice")).toEqual([]);
+  test("an encoded slash in the value splits it into words, like other punctuation", async () => {
+    // The earlier database (PostgreSQL) read `zebra/invoice` as one path-like token and found nothing.
+    expect(await hits("zebra/invoice")).toEqual(["Quarterly invoice for Zebra"]);
     expect(await hits("zebra / invoice")).toEqual(["Quarterly invoice for Zebra"]);
   });
 
-  // NOTE: a NUL byte in the value makes the database reject the query. The
-  // error is swallowed and answered as "no results" rather than as a refusal.
-  test("a value with a NUL byte is answered as no results", async () => {
-    for (const path of ["/api/mails/search/%00", "/api/mails/search/zebra%00"]) {
-      const { status, text } = await box.client.get(path);
-      expect({ path, status, text }).toEqual({ path, status: 200, text: EMPTY });
-    }
+  test("a NUL byte in the value is dropped like punctuation: alone it finds nothing", async () => {
+    const { status, text } = await box.client.get("/api/mails/search/%00");
+    expect({ status, text }).toEqual({ status: 200, text: EMPTY });
+    // The earlier database (PostgreSQL) rejected a value with a NUL byte, answered as no results.
+    expect(await hits("zebra\u0000")).toEqual(["Quarterly invoice for Zebra"]);
     expect(await hits("zebra")).toEqual(["Quarterly invoice for Zebra"]);
   });
 
@@ -358,12 +358,18 @@ describe("GET /api/mails/search/:value — which mails, in which order", () => {
   test("returns at most 1000 rows", async () => {
     const box = await newMailbox(server);
     const me = box.address();
-    await server.db.query(
-      `INSERT INTO mails (user_id, message_id, subject, date, to_address, to_text, envelope_to, text)
-       SELECT $1, '<bulk-' || g || '@x>', 'bulk ' || g, timestamptz '2026-01-01T00:00:00Z' + g * interval '1 second',
-              $2::jsonb, $3, $2::jsonb, 'persimmon'
-       FROM generate_series(1, 1001) g`,
-      [box.id, [{ address: me }], me]
+    await server.db.insertMany(
+      "mails",
+      Array.from({ length: 1001 }, (_, i) => ({
+        user_id: box.id,
+        message_id: `<bulk-${i + 1}@x>`,
+        subject: `bulk ${i + 1}`,
+        date: new Date(Date.UTC(2026, 0, 1) + (i + 1) * 1000),
+        to_address: [{ address: me }],
+        to_text: me,
+        envelope_to: [{ address: me }],
+        text: "persimmon",
+      }))
     );
     const rows = await search(box, "persimmon");
     expect(rows).toHaveLength(1000);

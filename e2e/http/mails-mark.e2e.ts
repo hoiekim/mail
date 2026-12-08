@@ -36,7 +36,7 @@ const flags = async (mailId: string) => {
   return { read: row!.read, saved: row!.saved, modseq: String(row!.modseq), updated: +row!.updated };
 };
 const starred = (mailId: string) =>
-  server.db.query("SELECT mailbox FROM mail_mailbox_uid WHERE mail_id = $1 AND mailbox = 'Starred'", [mailId]);
+  server.db.pick("mail_mailbox_uid", ["mailbox"], { mail_id: mailId, mailbox: "Starred" });
 
 describe("POST /api/mails/mark — read", () => {
   test("read: true marks the mail read, with an exact answer", async () => {

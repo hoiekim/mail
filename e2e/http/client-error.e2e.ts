@@ -86,7 +86,7 @@ describe("POST /api/client-error", () => {
     const result = await post({ message: "anonymous" });
     expect(result.status).toBe(200);
     expect(result.setCookies).toEqual([]);
-    expect(await server.db.query("SELECT 1 FROM sessions")).toEqual([]);
+    expect(await server.db.count("sessions")).toBe(0);
   });
 
   test("is answered for POST at exactly this path, in any letter case", async () => {

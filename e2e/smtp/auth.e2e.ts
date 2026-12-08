@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { ADMIN_PASSWORD, createUser, type TestServer, type TestUser } from "../harness";
+import { ADMIN_PASSWORD, coalesce, col, createUser, giveViewerRole, hours, now, type TestServer, type TestUser } from "../harness";
 import { b64, plainToken, proxyLine, type SmtpClient } from "../harness/smtp";
 import { withDatabaseOffline } from "../http/core-helpers";
 import { bootAll, closeClients, ehloReply, open, session, uniqueName, type Listener } from "./support";
@@ -283,7 +283,7 @@ describe("credentials", () => {
 
   test("a soft-deleted account cannot sign in", async () => {
     const user = await createUser(server, uniqueName("gone"));
-    await server.db.query("UPDATE users SET is_deleted = TRUE WHERE username = $1", [user.username]);
+    await server.db.update("users", { username: user.username }, { is_deleted: true });
     const smtp = await connect("smtps");
     expect((await smtp.authPlain(user.username, user.password)).raw).toBe(INVALID);
   });
@@ -292,7 +292,7 @@ describe("credentials", () => {
     // A sign-up is a users row with a NULL password until set-info writes one:
     // the same 535 an unknown name gets, after the same wait, and counted.
     const name = uniqueName("pending");
-    await server.db.query("INSERT INTO users (username, email) VALUES ($1, $2)", [name, `${name}@elsewhere.example`]);
+    await server.db.insert("users", { username: name, email: `${name}@elsewhere.example` });
     const smtp = await connect("smtps");
     const started = Date.now();
     expect((await smtp.authPlain(name, "anything")).raw).toBe(INVALID);
@@ -337,19 +337,14 @@ describe("once authenticated", () => {
 
   test("a login scoped to a domain the account only views is refused like a wrong password", async () => {
     // A viewer reads a domain and never sends as it.
-    await server.db.query(
-      `INSERT INTO domain_roles (domain_id, user_id, role)
-       SELECT domain_id, $1, 'viewer' FROM domains WHERE name = 'mail.test'
-       ON CONFLICT DO NOTHING`,
-      [alice.id]
-    );
+    await giveViewerRole(server, alice.id, "mail.test");
     try {
       const smtp = await connect("smtps");
       expect((await smtp.authPlain("alice@mail.test", alice.password)).raw).toBe(INVALID);
       // Her own domain, scoped or not, still signs her in.
       expect((await smtp.authPlain("alice@alice.mail.test", alice.password)).raw).toBe(SUCCESS);
     } finally {
-      await server.db.query("DELETE FROM domain_roles WHERE user_id = $1", [alice.id]);
+      await server.db.remove("domain_roles", { user_id: alice.id });
     }
   });
 });
@@ -362,7 +357,7 @@ describe("a credential that changes under an open session", () => {
     return smtp;
   };
   const rotate = (user: TestUser) =>
-    server.db.query("UPDATE users SET password_version = COALESCE(password_version, 1) + 1 WHERE username = $1", [user.username]);
+    server.db.update("users", { username: user.username }, { password_version: coalesce([col("password_version"), 1]).add(1) });
 
   test("MAIL FROM is answered 421 and the connection closed", async () => {
     const user = await createUser(server, uniqueName("rot"));
@@ -374,10 +369,14 @@ describe("a credential that changes under an open session", () => {
   });
 
   test("a deleted or soft-deleted account is refused at MAIL FROM the same way", async () => {
-    for (const remove of ["DELETE FROM users WHERE username = $1", "UPDATE users SET is_deleted = TRUE WHERE username = $1"]) {
+    const removals: [string, (username: string) => Promise<number>][] = [
+      ["deleted", (username) => server.db.remove("users", { username })],
+      ["soft-deleted", (username) => server.db.update("users", { username }, { is_deleted: true })],
+    ];
+    for (const [remove, run] of removals) {
       const user = await createUser(server, uniqueName("gone"));
       const smtp = await signedIn(user);
-      await server.db.query(remove, [user.username]);
+      await run(user.username);
       expect((await smtp.send("NOOP")).raw).toBe("250 OK");
       expect({ remove, reply: (await smtp.send(`MAIL FROM:<x@${user.username}.mail.test>`)).raw }).toEqual({ remove, reply: CHANGED });
       expect(await smtp.waitForClose(5000)).toBe(true);
@@ -439,10 +438,7 @@ describe("a credential that changes under an open session", () => {
     const smtp = await signedIn(user);
     const other = await signedIn(bystander);
 
-    await server.db.query("UPDATE users SET token = $2, expiry = NOW() + INTERVAL '1 hour' WHERE username = $1", [
-      user.username,
-      "reset-token-e2e",
-    ]);
+    await server.db.update("users", { username: user.username }, { token: "reset-token-e2e", expiry: now().add(hours(1)) });
     const reset = await server.client().post("/api/users/set-info", {
       email: user.email,
       username: user.username,

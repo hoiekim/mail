@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { createUser, type ApiClient, type TestServer, type TestUser } from "../harness";
+import { createUser, hours, now, type ApiClient, type TestServer, type TestUser } from "../harness";
 import { ImapClient, lit, openSession } from "../harness/imap";
 import { deliver, mailDomain, raws, startImapServer, type DeliveredMail } from "./support";
 
@@ -99,7 +99,7 @@ describe("flags changed over HTTP, seen over IMAP", () => {
     await http.get(`/api/mails/body/${mails[0]!.mail_id}`);
     expect(raws(await imap.waitFor(/FETCH/))).toEqual(["* 1 FETCH (FLAGS (\\Seen))"]);
     await imap.done(tag);
-    const [row] = await server.db.query("SELECT read FROM mails WHERE mail_id = $1", [mails[0]!.mail_id]);
+    const [row] = await server.db.pick("mails", ["read"], { mail_id: mails[0]!.mail_id });
     expect(row).toEqual({ read: true });
     imap.close();
   });
@@ -156,7 +156,7 @@ describe("mail removed over HTTP, seen over IMAP", () => {
     const deleted = await http.delete(`/api/mails/${mails[1]!.mail_id}`);
     expect(deleted.body).toEqual({ status: "success" });
     expect(
-      await server.db.query("SELECT uid_domain FROM mails WHERE user_id = $1 ORDER BY uid_domain", [user.id])
+      await server.db.pick("mails", ["uid_domain"], { user_id: user.id }, "uid_domain")
     ).toEqual([{ uid_domain: 1 }, { uid_domain: 3 }]);
 
     await deliver(server, { to: `hello@${domain}`, subject: "New" });
@@ -272,7 +272,7 @@ describe("changes made over IMAP, seen over HTTP", () => {
       "APPEND INBOX ",
       lit("From: a@remote.example\r\nSubject: Appended\r\nMessage-ID: <web@append.example>\r\n\r\nAppended body.\r\n"),
     ]);
-    const [row] = await server.db.query("SELECT mail_id FROM mails WHERE user_id = $1", [user.id]);
+    const row = await server.db.one("mails", { user_id: user.id });
     const { body } = await http.get(`/api/mails/body/${row!.mail_id}`);
     expect(body.status).toBe("success");
     expect(body.body.html).toContain("Appended body.");
@@ -286,10 +286,7 @@ describe("a password reset over HTTP", () => {
     const idling = await openSession(server, user.username, user.password, "INBOX");
     await idling.idle();
     // A reset token, as the password-reset mail would have carried it.
-    await server.db.query(
-      "UPDATE users SET token = 'reset-token-e2e', expiry = NOW() + INTERVAL '1 hour' WHERE user_id = $1",
-      [user.id]
-    );
+    await server.db.update("users", { user_id: user.id }, { token: "reset-token-e2e", expiry: now().add(hours(1)) });
     const reset = await server.client().post("/api/users/set-info", {
       email: user.email,
       username: user.username,
@@ -313,10 +310,7 @@ describe("a password reset over HTTP", () => {
   test("leaves other accounts' connections alone", async () => {
     const mine = await account(0);
     const theirs = await account(0);
-    await server.db.query(
-      "UPDATE users SET token = 'reset-token-e2e', expiry = NOW() + INTERVAL '1 hour' WHERE user_id = $1",
-      [mine.user.id]
-    );
+    await server.db.update("users", { user_id: mine.user.id }, { token: "reset-token-e2e", expiry: now().add(hours(1)) });
     await server.client().post("/api/users/set-info", {
       email: mine.user.email,
       username: mine.user.username,

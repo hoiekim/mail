@@ -7,6 +7,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:tes
 import {
   ADMIN_PASSWORD,
   createUser,
+  minutes,
+  now,
   startServer,
   waitFor,
   type ApiClient,
@@ -37,13 +39,16 @@ interface SessionRow {
 }
 
 const sessionRows = (server: TestServer) =>
-  server.db.query<SessionRow>(
-    "SELECT session_id, session_username, auth_sid, auth_refresh_token, auth_recheck_at FROM sessions ORDER BY updated"
+  server.db.pick<SessionRow>(
+    "sessions",
+    ["session_id", "session_username", "auth_sid", "auth_refresh_token", "auth_recheck_at"],
+    {},
+    "updated"
   );
 
 /** Moves every session's re-check to `minutesAgo` minutes in the past. */
 const makeRecheckDue = (server: TestServer, minutesAgo = 1) =>
-  server.db.query("UPDATE sessions SET auth_recheck_at = now() - make_interval(mins => $1::int)", [minutesAgo]);
+  server.db.update("sessions", {}, { auth_recheck_at: now().sub(minutes(minutesAgo)) });
 
 /** A client signed in through single sign-on, and its session row. */
 const signedIn = async (server: TestServer, issuer: FakeIssuer, who: Identity = alice) => {
@@ -67,7 +72,7 @@ const expectSessionEnded = async (server: TestServer, client: ApiClient, session
   expect(me.setCookies).toEqual([]);
   const mails = await client.get("/api/mails/accounts");
   expect({ status: mails.status, body: mails.body }).toEqual({ status: 401, body: NOT_LOGGED_IN });
-  expect(await server.db.query("SELECT 1 FROM sessions WHERE session_id = $1", [sessionId])).toEqual([]);
+  expect(await server.db.count("sessions", { session_id: sessionId })).toBe(0);
 };
 
 describe("the ten-minute re-check of a single sign-on session", () => {
@@ -84,7 +89,7 @@ describe("the ten-minute re-check of a single sign-on session", () => {
   });
 
   beforeEach(async () => {
-    await server.db.query("DELETE FROM sessions");
+    await server.db.remove("sessions");
     issuer.resetReplies();
     issuer.rotateRefreshTokens = false;
     issuer.up();
@@ -138,7 +143,7 @@ describe("the ten-minute re-check of a single sign-on session", () => {
 
   test("is made by whichever request comes first, whatever it asks for", async () => {
     for (const path of ["/api/ping", "/", "/api/mails/accounts", "/api/auth/login", "/api/nowhere"]) {
-      await server.db.query("DELETE FROM sessions");
+      await server.db.remove("sessions");
       const { client } = await signedIn(server, issuer);
       await makeRecheckDue(server);
       issuer.clearCalls();
@@ -318,7 +323,7 @@ describe("the ten-minute re-check of a single sign-on session", () => {
 
   test("a session row that names a provider session but no re-check time is a password session", async () => {
     const { client, row } = await signedIn(server, issuer);
-    await server.db.query("UPDATE sessions SET auth_recheck_at = NULL");
+    await server.db.update("sessions", {}, { auth_recheck_at: null });
     // With password sign-in off, that ends it.
     await expectSessionEnded(server, client, row.session_id);
   });
@@ -329,8 +334,8 @@ describe("the ten-minute re-check of a single sign-on session", () => {
     await makeRecheckDue(server);
     issuer.clearCalls();
 
-    await server.db.query("DELETE FROM users WHERE username = 'dora'");
-    await server.db.query("UPDATE users SET is_deleted = TRUE WHERE username = 'emil'");
+    await server.db.remove("users", { username: "dora" });
+    await server.db.update("users", { username: "emil" }, { is_deleted: true });
     await expectSessionEnded(server, deleted.client, deleted.row.session_id);
     await expectSessionEnded(server, softDeleted.client, softDeleted.row.session_id);
     expect(issuer.calls).toEqual([]);
@@ -428,10 +433,7 @@ describe("sessions and the sign-in mode", () => {
     const kept = await signedIn(server, issuer);
     const late = await signedIn(server, issuer, person("larry"));
     await makeRecheckDue(server, 30);
-    await server.db.query(
-      "UPDATE sessions SET auth_recheck_at = now() - interval '61 minutes' WHERE session_id = $1",
-      [late.row.session_id]
-    );
+    await server.db.update("sessions", { session_id: late.row.session_id }, { auth_recheck_at: now().sub(minutes(61)) });
     await issuer.down();
     try {
       await server.restart();
@@ -457,7 +459,7 @@ describe("DELETE /api/users/login", () => {
   });
 
   beforeEach(async () => {
-    await server.db.query("DELETE FROM sessions");
+    await server.db.remove("sessions");
     issuer.resetReplies();
     issuer.up();
     issuer.clearCalls();

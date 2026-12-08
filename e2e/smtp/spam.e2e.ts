@@ -1,7 +1,22 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { createUser, type TestServer, type TestUser } from "../harness";
 import { proxyLine } from "../harness/smtp";
-import { FIXED_DATE, FIXED_DATE_ISO, Mailer, bootAll, closeClients, crlf, deliver, mailByMessageId, mappingsOf, messageId, session, uniqueName, type Row } from "./support";
+import {
+  FIXED_DATE,
+  FIXED_DATE_ISO,
+  Mailer,
+  bootAll,
+  closeClients,
+  crlf,
+  deliver,
+  mailByMessageId,
+  mailsByMessageId,
+  mappingsOf,
+  messageId,
+  session,
+  uniqueName,
+  type Row,
+} from "./support";
 
 // The spam check every inbound message goes through before it is stored:
 // the sender allowlist, the content rules, and the per-user classifier. The
@@ -249,7 +264,7 @@ describe("the verdict", () => {
       to: [listed.at("a"), unlisted.at("b")],
       data: build(id, { subject: null, body: "free crypto at bit.ly/x" }),
     });
-    const rows = await server.db.query("SELECT m.*, u.username FROM mails m JOIN users u USING (user_id) WHERE m.message_id = $1", [id]);
+    const rows = await mailsByMessageId(server, id);
     const byUser = new Map(rows.map((row) => [row.username, verdict(row)]));
     expect(byUser.get(listed.username)).toEqual({ score: 0, reasons: ["Sender is allowlisted"], spam: false });
     expect(byUser.get(unlisted.username)).toEqual({
@@ -348,7 +363,7 @@ describe("the per-user classifier", () => {
   const train = async (userId: string, docs: { spam: number; ham: number }, words: Record<string, [number, number]>) => {
     const rows: [string, number, number][] = [["__total__", docs.spam, docs.ham], ...Object.entries(words).map(([word, [spam, ham]]) => [word, spam, ham] as [string, number, number])];
     for (const [word, spam, ham] of rows) {
-      await server.db.query("INSERT INTO spam_training (user_id, word, spam_count, ham_count) VALUES ($1, $2, $3, $4)", [userId, word, spam, ham]);
+      await server.db.insert("spam_training", { user_id: userId, word, spam_count: spam, ham_count: ham });
     }
   };
   const judgeFor = async (user: { at(local: string): string }, message: Message) => {

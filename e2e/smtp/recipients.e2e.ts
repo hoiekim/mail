@@ -331,16 +331,18 @@ describe("local recipients", () => {
   test("mail for an account that has no domain row yet is accepted, and gives it its own name", async () => {
     // An account the previous version created mid-rollout: its row has no
     // domain until the next boot, or until its first mail, as here.
-    const [late] = await server.db.query<{ user_id: string }>(
-      "INSERT INTO users (username, password, email) VALUES ('late', 'x', 'late@elsewhere.example') RETURNING user_id"
-    );
+    const late = await server.db.insert<{ user_id: string }>("users", {
+      username: "late",
+      password: "x",
+      email: "late@elsewhere.example",
+    });
     const id = messageId("late");
     const smtp = await session(server);
     const result = await smtp.transaction({ from: "bounce@remote.example", to: ["x@late.mail.test"], data: plain({ messageId: id }) });
     expect(raws(result.replies)).toEqual([ACCEPTED, ACCEPTED, "250 OK: message queued"]);
     const rows = await mailsByMessageId(server, id);
     expect(rows.map((row) => row.username)).toEqual(["late"]);
-    expect(await server.db.query("SELECT user_id FROM domains WHERE name = 'late.mail.test'")).toEqual([{ user_id: late!.user_id }]);
+    expect(await server.db.pick("domains", ["user_id"], { name: "late.mail.test" })).toEqual([{ user_id: late.user_id }]);
   });
 
   test("the same recipient twice is accepted twice and delivered once", async () => {
@@ -390,7 +392,7 @@ describe("unknown local recipients", () => {
     const smtp = await from(freshAddress());
     await smtp.send("MAIL FROM:<bounce@remote.example>");
     expect((await smtp.rcptTo(`x@${name}.mail.test`)).raw).toBe(ACCEPTED);
-    await proxied.db.query("UPDATE users SET is_deleted = TRUE WHERE username = $1", [name]);
+    await proxied.db.update("users", { username: name }, { is_deleted: true });
     expect((await smtp.rcptTo(`y@${name}.mail.test`)).raw).toBe(NO_MAILBOX);
   });
 
@@ -436,10 +438,7 @@ describe("unknown local recipients", () => {
     // The row holds the name from the first token request; the sign-up
     // completes on the same row, so what is delivered now is kept for it.
     const name = uniqueName("pending");
-    const [row] = await proxied.db.query<{ user_id: string }>(
-      "INSERT INTO users (username, email) VALUES ($1, $2) RETURNING user_id",
-      [name, `${name}@elsewhere.example`]
-    );
+    const row = await proxied.db.insert<{ user_id: string }>("users", { username: name, email: `${name}@elsewhere.example` });
     const id = messageId("pending");
     const smtp = await from(freshAddress());
     await smtp.send("MAIL FROM:<bounce@remote.example>");
@@ -472,7 +471,7 @@ describe("a mailbox that goes away mid-transaction", () => {
     const smtp = await session(server);
     await smtp.send("MAIL FROM:<bounce@remote.example>");
     expect((await smtp.rcptTo(`x@${name}.mail.test`)).raw).toBe(ACCEPTED);
-    await server.db.query("DELETE FROM users WHERE username = $1", [name]);
+    await server.db.remove("users", { username: name });
     expect((await smtp.data(plain({ messageId: id }))).raw).toBe("451 4.2.1 Error: mailbox unavailable, try again later");
     expect(await mailsByMessageId(server, id)).toEqual([]);
     // The session carries on.
@@ -487,7 +486,7 @@ describe("a mailbox that goes away mid-transaction", () => {
     await smtp.send("MAIL FROM:<bounce@remote.example>");
     expect((await smtp.rcptTo(`x@${name}.mail.test`)).raw).toBe(ACCEPTED);
     expect((await smtp.rcptTo("x@bob.mail.test")).raw).toBe(ACCEPTED);
-    await server.db.query("DELETE FROM users WHERE username = $1", [name]);
+    await server.db.remove("users", { username: name });
     expect((await smtp.data(plain({ messageId: id }))).raw).toBe("250 OK: message queued");
     expect((await mailsByMessageId(server, id)).map((row) => row.username)).toEqual(["bob"]);
   });

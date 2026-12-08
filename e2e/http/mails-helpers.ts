@@ -205,18 +205,13 @@ export const fields = (values: Record<string, string>): FormPart[] =>
 
 /** The newest mail a user holds, by insertion. */
 export const latestMail = async (server: TestServer, userId: string): Promise<Record<string, any>> => {
-  const [row] = await server.db.query(
-    "SELECT * FROM mails WHERE user_id = $1 ORDER BY updated DESC, mail_id DESC LIMIT 1",
-    [userId]
-  );
+  const row = await server.db.one("mails", { user_id: userId }, "updated DESC, mail_id DESC");
   if (!row) throw new Error(`User ${userId} holds no mail`);
   return row;
 };
 
-export const countMails = async (server: TestServer, userId: string): Promise<number> => {
-  const [row] = await server.db.query<{ n: string }>("SELECT count(*) AS n FROM mails WHERE user_id = $1", [userId]);
-  return Number(row!.n);
-};
+export const countMails = (server: TestServer, userId: string): Promise<number> =>
+  server.db.count("mails", { user_id: userId });
 
 /** Every JSON value type a body field can carry, with a label for the test output. */
 export const JSON_VALUES: [string, unknown][] = [

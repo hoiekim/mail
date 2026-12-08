@@ -175,7 +175,7 @@ describe("GET /api/mails/attachment/:id — an expunged mail", () => {
     const live = await box.mail({ attachments: [attachment(id)] });
     await box.mail({ expunged: true, attachments: [attachment(id)] });
     expect((await get(id)).text).toBe("moved");
-    await server.db.query("UPDATE mails SET expunged = TRUE WHERE mail_id = $1", [live.mail_id]);
+    await server.db.update("mails", { mail_id: live.mail_id }, { expunged: true });
     expect((await get(id)).body).toEqual(NOT_FOUND);
   });
 });

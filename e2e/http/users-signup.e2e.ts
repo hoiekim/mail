@@ -4,6 +4,10 @@ import {
   MAILGUN_KEY,
   adminUser,
   createUser,
+  giveViewerRole,
+  hours,
+  now,
+  seconds,
   type MailgunRequest,
   type TestServer,
   type TestUser,
@@ -43,7 +47,7 @@ afterAll(async () => {
 });
 
 const requestToken = (email: unknown) => server.client().post("/api/users/token", { email });
-const userCount = async () => (await server.db.query("SELECT COUNT(*)::int AS count FROM users"))[0]!.count as number;
+const userCount = () => server.db.count("users");
 const mailsTo = (email: string): MailgunRequest[] =>
   server.mailgun.requests.filter((request) => request.fields.to?.includes(email));
 
@@ -157,16 +161,12 @@ describe("POST /api/users/token — addresses that get a success and no mail", (
   test("an account's address on a domain someone else reads", async () => {
     // admin owns mail.test; a viewer of it would read the token mailed there.
     const viewer = await createUser(server, "watcher");
-    await server.db.query(
-      `INSERT INTO domain_roles (domain_id, user_id, role)
-       SELECT domain_id, $1, 'viewer' FROM domains WHERE name = 'mail.test'`,
-      [viewer.id]
-    );
+    await giveViewerRole(server, viewer.id, "mail.test");
     try {
       await expectSilentSuccess(admin.email);
       expect(await userRow(server, "admin")).toMatchObject({ token: null, expiry: null });
     } finally {
-      await server.db.query("DELETE FROM domain_roles WHERE user_id = $1", [viewer.id]);
+      await server.db.remove("domain_roles", { user_id: viewer.id });
     }
   });
 
@@ -209,18 +209,18 @@ describe("POST /api/users/token — admin is an account like any other", () => {
       expect(row.token).toMatch(/^[0-9a-f]{64}$/);
       expect(server.mailgun.requests.length).toBe(sent);
     } finally {
-      await server.db.query("UPDATE users SET token = NULL, expiry = NULL WHERE username = 'admin'");
+      await server.db.update("users", { username: "admin" }, { token: null, expiry: null });
     }
   });
 
   test("so does an address outside the served domain", async () => {
-    await server.db.query("UPDATE users SET email = 'owner@elsewhere.example' WHERE username = 'admin'");
+    await server.db.update("users", { username: "admin" }, { email: "owner@elsewhere.example" });
     try {
       expect((await requestToken("owner@elsewhere.example")).body).toEqual(SUCCESS);
       expect((await userRow(server, "admin"))!.token).toMatch(/^[0-9a-f]{64}$/);
       expect(mailsTo("owner@elsewhere.example")).toHaveLength(1);
     } finally {
-      await server.db.query("UPDATE users SET email = $1, token = NULL, expiry = NULL WHERE username = 'admin'", [admin.email]);
+      await server.db.update("users", { username: "admin" }, { email: admin.email, token: null, expiry: null });
     }
   });
 });
@@ -350,7 +350,7 @@ describe("POST /api/users/token — a new address (sign-up)", () => {
   test("leaves no copy of the mail in admin's mailbox", async () => {
     await requestToken("nocopy@elsewhere.example");
     expect(mailsTo("nocopy@elsewhere.example")).toHaveLength(1);
-    expect(await server.db.query("SELECT 1 FROM mails")).toEqual([]);
+    expect(await server.db.count("mails")).toBe(0);
   });
 
   test("puts the address into the link as it was given", async () => {
@@ -503,12 +503,8 @@ describe("POST /api/users/set-info — what it refuses", () => {
   test("an account whose address someone else reads, before anything is written", async () => {
     // A viewer of mail.test could have read the token mailed to admin.
     const viewer = await createUser(server, "onlooker");
-    await server.db.query(
-      `INSERT INTO domain_roles (domain_id, user_id, role)
-       SELECT domain_id, $1, 'viewer' FROM domains WHERE name = 'mail.test'`,
-      [viewer.id]
-    );
-    await server.db.query("UPDATE users SET token = 'seeded-token', expiry = NOW() + INTERVAL '1 hour' WHERE username = 'admin'");
+    await giveViewerRole(server, viewer.id, "mail.test");
+    await server.db.update("users", { username: "admin" }, { token: "seeded-token", expiry: now().add(hours(1)) });
     try {
       const before = (await userRow(server, "admin"))!;
       const result = await setInfo({ email: before.email, username: "admin", password: "taken-over", token: "seeded-token" });
@@ -523,8 +519,8 @@ describe("POST /api/users/set-info — what it refuses", () => {
       const login = await server.client().post("/api/users/login", { username: "admin", password: ADMIN_PASSWORD });
       expect(login.body.status).toBe("success");
     } finally {
-      await server.db.query("DELETE FROM domain_roles WHERE user_id = $1", [viewer.id]);
-      await server.db.query("UPDATE users SET token = NULL, expiry = NULL WHERE username = 'admin'");
+      await server.db.remove("domain_roles", { user_id: viewer.id });
+      await server.db.update("users", { username: "admin" }, { token: null, expiry: null });
     }
   });
 });
@@ -532,10 +528,10 @@ describe("POST /api/users/set-info — what it refuses", () => {
 describe("POST /api/users/set-info — resetting a password", () => {
   let sequence = 0;
   /** A registered user with a reset token on the row. */
-  const userWithToken = async (expiry = "NOW() + INTERVAL '1 hour'") => {
+  const userWithToken = async (expiry: ReturnType<typeof now> | null = now().add(hours(1))) => {
     const user = await createUser(server, `reset${++sequence}`);
     const token = `reset-token-${sequence}`;
-    await server.db.query(`UPDATE users SET token = $2, expiry = ${expiry} WHERE user_id = $1`, [user.id, token]);
+    await server.db.update("users", { user_id: user.id }, { token, expiry });
     return { user, token };
   };
 
@@ -625,7 +621,7 @@ describe("POST /api/users/set-info — resetting a password", () => {
 
   test("a row that predates credential generations moves from 1 to 2", async () => {
     const { user, token } = await userWithToken();
-    await server.db.query("UPDATE users SET password_version = NULL WHERE user_id = $1", [user.id]);
+    await server.db.update("users", { user_id: user.id }, { password_version: null });
     const result = await server.client().post("/api/users/set-info", {
       email: user.email,
       username: user.username,
@@ -722,7 +718,7 @@ describe("POST /api/users/set-info — resetting a password", () => {
       expect(result.status).toBe(500);
       expect(result.body).toEqual(INTERNAL_ERROR);
     }
-    await server.db.query("UPDATE users SET token = '' WHERE user_id = $1", [user.id]);
+    await server.db.update("users", { user_id: user.id }, { token: "" });
     const emptyStored = await server.client().post("/api/users/set-info", {
       email: user.email,
       username: user.username,
@@ -735,7 +731,7 @@ describe("POST /api/users/set-info — resetting a password", () => {
   });
 
   test("an expired token is a 500, and is cleared off the account", async () => {
-    const { user, token } = await userWithToken("NOW() - INTERVAL '1 second'");
+    const { user, token } = await userWithToken(now().sub(seconds(1)));
     const before = (await userRow(server, user.username))!;
     const result = await server.client().post("/api/users/set-info", {
       email: user.email,
@@ -753,7 +749,7 @@ describe("POST /api/users/set-info — resetting a password", () => {
   });
 
   test("a token without an expiry does not expire", async () => {
-    const { user, token } = await userWithToken("NULL");
+    const { user, token } = await userWithToken(null);
     const result = await server.client().post("/api/users/set-info", {
       email: user.email,
       username: user.username,
@@ -787,7 +783,7 @@ describe("POST /api/users/set-info — the username", () => {
   test("is ignored for an account that already has one", async () => {
     const user = await createUser(server, "keepsname");
     await createUser(server, "takenname");
-    await server.db.query("UPDATE users SET token = 'keep-token' WHERE user_id = $1", [user.id]);
+    await server.db.update("users", { user_id: user.id }, { token: "keep-token" });
     const result = await server.client().post("/api/users/set-info", {
       email: user.email,
       username: "takenname",
@@ -801,9 +797,12 @@ describe("POST /api/users/set-info — the username", () => {
 
   test("is taken from the request by a row whose own username is empty", async () => {
     await createUser(server, "occupied");
-    const [row] = await server.db.query<{ user_id: string }>(
-      "INSERT INTO users (username, password, email, token) VALUES ('', 'x', 'nameless@elsewhere.example', 'nameless-token') RETURNING user_id"
-    );
+    const row = await server.db.insert<{ user_id: string }>("users", {
+      username: "",
+      password: "x",
+      email: "nameless@elsewhere.example",
+      token: "nameless-token",
+    });
     const body = { email: "nameless@elsewhere.example", password: "new-password", token: "nameless-token" };
 
     const taken = await server.client().post("/api/users/set-info", { ...body, username: "occupied" });
@@ -1003,7 +1002,7 @@ describe("POST /api/users/set-info — completing a new sign-up", () => {
   test("an expired sign-up is a 500, and its row is removed so the address can start again", async () => {
     const email = "late@elsewhere.example";
     const placeholder = await signUp(email);
-    await server.db.query("UPDATE users SET expiry = NOW() - INTERVAL '1 second' WHERE user_id = $1", [placeholder.user_id]);
+    await server.db.update("users", { user_id: placeholder.user_id }, { expiry: now().sub(seconds(1)) });
 
     const result = await server.client().post("/api/users/set-info", {
       email,

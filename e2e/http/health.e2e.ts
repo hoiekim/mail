@@ -246,10 +246,10 @@ describe("GET /api/health when something is down", () => {
     expect(titles).toContain("🚨 Mail Server Error: Unhandled Middleware Error");
     expect(titles).toContain("🚨 Mail Server Error: Route Error: POST /login");
     const middleware = server.alarms.alarms.find((alarm) => alarm.title.endsWith("Unhandled Middleware Error"))!;
-    expect(middleware.description).toBe(
-      `**Request:** GET /api/ping\n**Error:** database "${server.db.name}" is not currently accepting connections`
-    );
+    // The database client's own words for the connection it lost: how it
+    // was lost (closed, reset) depends on when the outage caught it.
+    expect(middleware.description).toMatch(/^\*\*Request:\*\* GET \/api\/ping\n\*\*Error:\*\* connection to the database lost: \S/);
     const route = server.alarms.alarms.find((alarm) => alarm.title.endsWith("Route Error: POST /login"))!;
-    expect(route.description).toBe(`**Error:** database "${server.db.name}" is not currently accepting connections`);
+    expect(route.description).toMatch(/^\*\*Error:\*\* connection to the database lost: \S/);
   });
 });

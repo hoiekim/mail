@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import type { TestServer } from "../harness";
+import { Query, Type, col, type TestServer } from "../harness";
 import { FIXED_DATE, Mailer, attachmentBytes, boot, crlf, octets, type Row } from "./support";
 
 // What the text and html columns hold for each shape of message body.
@@ -316,7 +316,12 @@ describe("charsets of a text part", () => {
 
   test("a UTF-8 byte-order mark at the start of the body is kept as U+FEFF", async () => {
     const mail = await mailer.store(singleBytes(["Content-Type: text/plain; charset=utf-8"], "\xef\xbb\xbfwith bom\r\n"));
-    expect(mail.text).toBe("﻿with bom\n");
+    // The database client drops a byte-order mark at the start of any text it
+    // reads, so the column is read as bytes to see what the server stored.
+    const [row] = await server.db.query<{ text: Uint8Array }>(
+      Query.table("mails").filter(col("mail_id").eq(mail.mail_id)).select("text", col("text").cast(Type.Bytes))
+    );
+    expect(new TextDecoder("utf-8", { ignoreBOM: true }).decode(row.text)).toBe("\uFEFFwith bom\n");
   });
 
   test("the charset applies to HTML parts the same way", async () => {

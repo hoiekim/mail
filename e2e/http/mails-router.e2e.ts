@@ -95,7 +95,7 @@ describe("the session gate of /api/mails", () => {
       is_spam: false,
     });
     expect(server.mailgun.requests).toEqual([]);
-    expect(await server.db.query("SELECT 1 FROM spam_allowlist WHERE pattern = 'anon@example.com'")).toEqual([]);
+    expect(await server.db.count("spam_allowlist", { pattern: "anon@example.com" })).toBe(0);
   });
 
   test("an unknown path under /api/mails is 401 without a session and 404 with one", async () => {

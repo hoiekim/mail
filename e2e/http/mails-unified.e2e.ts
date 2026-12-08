@@ -147,12 +147,19 @@ describe("GET /api/mails/unified — the full list", () => {
   test("holds at most 10000 rows: unread first, so read mail is what falls off", async () => {
     const box = await newMailbox(server);
     const me = box.address();
-    await server.db.query(
-      `INSERT INTO mails (user_id, message_id, subject, date, to_address, to_text, envelope_to, text, read)
-       SELECT $1, '<bulk-' || g || '@x>', 'bulk ' || g, timestamptz '2026-01-01T00:00:00Z' + g * interval '1 second',
-              $2::jsonb, $3, $2::jsonb, 'body ' || g, g > 9000
-       FROM generate_series(1, 10002) g`,
-      [box.id, [{ address: me }], me]
+    await server.db.insertMany(
+      "mails",
+      Array.from({ length: 10002 }, (_, i) => ({
+        user_id: box.id,
+        message_id: `<bulk-${i + 1}@x>`,
+        subject: `bulk ${i + 1}`,
+        date: new Date(Date.UTC(2026, 0, 1) + (i + 1) * 1000),
+        to_address: [{ address: me }],
+        to_text: me,
+        envelope_to: [{ address: me }],
+        text: `body ${i + 1}`,
+        read: i + 1 > 9000,
+      }))
     );
     const rows = await unified(box);
     expect(rows).toHaveLength(10000);
@@ -280,12 +287,19 @@ describe("GET /api/mails/unified?limit= — pages", () => {
   test("the largest page: 10000 rows and a cursor to the rest", async () => {
     const big = await newMailbox(server);
     const me = big.address();
-    await server.db.query(
-      `INSERT INTO mails (user_id, message_id, subject, date, to_address, to_text, envelope_to, text, read)
-       SELECT $1, '<bulk-' || g || '@x>', 'bulk ' || g, timestamptz '2026-01-01T00:00:00Z' + g * interval '1 second',
-              $2::jsonb, $3, $2::jsonb, 'body ' || g, g % 2 = 0
-       FROM generate_series(1, 10001) g`,
-      [big.id, [{ address: me }], me]
+    await server.db.insertMany(
+      "mails",
+      Array.from({ length: 10001 }, (_, i) => ({
+        user_id: big.id,
+        message_id: `<bulk-${i + 1}@x>`,
+        subject: `bulk ${i + 1}`,
+        date: new Date(Date.UTC(2026, 0, 1) + (i + 1) * 1000),
+        to_address: [{ address: me }],
+        to_text: me,
+        envelope_to: [{ address: me }],
+        text: `body ${i + 1}`,
+        read: (i + 1) % 2 === 0,
+      }))
     );
     const first = await unified(big, "?limit=10000");
     expect(first.headers).toHaveLength(10000);

@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import type { TestServer } from "../harness";
+import { oneOf, type TestServer } from "../harness";
 import type { SmtpClient } from "../harness/smtp";
 import { boot, closeClients, mailByMessageId, mailsByMessageId, messageId, plain, session } from "./support";
 
@@ -66,9 +66,7 @@ describe("with room for one", () => {
     for (const id of ids) waiting.push(await sendWhole(single, id));
     expect(await finish(holder)).toBe(QUEUED);
     for (const smtp of waiting) expect((await smtp.read()).raw).toBe(QUEUED);
-    const order = await single.db.query<{ message_id: string }>("SELECT message_id FROM mails WHERE message_id = ANY($1) ORDER BY uid_domain", [
-      `{${ids.map((id) => `"${id}"`).join(",")}}`,
-    ]);
+    const order = await single.db.pick<{ message_id: string }>("mails", ["message_id"], { message_id: oneOf(ids) }, "uid_domain");
     expect(order.map((row) => row.message_id)).toEqual(ids);
   });
 

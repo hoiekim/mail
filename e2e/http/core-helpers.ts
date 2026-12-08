@@ -4,10 +4,8 @@
  * request pipeline and boot.
  */
 import crypto from "crypto";
-import { SQL } from "bun";
 import { expect } from "bun:test";
 import {
-  POSTGRES,
   startServer as startHarnessServer,
   waitFor,
   type ApiClient,
@@ -173,18 +171,13 @@ export interface SessionRow {
   updated: Date;
 }
 
-export const sessionRow = async (server: TestServer, sessionId: string): Promise<SessionRow | undefined> => {
-  const [row] = await server.db.query<SessionRow>("SELECT * FROM sessions WHERE session_id = $1", [sessionId]);
-  return row;
-};
+export const sessionRow = (server: TestServer, sessionId: string): Promise<SessionRow | undefined> =>
+  server.db.one<SessionRow>("sessions", { session_id: sessionId });
 
 export const sessionRows = (server: TestServer): Promise<SessionRow[]> =>
-  server.db.query<SessionRow>("SELECT * FROM sessions ORDER BY updated, session_id");
+  server.db.rows<SessionRow>("sessions", {}, "updated, session_id");
 
-export const sessionCount = async (server: TestServer): Promise<number> => {
-  const [row] = await server.db.query<{ count: number }>("SELECT COUNT(*)::int AS count FROM sessions");
-  return row!.count;
-};
+export const sessionCount = (server: TestServer): Promise<number> => server.db.count("sessions");
 
 export interface UserRow {
   user_id: string;
@@ -200,15 +193,11 @@ export interface UserRow {
   auth_sub: string | null;
 }
 
-export const userRow = async (server: TestServer, username: string): Promise<UserRow | undefined> => {
-  const [row] = await server.db.query<UserRow>("SELECT * FROM users WHERE username = $1", [username]);
-  return row;
-};
+export const userRow = (server: TestServer, username: string): Promise<UserRow | undefined> =>
+  server.db.one<UserRow>("users", { username });
 
-export const userRowByEmail = async (server: TestServer, email: string): Promise<UserRow | undefined> => {
-  const [row] = await server.db.query<UserRow>("SELECT * FROM users WHERE email = $1", [email]);
-  return row;
-};
+export const userRowByEmail = (server: TestServer, email: string): Promise<UserRow | undefined> =>
+  server.db.one<UserRow>("users", { email });
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -276,42 +265,19 @@ export const mailgunSignature = (
 });
 
 /**
- * Runs `during` while the server's database refuses every connection, then
- * lets connections in again and waits until the server reports itself healthy.
- * The database and its rows are untouched; only connecting to it fails.
+ * Runs `during` while the server's database refuses every connection, those
+ * the server holds included (`db.offline`), then lets connections in again
+ * and waits until the server reports itself healthy. The database and its
+ * rows are untouched; only reaching it fails.
  */
 export const withDatabaseOffline = async <T>(server: TestServer, during: () => Promise<T>): Promise<T> => {
-  const admin = new SQL({
-    hostname: POSTGRES.host,
-    port: POSTGRES.port,
-    username: POSTGRES.user,
-    password: POSTGRES.password,
-    database: "postgres",
-    max: 1,
-    prepare: false,
-  });
   try {
-    await admin.unsafe(`ALTER DATABASE ${server.db.name} WITH ALLOW_CONNECTIONS false`);
-    await admin.unsafe(
-      `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${server.db.name}' AND pid <> pg_backend_pid()`
-    );
-    return await during();
+    return await server.db.offline(during);
   } finally {
-    await admin.unsafe(`ALTER DATABASE ${server.db.name} WITH ALLOW_CONNECTIONS true`);
-    await admin.close();
     await waitFor(async () => (await server.client().get("/api/health")).status === 200, {
       what: "the server to reach its database again",
       timeoutMs: 15_000,
     });
-    // The harness's own connection was terminated too; this makes it reconnect.
-    await waitFor(
-      () =>
-        server.db.query("SELECT 1").then(
-          () => true,
-          () => false
-        ),
-      { what: "the test's own database connection" }
-    );
   }
 };
 

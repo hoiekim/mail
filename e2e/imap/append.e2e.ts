@@ -35,8 +35,9 @@ const message = (id: string, extraHeaders: string[] = []): string =>
     ""
   );
 
+/** `columns` ("a, b") of the user's mails, in the order of their UIDs. */
 const rowsOf = (user: TestUser, columns: string) =>
-  server.db.query(`SELECT ${columns} FROM mails WHERE user_id = $1 ORDER BY sent, uid_domain`, [user.id]);
+  server.db.pick("mails", columns.split(",").map((column) => column.trim()), { user_id: user.id }, "sent, uid_domain");
 
 /** `seq/uid subject (flags)` for every message of `mailbox`, which is left selected. */
 const listing = async (imap: ImapClient, mailbox: string): Promise<string[]> => {
@@ -169,9 +170,9 @@ describe("APPEND: the command", () => {
     expect(large.length).toBeGreaterThan(1_800_000);
     const result = await imap.command(["APPEND INBOX ", lit(large)]);
     expect(result.status).toBe("OK");
-    const [row] = await server.db.query("SELECT octet_length(text) AS size FROM mails WHERE user_id = $1", [user.id]);
+    const [row] = await server.db.pick<{ text: string }>("mails", ["text"], { user_id: user.id });
     // Stored with LF line endings: one octet less per line than was sent.
-    expect(row!.size).toBe(text.length - 39_999 + 1);
+    expect(Buffer.byteLength(row!.text)).toBe(text.length - 39_999 + 1);
     imap.close();
   });
 });
@@ -244,10 +245,7 @@ describe("APPEND: what is stored", () => {
     expect(await rowsOf(user, "read, saved, answered, deleted, draft")).toEqual([
       { read: true, saved: true, answered: true, deleted: true, draft: false },
     ]);
-    const filed = await server.db.query(
-      "SELECT mailbox, uid FROM mail_mailbox_uid WHERE user_id = $1 ORDER BY mailbox",
-      [user.id]
-    );
+    const filed = await server.db.pick("mail_mailbox_uid", ["mailbox", "uid"], { user_id: user.id }, "mailbox");
     expect(filed).toEqual([
       { mailbox: "INBOX", uid: "1" },
       { mailbox: "Starred", uid: "1" },
@@ -301,8 +299,8 @@ describe("APPEND: what is stored", () => {
   });
 
   test("a NUL character is left out of what is stored, and a Message-ID too long to store is dropped", async () => {
-    // Either one failed the save: PostgreSQL text holds no NUL, and the
-    // message_id column holds 512 characters.
+    // Either one failed the save: the server's earlier database (PostgreSQL)
+    // held no NUL in text, and the message_id column holds 512 characters.
     const { imap, user } = await account();
     const appended = await imap.command([
       "APPEND INBOX ",
@@ -453,10 +451,7 @@ describe("APPEND: the same Message-ID again", () => {
     const second = await imap.command(["APPEND folder ", lit(message("dup"))]);
     expect(second.text).toMatch(/^\[APPENDUID \d+ 1\] APPEND completed$/);
     expect(await rowsOf(user, "message_id")).toEqual([{ message_id: "dup@append.example" }]);
-    const filed = await server.db.query(
-      "SELECT mailbox, uid FROM mail_mailbox_uid WHERE user_id = $1 ORDER BY mailbox",
-      [user.id]
-    );
+    const filed = await server.db.pick("mail_mailbox_uid", ["mailbox", "uid"], { user_id: user.id }, "mailbox");
     expect(filed).toEqual([
       { mailbox: "INBOX", uid: "1" },
       { mailbox: "folder", uid: "1" },

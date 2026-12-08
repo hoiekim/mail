@@ -33,6 +33,7 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@happy-dom/global-registrator": "^20.10.6",
+    "@hoie/database-client": "0.1.5",
     "@types/bun": "^1.1.0",
     "@types/marked": "4",
     "@types/react": "^18.0.33",

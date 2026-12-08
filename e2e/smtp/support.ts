@@ -7,7 +7,7 @@ import crypto from "crypto";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { sleep, startServer, type ServerOptions, type TestServer } from "../harness";
+import { contains, startServer, type ServerOptions, type TestServer } from "../harness";
 import { SmtpClient, type SmtpConnectOptions, type SmtpReply } from "../harness/smtp";
 
 /** The name the server greets with: the machine's host name, which the tests share. */
@@ -19,14 +19,11 @@ export const MAX_MESSAGE_BYTES = 36_700_160;
 export type Listener = "smtp" | "smtps" | "submission";
 
 /**
- * `startServer`, tried again when the machine, not the server, got in the way:
- *
- * - a listener could not bind. The harness picks ports by probing for free
- *   ones, and another process (or another server starting at the same moment)
- *   can take one before the server binds it; the server then never becomes
- *   healthy.
- * - PostgreSQL had no connection to spare. Every server under test keeps ten
- *   open, so suites running side by side can reach `max_connections`.
+ * `startServer`, tried again when the machine, not the server, got in the
+ * way: a listener could not bind. The harness picks ports by probing for free
+ * ones, and another process (or another server starting at the same moment)
+ * can take one before the server binds it; the server then never becomes
+ * healthy.
  */
 export const boot = async (options: ServerOptions = {}): Promise<TestServer> => {
   let failure: unknown;
@@ -36,8 +33,7 @@ export const boot = async (options: ServerOptions = {}): Promise<TestServer> => 
     } catch (error) {
       failure = error;
       const text = `${String(error)} ${(error as { code?: string; errno?: string })?.errno ?? ""}`;
-      if (/too many clients|53300/.test(text)) await sleep(3000);
-      else if (!/EADDRINUSE|was not healthy/.test(text)) break;
+      if (!/EADDRINUSE|was not healthy/.test(text)) break;
     }
   }
   throw failure;
@@ -214,7 +210,7 @@ export class Mailer {
   async store(data: string | Uint8Array, options: { from?: string } = {}): Promise<Row> {
     const { final, recipient } = await this.send(data, options);
     if (final.code !== 250) throw new Error(`The delivery was refused: ${final.raw}`);
-    const rows = await this.server.db.query("SELECT * FROM mails WHERE envelope_to @> $1", [[{ address: recipient }]]);
+    const rows = await this.server.db.rows("mails", { envelope_to: contains([{ address: recipient }]) });
     if (rows.length !== 1) throw new Error(`Expected one stored mail for ${recipient}, found ${rows.length}`);
     return rows[0]!;
   }
@@ -225,26 +221,25 @@ export class Mailer {
 }
 
 export const userIdOf = async (server: TestServer, username: string): Promise<string> => {
-  const [row] = await server.db.query<{ user_id: string }>("SELECT user_id FROM users WHERE username = $1", [username]);
+  const row = await server.db.one<{ user_id: string }>("users", { username });
   if (!row) throw new Error(`No user named ${username}`);
   return row.user_id;
 };
 
 /** Every mail stored for `username`, oldest write first. */
-export const mailsOf = (server: TestServer, username: string): Promise<Row[]> =>
-  server.db.query(
-    `SELECT m.* FROM mails m JOIN users u USING (user_id)
-     WHERE u.username = $1 ORDER BY m.sent, m.uid_domain, m.updated`,
-    [username]
-  );
+export const mailsOf = async (server: TestServer, username: string): Promise<Row[]> => {
+  const user = await server.db.one("users", { username });
+  return user ? server.db.rows("mails", { user_id: user.user_id }, "sent, uid_domain, updated") : [];
+};
 
-/** The mails stored under one Message-ID, across users, in username order. */
-export const mailsByMessageId = (server: TestServer, id: string): Promise<Row[]> =>
-  server.db.query(
-    `SELECT m.*, u.username FROM mails m JOIN users u USING (user_id)
-     WHERE m.message_id = $1 ORDER BY u.username`,
-    [id]
+/** The mails stored under one Message-ID, across users, in username order, each with its owner's `username`. */
+export const mailsByMessageId = async (server: TestServer, id: string): Promise<Row[]> => {
+  const mails = await server.db.rows("mails", { message_id: id });
+  const withOwner = await Promise.all(
+    mails.map(async (mail) => ({ ...mail, username: (await server.db.one("users", { user_id: mail.user_id }))!.username }))
   );
+  return withOwner.sort((a, b) => (a.username < b.username ? -1 : a.username > b.username ? 1 : 0));
+};
 
 /** The one mail stored under a Message-ID; fails when there is none or several. */
 export const mailByMessageId = async (server: TestServer, id: string): Promise<Row> => {
@@ -255,27 +250,23 @@ export const mailByMessageId = async (server: TestServer, id: string): Promise<R
 
 /** The `mail_mailbox_uid` rows of one mail as `{ mailbox, uid }`, by mailbox name. */
 export const mappingsOf = async (server: TestServer, mailId: string): Promise<{ mailbox: string; uid: number }[]> => {
-  const rows = await server.db.query<{ mailbox: string; uid: string }>(
-    "SELECT mailbox, uid FROM mail_mailbox_uid WHERE mail_id = $1 ORDER BY mailbox",
-    [mailId]
-  );
+  const rows = await server.db.rows<{ mailbox: string; uid: string }>("mail_mailbox_uid", { mail_id: mailId }, "mailbox");
   return rows.map((row) => ({ mailbox: row.mailbox, uid: Number(row.uid) }));
 };
 
 /** The `mail_uid_counters` rows of a user, as plain values in a stable order. */
 export const countersOf = async (server: TestServer, username: string) => {
-  const rows = await server.db.query<{ uid_kind: string; uid_scope: string; sent: boolean; last_uid: string }>(
-    `SELECT c.uid_kind, c.uid_scope, c.sent, c.last_uid FROM mail_uid_counters c JOIN users u USING (user_id)
-     WHERE u.username = $1 ORDER BY c.uid_kind, c.uid_scope, c.sent`,
-    [username]
+  const user = await server.db.one("users", { username });
+  if (!user) return [];
+  const rows = await server.db.rows<{ uid_kind: string; uid_scope: string; sent: boolean; last_uid: string }>(
+    "mail_uid_counters",
+    { user_id: user.user_id },
+    "uid_kind, uid_scope, sent"
   );
   return rows.map((row) => ({ kind: row.uid_kind, scope: row.uid_scope, sent: row.sent, last: Number(row.last_uid) }));
 };
 
-export const countMails = async (server: TestServer): Promise<number> => {
-  const [row] = await server.db.query<{ n: string }>("SELECT COUNT(*) AS n FROM mails");
-  return Number(row!.n);
-};
+export const countMails = (server: TestServer): Promise<number> => server.db.count("mails");
 
 export const sha256 = (bytes: Uint8Array | string): string =>
   crypto.createHash("sha256").update(bytes).digest("hex");

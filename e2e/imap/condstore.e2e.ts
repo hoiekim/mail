@@ -33,10 +33,7 @@ const lines = async (imap: ImapClient, command: string) => {
 };
 
 const modseqCounter = async (user: TestUser) => {
-  const [row] = await server.db.query(
-    "SELECT last_uid FROM mail_uid_counters WHERE user_id = $1 AND uid_kind = 'modseq'",
-    [user.id]
-  );
+  const [row] = await server.db.pick("mail_uid_counters", ["last_uid"], { user_id: user.id, uid_kind: "modseq" });
   return Number(row!.last_uid);
 };
 
@@ -106,7 +103,7 @@ describe("CONDSTORE: mod-sequences", () => {
     const { imap, mails } = await inbox(2);
     await imap.command("FETCH 1 (BODY[TEXT])");
     expect((await imap.command("FETCH 1:2 (MODSEQ)")).untagged).toEqual(["* 1 FETCH (MODSEQ (3))", "* 2 FETCH (MODSEQ (2))"]);
-    const [row] = await server.db.query("SELECT read, modseq FROM mails WHERE mail_id = $1", [mails[0]!.mail_id]);
+    const [row] = await server.db.pick("mails", ["read", "modseq"], { mail_id: mails[0]!.mail_id });
     expect(row).toEqual({ read: true, modseq: "3" });
     imap.close();
   });
@@ -247,7 +244,7 @@ describe("CONDSTORE: STORE (UNCHANGEDSINCE)", () => {
       "* 1 FETCH (FLAGS (\\Seen) MODSEQ (2))",
       "A3 OK STORE completed",
     ]);
-    const [row] = await server.db.query("SELECT read, modseq FROM mails WHERE mail_id = $1", [mails[0]!.mail_id]);
+    const [row] = await server.db.pick("mails", ["read", "modseq"], { mail_id: mails[0]!.mail_id });
     expect(row).toEqual({ read: true, modseq: "2" });
     imap.close();
   });
@@ -258,7 +255,7 @@ describe("CONDSTORE: STORE (UNCHANGEDSINCE)", () => {
     expect((await imap.command("STORE 1 (UNCHANGEDSINCE 1) +FLAGS (\\Flagged)")).lines).toEqual([
       "A4 OK [MODIFIED 1] Conditional STORE failed",
     ]);
-    const [row] = await server.db.query("SELECT saved, modseq FROM mails WHERE mail_id = $1", [mails[0]!.mail_id]);
+    const [row] = await server.db.pick("mails", ["saved", "modseq"], { mail_id: mails[0]!.mail_id });
     expect(row).toEqual({ saved: false, modseq: "2" });
     imap.close();
   });

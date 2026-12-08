@@ -14,9 +14,16 @@ picks them up.
 
 ## What it needs
 
-- **PostgreSQL** it may create and drop databases on. Defaults to
-  `postgres:postgres@127.0.0.1:5432`; override with
-  `MAIL_E2E_POSTGRES_HOST`, `_PORT`, `_USER`, `_PASSWORD`.
+- **A hoie-database server** it may create and drop databases on, named by
+  an administrator's URL in `MAIL_E2E_DATABASE_URL` (default
+  `database://:admin@127.0.0.1:5454`: no database name, the administrator's
+  password). Each server the suite starts gets a database of its own
+  (`mail_e2e_…`), made with a password of its own and dropped when the server
+  stops; the server is given it as
+  `DATABASE_URL=database://<name>:<password>@127.0.0.1:<port>`, the port of a
+  relay to the database server that `server.db.offline` can cut. A run that was
+  killed leaves its databases behind: `dropLeftovers()` in
+  `harness/database.ts` drops every `mail_e2e_` database.
 - **`openssl`** on the path, for the TLS tests' throwaway certificate.
 - **A Rust toolchain** to build the server.
 
@@ -56,7 +63,27 @@ test("an unread mail is counted", async () => {
   cookie; `client({ forwarded: false })` is a plain-HTTP request from
   127.0.0.1 instead. `tls: true` opens the TLS listeners. `env` sets anything
   else; `undefined` removes a default.
-- `server.db.query(sql, values)` reads and seeds the database directly.
+- `server.db` reads and seeds the server's database directly:
+  `insert(table, row)` (answers the row), `insertMany`,
+  `rows(table, where, orderBy)`, `one`, `pick(table, columns, where, orderBy)`,
+  `count`, `update(table, where, set)` and `remove(table, where)`. A `where`
+  is `{ column: value }`, with `null` for IS NULL and `oneOf`, `distinctFrom`,
+  `like`, `before`, `after` and `contains` (a json column holds the value)
+  for the rest; rows come in primary-key order unless `orderBy` (`"updated
+  DESC, mail_id"`) says otherwise. Values are written as their column's type
+  (text into a uuid, timestamp or json column is parsed; a `Date` is a
+  timestamp), and a write of `mails.subject` also writes `thread_subject_key`,
+  as the server's own writes do (an inserted mail without a subject gets the
+  key of the default subject, "": every mail has one). They are read back as Bun's driver read
+  Postgres's: a uuid as text, a timestamp as a `Date`, json parsed, and an
+  integer as a number, except in the columns that were `BIGINT` (`modseq`,
+  `uid`, `last_uid`…), which come as text. Anything else is written with the
+  client's builders (`Query`, `col`, `coalesce`, `now().sub(hours(1))`)
+  through `server.db.from(table, where)` and `server.db.query(query)`, or on
+  `server.db.client`. The database has no triggers:
+  `refuseWrites(table, where, run)` makes every write of the matching rows
+  fail while `run` runs (the error `WRITE_REFUSED`), and `offline(run)` cuts
+  the server off its database while `run` runs, as an outage would.
 - `server.mailgun.requests` and `server.alarms.alarms` are what the server
   sent out.
 - `deliverMail` / `rfc822` (in `harness/deliver.ts`) put mail into a mailbox

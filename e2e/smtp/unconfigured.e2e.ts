@@ -35,6 +35,6 @@ test("every recipient is accepted, and every message then fails with a transient
   expect(await smtp.staysQuiet(300)).toBe(true);
   smtp.write(".\r\n");
   expect((await smtp.read()).raw).toBe("450 Email service not configured");
-  expect(await server.db.query("SELECT 1 FROM mails")).toEqual([]);
+  expect(await server.db.count("mails")).toBe(0);
   expect((await smtp.send("NOOP")).raw).toBe("250 OK");
 });

@@ -5,9 +5,12 @@ import {
   adminUser,
   bootExpectingExit,
   createUser,
+  days,
   decryptPush,
   deliverMail,
+  giveViewerRole,
   missingId,
+  now,
   newPushSubscriber,
   rawHttp,
   startPushService,
@@ -49,11 +52,7 @@ beforeAll(async () => {
   alice = await createUser(server, "alice");
   bob = await createUser(server, "bob");
   viewer = await createUser(server, "vera");
-  await server.db.query(
-    `INSERT INTO domain_roles (domain_id, user_id, role)
-     SELECT domain_id, $1, 'viewer' FROM domains WHERE name = 'mail.test'`,
-    [viewer.id]
-  );
+  await giveViewerRole(server, viewer.id, "mail.test");
   aliceClient = server.client();
   bobClient = server.client();
   viewerClient = server.client();
@@ -77,9 +76,8 @@ const subscribe = async (client: ApiClient, suffix: string): Promise<string> => 
   return body.body as string;
 };
 
-const rowOf = async (id: string) => (await server.db.query("SELECT * FROM push_subscriptions WHERE push_subscription_id = $1", [id]))[0];
-const rowCount = async () =>
-  (await server.db.query("SELECT COUNT(*)::int AS count FROM push_subscriptions"))[0]!.count as number;
+const rowOf = (id: string) => server.db.one("push_subscriptions", { push_subscription_id: id });
+const rowCount = () => server.db.count("push_subscriptions");
 
 describe("GET /api/push/public-key", () => {
   const publicKeyText = async (env: Record<string, string | undefined>) => {
@@ -204,7 +202,7 @@ describe("GET /api/push/refresh/:id", () => {
   /** A subscription of `client`'s, last marked in use three days ago (the sweep takes those older than seven). */
   const agedSubscription = async (client: ApiClient, suffix: string) => {
     const id = await subscribe(client, suffix);
-    await server.db.query("UPDATE push_subscriptions SET updated = NOW() - INTERVAL '3 days' WHERE push_subscription_id = $1", [id]);
+    await server.db.update("push_subscriptions", { push_subscription_id: id }, { updated: now().sub(days(3)) });
     return { id, before: (await rowOf(id))! };
   };
 
@@ -218,7 +216,7 @@ describe("GET /api/push/refresh/:id", () => {
     expect(after).toEqual({ ...before, updated: after.updated });
   });
 
-  test("can be repeated, and takes the id in any spelling PostgreSQL reads as the same UUID", async () => {
+  test("can be repeated, and takes the id in upper case, with braces or without hyphens", async () => {
     const { id } = await agedSubscription(aliceClient, "refresh-again");
     for (const spelled of [id, id, id.toUpperCase(), `{${id}}`, id.replace(/-/g, "")]) {
       const { body } = await aliceClient.get(`/api/push/refresh/${encodeURIComponent(spelled)}`);
@@ -708,7 +706,7 @@ describe("DELETE /api/push/subscribe/:id", () => {
     expect(await rowCount()).toBe(before);
   });
 
-  test("accepts the id in upper case, with braces or without hyphens, as PostgreSQL does", async () => {
+  test("accepts the id in upper case, with braces or without hyphens", async () => {
     for (const spell of [
       (id: string) => id.toUpperCase(),
       (id: string) => `{${id}}`,
@@ -755,7 +753,7 @@ describe("DELETE /api/push/subscribe/:id", () => {
     const client = server.client();
     await client.login(carol.username, carol.password);
     const id = await subscribe(client, "carols");
-    await server.db.query("DELETE FROM users WHERE user_id = $1", [carol.id]);
+    await server.db.remove("users", { user_id: carol.id });
     expect(await rowOf(id)).toBeUndefined();
   });
 });
@@ -779,10 +777,12 @@ describe("sending a push", () => {
    * directly: the subscribe route takes only a public https name.
    */
   const subscribe = async (user: TestUser, endpoint: string, subscriber: PushSubscriber = newPushSubscriber()) => {
-    const [row] = await pushing.db.query(
-      "INSERT INTO push_subscriptions (user_id, endpoint, keys_p256dh, keys_auth) VALUES ($1, $2, $3, $4) RETURNING push_subscription_id",
-      [user.id, endpoint, subscriber.p256dh, subscriber.auth]
-    );
+    const row = await pushing.db.insert("push_subscriptions", {
+      user_id: user.id,
+      endpoint,
+      keys_p256dh: subscriber.p256dh,
+      keys_auth: subscriber.auth,
+    });
     return { id: row.push_subscription_id as string, subscriber };
   };
 

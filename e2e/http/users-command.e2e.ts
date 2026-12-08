@@ -22,13 +22,11 @@ const answerTo = async (imap: ImapClient, command: string) => {
   return { status, text };
 };
 
-const ownedDomains = async (username: string): Promise<string[]> =>
-  (
-    await server.db.query<{ name: string }>(
-      "SELECT d.name FROM domains d JOIN users u USING (user_id) WHERE u.username = $1 ORDER BY d.name",
-      [username]
-    )
-  ).map((row) => row.name);
+const ownedDomains = async (username: string): Promise<string[]> => {
+  const user = await server.db.one("users", { username });
+  if (!user) return [];
+  return (await server.db.rows<{ name: string }>("domains", { user_id: user.user_id }, "name")).map((row) => row.name);
+};
 
 const signInAnswer = async (username: string, password: string) =>
   (await server.client().post("/api/users/login", { username, password })).body;

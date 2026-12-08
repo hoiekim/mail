@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { ADMIN_PASSWORD, createUser, type TestServer, type TestUser } from "../harness";
+import { ADMIN_PASSWORD, createUser, hours, now, type TestServer, type TestUser } from "../harness";
 import { reportViolation } from "../harness/contract";
 import { oidcRefusal, type OidcEndpoint } from "../harness/issuer";
 import { proxyLine } from "../harness/smtp";
@@ -120,7 +120,7 @@ const connect = async (server: TestServer, address = freshAddress(), listener: L
 const linkedUser = async (server: TestServer): Promise<TestUser & { sub: string }> => {
   const user = await createUser(server, uniqueName("sso"));
   const sub = `usr_${user.username}`;
-  await server.db.query("UPDATE users SET auth_sub = $2, updated = NOW() - INTERVAL '1 hour' WHERE username = $1", [user.username, sub]);
+  await server.db.update("users", { username: user.username }, { auth_sub: sub, updated: now().sub(hours(1)) });
   return { ...user, sub };
 };
 
@@ -176,7 +176,7 @@ describe("single sign-on without local passwords", () => {
 
   test("an account changed in the last ten minutes has its app password asked about twice", async () => {
     const user = await linkedUser(ssoOnly);
-    await ssoOnly.db.query("UPDATE users SET updated = NOW() WHERE username = $1", [user.username]);
+    await ssoOnly.db.update("users", { username: user.username }, { updated: now() });
     provider.grant("app-password-fresh", user.sub);
     const smtp = await connect(ssoOnly);
     expect((await smtp.authPlain(user.username, "app-password-fresh")).raw).toBe(SUCCESS);

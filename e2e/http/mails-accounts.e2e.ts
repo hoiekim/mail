@@ -286,15 +286,14 @@ describe("GET /api/mails/accounts", () => {
     });
   });
 
-  // NOTE: the accounts query concatenates the recipient columns, and jsonb
-  // `object || array` wraps the object in a list, so a recipient column
-  // holding one object (not a list) is counted here although no list route
-  // ever returns that mail (their `@>` match needs a list).
-  test("a recipient column holding a bare object is counted although no list shows the mail", async () => {
+  // A recipient column holding one object (not a list) is skipped here, as
+  // every list route skips that mail.
+  test("a recipient column holding a bare object is not counted, as no list shows the mail", async () => {
     const box = await newMailbox(server);
     const me = box.address();
     await box.mail({ to_address: { address: me }, to_text: me, date: "2026-04-01T00:00:00Z" });
-    expect((await accounts(box)).received).toEqual([account(me, 1, 1, 0, "2026-04-01T00:00:00.000Z")]);
+    // The earlier database (PostgreSQL) counted it: jsonb `object || array` wrapped the object in a list.
+    expect((await accounts(box)).received).toEqual([]);
     expect((await box.client.get(`/api/mails/headers/${me}`)).body).toEqual({ status: "success", body: [] });
   });
 

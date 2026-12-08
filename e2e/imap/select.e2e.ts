@@ -354,7 +354,7 @@ describe("EXAMINE", () => {
     await imap.command("EXAMINE INBOX");
     expect((await imap.command("FETCH 1 BODY[TEXT]")).status).toBe("OK");
     expect((await imap.command("FETCH 1 FLAGS")).untagged).toEqual(["* 1 FETCH (FLAGS (\\Seen))"]);
-    const [row] = await server.db.query("SELECT read FROM mails WHERE user_id = $1", [user.id]);
+    const [row] = await server.db.pick("mails", ["read"], { user_id: user.id });
     expect(row).toEqual({ read: true });
     imap.close();
   });
@@ -406,10 +406,7 @@ describe("CLOSE, UNSELECT and CHECK", () => {
     const again = await imap.command("SELECT INBOX");
     expect(again.untagged[0]).toBe("* 2 EXISTS");
     expect((await imap.command("FETCH 1 FLAGS")).untagged).toEqual(["* 1 FETCH (FLAGS (\\Deleted))"]);
-    const rows = await server.db.query(
-      "SELECT deleted, expunged FROM mails WHERE user_id = $1 ORDER BY uid_domain",
-      [user.id]
-    );
+    const rows = await server.db.pick("mails", ["deleted", "expunged"], { user_id: user.id }, "uid_domain");
     expect(rows).toEqual([
       { deleted: true, expunged: false },
       { deleted: false, expunged: false },

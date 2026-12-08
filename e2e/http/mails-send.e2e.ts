@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { MAILGUN_KEY, startServer, type MailgunRequest, type TestServer } from "../harness";
+import { MAILGUN_KEY, startServer, threadSubjectKey, type MailgunRequest, type TestServer } from "../harness";
 import {
   BAD_REQUEST,
   INTERNAL_ERROR,
@@ -194,9 +194,9 @@ describe("POST /api/mails/send — the stored Sent mail", () => {
       fresh.client
     );
     const after = Date.now();
-    const rows = await server.db.query("SELECT * FROM mails WHERE user_id = $1", [fresh.id]);
+    const rows = await server.db.rows("mails", { user_id: fresh.id });
     expect(rows).toHaveLength(1);
-    const { mail_id, date, updated, rfc822_size, search_vector, ...row } = rows[0]!;
+    const { mail_id, date, updated, rfc822_size, ...row } = rows[0]!;
     const me = fresh.address();
     expect(row).toEqual({
       user_id: fresh.id,
@@ -243,22 +243,24 @@ describe("POST /api/mails/send — the stored Sent mail", () => {
       html_line_count: null,
       in_reply_to: null,
       reference_ids: null,
+      thread_subject_key: threadSubjectKey("Stored subject"),
     });
     expect(mail_id).toMatch(UUID);
     expect(+date).toBeGreaterThanOrEqual(before - 1000);
     expect(+date).toBeLessThanOrEqual(after + 1000);
     expect(+updated).toBeGreaterThanOrEqual(before - 1000);
     expect(Number(rfc822_size)).toBeGreaterThan(0);
-    expect(search_vector).toContain("'store':");
+    // Found by a word of its subject.
+    expect((await fresh.client.get("/api/mails/search/stored")).body.body.map((r: { id: string }) => r.id)).toEqual([mail_id]);
     // Filed in the sending account's Sent mailbox, under the lower-cased local part.
-    expect(await server.db.query("SELECT mailbox, uid FROM mail_mailbox_uid WHERE mail_id = $1", [mail_id])).toEqual([
+    expect(await server.db.pick("mail_mailbox_uid", ["mailbox", "uid"], { mail_id })).toEqual([
       { mailbox: "Sent Messages/accounts/box", uid: "1" },
     ]);
   });
 
   test("a NUL character is left out of the Sent mail", async () => {
-    // PostgreSQL text cannot hold one: the Sent copy used to fail to save
-    // while the send still reported success.
+    // The server's earlier database (PostgreSQL) could not hold one in text:
+    // the Sent copy used to fail to save while the send still reported success.
     const fresh = await newMailbox(server);
     expect((await send({ ...BASE, senderFullName: "Al\u0000 Box", subject: "nu\u0000l", html: "<p>a\u0000b</p>" }, fresh.client)).body).toEqual(SUCCESS);
     const row = await latestMail(server, fresh.id);
@@ -294,11 +296,10 @@ describe("POST /api/mails/send — the stored Sent mail", () => {
     await send({ ...BASE, subject: "first" }, fresh.client);
     await send({ ...BASE, subject: "second", sender: "other" }, fresh.client);
     await send({ ...BASE, subject: "third" }, fresh.client);
-    const rows = await server.db.query(
-      `SELECT m.subject, m.uid_domain, m.modseq, x.mailbox, x.uid FROM mails m JOIN mail_mailbox_uid x USING (mail_id)
-       WHERE m.user_id = $1 ORDER BY m.uid_domain`,
-      [fresh.id]
-    );
+    const rows: Record<string, unknown>[] = [];
+    for (const { mail_id, ...mail } of await server.db.pick("mails", ["mail_id", "subject", "uid_domain", "modseq"], { user_id: fresh.id }, "uid_domain")) {
+      for (const { mailbox, uid } of await server.db.rows("mail_mailbox_uid", { mail_id }, "mailbox")) rows.push({ ...mail, mailbox, uid });
+    }
     expect(rows).toEqual([
       { subject: "first", uid_domain: 1, modseq: "1", mailbox: "Sent Messages/accounts/box", uid: "1" },
       { subject: "second", uid_domain: 2, modseq: "2", mailbox: "Sent Messages/accounts/other", uid: "1" },
@@ -368,7 +369,7 @@ describe("POST /api/mails/send — the stored Sent mail", () => {
     queueId("<same@mail.test>");
     expect((await send({ ...BASE, subject: "second" }, fresh.client)).body).toEqual(SUCCESS);
     expect(requests()).toHaveLength(2);
-    const rows = await server.db.query("SELECT subject FROM mails WHERE user_id = $1", [fresh.id]);
+    const rows = await server.db.pick("mails", ["subject"], { user_id: fresh.id });
     expect(rows).toEqual([{ subject: "first" }]);
   });
 });

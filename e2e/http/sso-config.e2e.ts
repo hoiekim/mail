@@ -100,13 +100,13 @@ describe("with single sign-on off", () => {
     expect(me.body.body.user.username).toBe("admin");
     expect(me.body.body.sso).toEqual({ enabled: false, localLogin: true });
 
-    const [row] = await server.db.query("SELECT auth_sid, auth_refresh_token, auth_recheck_at FROM sessions");
+    const [row] = await server.db.pick("sessions", ["auth_sid", "auth_refresh_token", "auth_recheck_at"]);
     expect(row).toEqual({ auth_sid: null, auth_refresh_token: null, auth_recheck_at: null });
 
     const signedOut = await client.delete("/api/users/login");
     expect(signedOut.status).toBe(200);
     expect(signedOut.body).toEqual({ status: "success" });
-    expect(await server.db.query("SELECT 1 FROM sessions")).toEqual([]);
+    expect(await server.db.count("sessions")).toBe(0);
   });
 
   test("the sign-up and reset routes reach their handlers", async () => {
@@ -368,7 +368,7 @@ describe("with single sign-on on", () => {
       expect(setCookies).toEqual([]);
       expect(headers.get("content-type")).toBe("application/json; charset=utf-8");
     }
-    expect(await server.db.query("SELECT 1 FROM sessions")).toEqual([]);
+    expect(await server.db.count("sessions")).toBe(0);
     expect(server.mailgun.requests).toEqual([]);
   });
 

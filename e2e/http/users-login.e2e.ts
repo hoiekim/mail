@@ -4,6 +4,8 @@ import {
   adminUser,
   createUser,
   hashPassword,
+  hours,
+  now,
   type TestServer,
   type TestUser,
 } from "../harness";
@@ -75,7 +77,7 @@ describe("GET /api/users/login", () => {
   test("does not repeat a pending reset token that the login response carried", async () => {
     const carol = await createUser(server, "carol-get");
     const expiry = new Date(Date.now() + 3_600_000).toISOString();
-    await server.db.query("UPDATE users SET token = 'pending-token', expiry = $2 WHERE user_id = $1", [carol.id, expiry]);
+    await server.db.update("users", { user_id: carol.id }, { token: "pending-token", expiry });
     const client = server.client();
     const login = await client.login(carol.username, carol.password);
     expect(login.body.body.token).toBe("pending-token");
@@ -348,7 +350,7 @@ describe("POST /api/users/login — who signs in", () => {
   test("returns a pending reset token and its expiry with the user", async () => {
     const carol = await createUser(server, "carol");
     const expiry = "2031-02-03T04:05:06.789Z";
-    await server.db.query("UPDATE users SET token = $2, expiry = $3 WHERE user_id = $1", [carol.id, "reset-token-1", expiry]);
+    await server.db.update("users", { user_id: carol.id }, { token: "reset-token-1", expiry });
     const { text } = await server.client().post("/api/users/login", { username: "carol", password: carol.password });
     expect(text).toBe(
       `{"status":"success","body":{"id":"${carol.id}","email":"${carol.email}","username":"carol",` +
@@ -358,13 +360,13 @@ describe("POST /api/users/login — who signs in", () => {
 
   test("reports the credential generation the account is on", async () => {
     const dave = await createUser(server, "dave");
-    await server.db.query("UPDATE users SET password_version = 7 WHERE user_id = $1", [dave.id]);
+    await server.db.update("users", { user_id: dave.id }, { password_version: 7 });
     const client = server.client();
     const { body } = await client.login("dave", dave.password);
     expect(body.body.passwordVersion).toBe(7);
     expect((await sessionRow(server, sessionIdOf(client)))!.session_password_version).toBe(7);
 
-    await server.db.query("UPDATE users SET password_version = NULL WHERE user_id = $1", [dave.id]);
+    await server.db.update("users", { user_id: dave.id }, { password_version: null });
     const again = server.client();
     expect((await again.login("dave", dave.password)).body.body.passwordVersion).toBe(1);
     expect((await sessionRow(server, sessionIdOf(again)))!.session_password_version).toBe(1);
@@ -372,9 +374,12 @@ describe("POST /api/users/login — who signs in", () => {
 
   test("refuses an account that has no password yet (a sign-up in progress) as it refuses a wrong password", async () => {
     // A sign-up is a row with a NULL password until set-info writes one.
-    await server.db.query(
-      "INSERT INTO users (username, email, token, expiry) VALUES ('user_pending1', 'pending@elsewhere.example', 'tok', NOW() + INTERVAL '1 hour')"
-    );
+    await server.db.insert("users", {
+      username: "user_pending1",
+      email: "pending@elsewhere.example",
+      token: "tok",
+      expiry: now().add(hours(1)),
+    });
     const before = await sessionCount(server);
     const unknown = await server.client().post("/api/users/login", { username: "user_nobody1", password: "anything" });
     for (const identity of [{ username: "user_pending1" }, { email: "pending@elsewhere.example" }]) {
@@ -395,10 +400,10 @@ describe("POST /api/users/login — who signs in", () => {
 
   test("a soft-deleted account cannot sign in", async () => {
     const erin = await createUser(server, "erin");
-    await server.db.query("UPDATE users SET is_deleted = TRUE WHERE user_id = $1", [erin.id]);
+    await server.db.update("users", { user_id: erin.id }, { is_deleted: true });
     const { body } = await server.client().post("/api/users/login", { username: "erin", password: erin.password });
     expect(body).toEqual(INVALID_CREDENTIALS);
-    await server.db.query("UPDATE users SET is_deleted = NULL WHERE user_id = $1", [erin.id]);
+    await server.db.update("users", { user_id: erin.id }, { is_deleted: null });
     const restored = await server.client().post("/api/users/login", { username: "erin", password: erin.password });
     expect(restored.body.status).toBe("success");
   });
@@ -406,16 +411,17 @@ describe("POST /api/users/login — who signs in", () => {
   test("an account without an email cannot sign in, whatever its password", async () => {
     const frank = await createUser(server, "frank");
     for (const email of [null, ""]) {
-      await server.db.query("UPDATE users SET email = $2 WHERE user_id = $1", [frank.id, email]);
+      await server.db.update("users", { user_id: frank.id }, { email });
       const { body } = await server.client().post("/api/users/login", { username: "frank", password: frank.password });
       expect({ email, body }).toEqual({ email, body: INVALID_CREDENTIALS });
     }
   });
 
   test("a stored password that is not a digest never matches", async () => {
-    await server.db.query(
-      "INSERT INTO users (username, password, email) VALUES ('plain', 'plain-text-password', 'plain@elsewhere.example'), ('emptypw', '', 'emptypw@elsewhere.example')"
-    );
+    await server.db.insertMany("users", [
+      { username: "plain", password: "plain-text-password", email: "plain@elsewhere.example" },
+      { username: "emptypw", password: "", email: "emptypw@elsewhere.example" },
+    ]);
     const plain = await server.client().post("/api/users/login", { username: "plain", password: "plain-text-password" });
     expect(plain.status).toBe(200);
     expect(plain.body).toEqual(INVALID_CREDENTIALS);
@@ -427,10 +433,10 @@ describe("POST /api/users/login — who signs in", () => {
   test("verifies the $2a$ and $2y$ spellings of a bcrypt digest", async () => {
     const digest = await hashPassword("legacy-password");
     expect(digest.startsWith("$2b$")).toBe(true);
-    await server.db.query(
-      "INSERT INTO users (username, password, email) VALUES ('legacy-a', $1, 'legacy-a@elsewhere.example'), ('legacy-y', $2, 'legacy-y@elsewhere.example')",
-      [digest.replace("$2b$", "$2a$"), digest.replace("$2b$", "$2y$")]
-    );
+    await server.db.insertMany("users", [
+      { username: "legacy-a", password: digest.replace("$2b$", "$2a$"), email: "legacy-a@elsewhere.example" },
+      { username: "legacy-y", password: digest.replace("$2b$", "$2y$"), email: "legacy-y@elsewhere.example" },
+    ]);
     for (const username of ["legacy-a", "legacy-y"]) {
       const ok = await server.client().post("/api/users/login", { username, password: "legacy-password" });
       expect({ username, status: ok.body.status }).toEqual({ username, status: "success" });
@@ -639,7 +645,7 @@ describe("POST /api/users/login — no read-only account", () => {
   // versions read to create `admin-ro`. Reading a domain is a role its owner
   // grants now.
   test("ADMIN_RO_PASSWORD creates no account, and nothing signs in with it", async () => {
-    expect(await server.db.query("SELECT 1 FROM users WHERE username = 'admin-ro'")).toEqual([]);
+    expect(await server.db.count("users", { username: "admin-ro" })).toBe(0);
     const { body } = await server.client().post("/api/users/login", { username: "admin-ro", password: RO_PASSWORD });
     expect(body).toEqual(INVALID_CREDENTIALS);
     const asAdmin = await server.client().post("/api/users/login", { username: "admin", password: RO_PASSWORD });

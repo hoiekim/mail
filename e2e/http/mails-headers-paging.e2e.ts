@@ -177,10 +177,10 @@ describe("GET /api/mails/headers/:account?limit= — walking pages", () => {
     const mails = [];
     for (let i = 0; i < 5; i++) mails.push(await fresh.mail({ subject: `p${i}`, date: `2026-05-01 10:00:0${i}+00` }));
     const first = await page(fresh, "limit=2");
-    await server.db.query("UPDATE mails SET expunged = TRUE WHERE mail_id = $1", [mails[2]!.mail_id]);
-    await server.db.query("UPDATE mails SET is_spam = TRUE WHERE mail_id = $1", [mails[1]!.mail_id]);
+    await server.db.update("mails", { mail_id: mails[2]!.mail_id }, { expunged: true });
+    await server.db.update("mails", { mail_id: mails[1]!.mail_id }, { is_spam: true });
     // The cursor row itself may be gone as well: the position is a value, not a row.
-    await server.db.query("DELETE FROM mails WHERE mail_id = $1", [mails[3]!.mail_id]);
+    await server.db.remove("mails", { mail_id: mails[3]!.mail_id });
     const second = await page(fresh, `limit=2&cursor=${first.next_cursor}`);
     expect(subjects(second.headers as any)).toEqual(["p0"]);
     expect(second.next_cursor).toBeNull();
@@ -324,7 +324,7 @@ describe("GET /api/mails/headers/:account — limit and cursor validation", () =
     }
     const repeated = await get(`limit=5&cursor=${good}&cursor=${good}`);
     expect(repeated.body).toEqual(BAD_CURSOR);
-    expect((await server.db.query("SELECT count(*) AS n FROM mails WHERE user_id = $1", [box.id]))[0]!.n).toBe("1");
+    expect(await server.db.count("mails", { user_id: box.id })).toBe(1);
   });
 
   test("a cursor is accepted with any zone offset, an upper-case id, extra keys or standard base64", async () => {
@@ -358,7 +358,7 @@ describe("GET /api/mails/headers/:account — limit and cursor validation", () =
   });
 
   test("the cursor compares the id among rows of the cursor's exact date", async () => {
-    const row = (await server.db.query("SELECT mail_id FROM mails WHERE user_id = $1", [box.id]))[0]!.mail_id as string;
+    const row = (await server.db.one("mails", { user_id: box.id }))!.mail_id as string;
     const at = (id: string) => encodeCursor({ date: "2026-05-01 10:00:00+00", id });
     expect((await get(`limit=5&cursor=${at("ffffffff-ffff-4fff-8fff-ffffffffffff")}`)).body.body.headers).toHaveLength(1);
     expect((await get(`limit=5&cursor=${at("00000000-0000-4000-8000-000000000000")}`)).body.body.headers).toHaveLength(0);
@@ -401,12 +401,18 @@ describe("GET /api/mails/headers/:account?limit= — the largest page", () => {
   test("limit=10000 returns 10000 rows and a cursor to the rest", async () => {
     const box = await newMailbox(server);
     const me = box.address();
-    await server.db.query(
-      `INSERT INTO mails (user_id, message_id, subject, date, to_address, to_text, envelope_to, text)
-       SELECT $1, '<bulk-' || g || '@x>', 'bulk ' || g, timestamptz '2026-01-01T00:00:00Z' + g * interval '1 second',
-              $2::jsonb, $3, $2::jsonb, 'body ' || g
-       FROM generate_series(1, 10001) g`,
-      [box.id, [{ address: me }], me]
+    await server.db.insertMany(
+      "mails",
+      Array.from({ length: 10001 }, (_, i) => ({
+        user_id: box.id,
+        message_id: `<bulk-${i + 1}@x>`,
+        subject: `bulk ${i + 1}`,
+        date: new Date(Date.UTC(2026, 0, 1) + (i + 1) * 1000),
+        to_address: [{ address: me }],
+        to_text: me,
+        envelope_to: [{ address: me }],
+        text: `body ${i + 1}`,
+      }))
     );
     const first = await page(box, "limit=10000");
     expect(first.headers).toHaveLength(10000);

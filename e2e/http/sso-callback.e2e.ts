@@ -5,7 +5,15 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import crypto from "crypto";
-import { ADMIN_PASSWORD, startServer, waitFor, type ApiClient, type ApiResult, type TestServer } from "../harness";
+import {
+  ADMIN_PASSWORD,
+  distinctFrom,
+  startServer,
+  waitFor,
+  type ApiClient,
+  type ApiResult,
+  type TestServer,
+} from "../harness";
 import {
   LOGIN_COOKIE,
   decodeLoginCookie,
@@ -28,9 +36,9 @@ const TEN_MINUTES = 10 * 60 * 1000;
 const alice = person("alice");
 const nowS = () => Math.floor(Date.now() / 1000);
 
-const sessionRows = (server: TestServer) => server.db.query("SELECT * FROM sessions ORDER BY updated");
+const sessionRows = (server: TestServer) => server.db.rows("sessions", {}, "updated");
 const userRows = (server: TestServer) =>
-  server.db.query("SELECT username, auth_sub FROM users WHERE username <> 'admin' ORDER BY username");
+  server.db.pick("users", ["username", "auth_sub"], { username: distinctFrom("admin") }, "username");
 
 /** Asserts a callback answer is the redirect to the sign-in page with `code`, and nothing else. */
 const expectFailure = (result: ApiResult, code: string) => {
@@ -61,8 +69,8 @@ describe("GET /api/auth/callback", () => {
   });
 
   beforeEach(async () => {
-    await server.db.query("DELETE FROM sessions");
-    await server.db.query("DELETE FROM users WHERE username <> 'admin'");
+    await server.db.remove("sessions");
+    await server.db.remove("users", { username: distinctFrom("admin") });
     issuer.resetReplies();
     issuer.clearCalls();
     issuer.refreshTokens.clear();
@@ -107,7 +115,7 @@ describe("GET /api/auth/callback", () => {
       expect(done.setCookies[1]).toMatch(SESSION_COOKIE);
       expect(client.cookies.has(LOGIN_COOKIE)).toBe(false);
 
-      const [user] = await server.db.query("SELECT * FROM users WHERE username = 'alice'");
+      const user = await server.db.one("users", { username: "alice" });
       const rows = await sessionRows(server);
       expect(rows).toHaveLength(1);
       const [row] = rows;
@@ -221,8 +229,8 @@ describe("GET /api/auth/callback", () => {
 
     test("stamps the session with the account's credential generation", async () => {
       await signIn(server.client(), issuer, { who: alice });
-      await server.db.query("UPDATE users SET password_version = 7 WHERE username = 'alice'");
-      await server.db.query("DELETE FROM sessions");
+      await server.db.update("users", { username: "alice" }, { password_version: 7 });
+      await server.db.remove("sessions");
 
       const client = server.client();
       await signIn(client, issuer, { who: alice });
@@ -940,7 +948,7 @@ describe("GET /api/auth/callback behind a proxy", () => {
   });
 
   test("over plain http the session is started but its cookie is withheld; the login cookie is not", async () => {
-    await server.db.query("DELETE FROM sessions");
+    await server.db.remove("sessions");
     const client = server.client({ forwarded: false });
     const { started, done } = await signIn(client, issuer, { who: alice });
     expect(started.setCookies).toHaveLength(1);

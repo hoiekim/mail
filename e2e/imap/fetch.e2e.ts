@@ -133,7 +133,7 @@ describe("FETCH: what is served for each kind of message", () => {
   });
 
   test("RFC822.SIZE is stored on the row once it has been served", async () => {
-    const [row] = await server.db.query("SELECT rfc822_size FROM mails WHERE mail_id = $1", [rows.alternative.mail_id]);
+    const [row] = await server.db.pick("mails", ["rfc822_size"], { mail_id: rows.alternative.mail_id });
     expect(Number(row!.rfc822_size)).toBe(689);
   });
 });
@@ -351,15 +351,22 @@ describe("FETCH: how many messages one command may return", () => {
     // 520 messages written straight into the table: text only, UIDs 1..520.
     const user = await createUser(server, "bulkbox");
     const address = `hello@${mailDomain(server, user.username)}`;
-    await server.db.query(
-      `INSERT INTO mails (user_id, message_id, subject, text, html, date, from_address, from_text,
-                          to_address, to_text, envelope_to, uid_domain)
-       SELECT $1, '<bulk-' || n || '@fixtures.example>', 'Bulk ' || n, 'Body ' || n, '',
-              TIMESTAMPTZ '2026-02-01 00:00:00+00' + n * INTERVAL '1 minute',
-              '[{"address":"sender@remote.example","name":"Remote Sender"}]'::jsonb,
-              'Remote Sender <sender@remote.example>', $2::jsonb, $3, $2::jsonb, n
-       FROM generate_series(1, 520) AS n`,
-      [user.id, [{ address }], address]
+    await server.db.insertMany(
+      "mails",
+      Array.from({ length: 520 }, (_, i) => ({
+        user_id: user.id,
+        message_id: `<bulk-${i + 1}@fixtures.example>`,
+        subject: `Bulk ${i + 1}`,
+        text: `Body ${i + 1}`,
+        html: "",
+        date: new Date(Date.UTC(2026, 1, 1) + (i + 1) * 60_000),
+        from_address: [{ address: "sender@remote.example", name: "Remote Sender" }],
+        from_text: "Remote Sender <sender@remote.example>",
+        to_address: [{ address }],
+        to_text: address,
+        envelope_to: [{ address }],
+        uid_domain: i + 1,
+      }))
     );
     bulk = await openSession(server, user.username, user.password, "INBOX");
   });
@@ -449,7 +456,7 @@ describe("FETCH: the implicit \\Seen flag", () => {
 
   const flagsOf = async (seq: number) => (await own.command(`FETCH ${seq} FLAGS`)).untagged;
   const readColumn = async (mail: DeliveredMail) =>
-    (await server.db.query("SELECT read FROM mails WHERE mail_id = $1", [mail.mail_id]))[0]!.read;
+    (await server.db.one("mails", { mail_id: mail.mail_id }))!.read;
 
   test("items that only describe a message leave it unread", async () => {
     await own.command(

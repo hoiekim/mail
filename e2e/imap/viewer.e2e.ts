@@ -28,28 +28,28 @@ const refusal = (command: string) => `NO [READ-ONLY] ${command} not permitted: $
 const notScoped = (command: string) => `NO [CANNOT] ${command} is not available to a login scoped to one domain.`;
 
 /** The rows of the admin's mails, flags and filing included, to prove nothing changed. */
-const snapshot = async () => ({
-  mails: await server.db.query(
-    `SELECT m.uid_domain, m.read, m.saved, m.deleted, m.draft, m.answered, m.expunged, m.modseq
-     FROM mails m JOIN users u USING (user_id) WHERE u.username = 'admin' ORDER BY m.sent, m.uid_domain`
-  ),
-  filed: await server.db.query(
-    `SELECT x.mailbox, x.uid FROM mail_mailbox_uid x JOIN users u USING (user_id)
-     WHERE u.username = 'admin' ORDER BY x.mailbox, x.uid`
-  ),
-  mailboxes: await server.db.query(
-    `SELECT b.name, b.subscribed FROM mailboxes b JOIN users u USING (user_id)
-     WHERE u.username = 'admin' ORDER BY b.name`
-  ),
-});
+const snapshot = async () => {
+  const { user_id } = (await server.db.one("users", { username: "admin" }))!;
+  return {
+    mails: await server.db.pick(
+      "mails",
+      ["uid_domain", "read", "saved", "deleted", "draft", "answered", "expunged", "modseq"],
+      { user_id },
+      "sent, uid_domain"
+    ),
+    filed: await server.db.pick("mail_mailbox_uid", ["mailbox", "uid"], { user_id }, "mailbox, uid"),
+    mailboxes: await server.db.pick("mailboxes", ["name", "subscribed"], { user_id }, "name"),
+  };
+};
 
 const share = async () => {
   const admin = await adminUser(server);
-  await server.db.query(
-    `INSERT INTO domain_roles (domain_id, user_id, role)
-     SELECT domain_id, $2, 'viewer' FROM domains WHERE name = $1 AND user_id = $3
-     ON CONFLICT DO NOTHING`,
-    [DOMAIN, vera.id, admin.id]
+  const shared = await server.db.one("domains", { name: DOMAIN, user_id: admin.id });
+  if (!shared) return;
+  await server.db.insert(
+    "domain_roles",
+    { domain_id: shared.domain_id, user_id: vera.id, role: "viewer" },
+    { onConflictDoNothing: true }
   );
 };
 
@@ -189,8 +189,8 @@ describe("a viewer: what it may do", () => {
     expect((await imap.done(tag)).lines).toEqual([`${tag} OK IDLE terminated`]);
     imap.close();
     // Put the mailbox back the way the other tests expect it.
-    await server.db.query("DELETE FROM mail_mailbox_uid WHERE mail_id = $1", [mail.mail_id]);
-    await server.db.query("DELETE FROM mails WHERE mail_id = $1", [mail.mail_id]);
+    await server.db.remove("mail_mailbox_uid", { mail_id: mail.mail_id });
+    await server.db.remove("mails", { mail_id: mail.mail_id });
   });
 
   test("CLOSE, UNSELECT and LOGOUT work", async () => {
@@ -273,7 +273,7 @@ describe("when the owner stops sharing", () => {
   test("an open session loses the domain at its next command, and cannot sign in again", async () => {
     const imap = await viewer("INBOX");
     expect((await imap.command("NOOP")).status).toBe("OK");
-    await server.db.query("DELETE FROM domain_roles WHERE user_id = $1", [vera.id]);
+    await server.db.remove("domain_roles", { user_id: vera.id });
     const next = await imap.command("FETCH 1 (FLAGS)");
     expect(next.tagged).toMatch(/^A\d+ NO \[AUTHENTICATIONFAILED\]/);
     imap.close();

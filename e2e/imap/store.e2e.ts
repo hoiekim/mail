@@ -25,19 +25,20 @@ const inbox = async (count: number): Promise<Box> => {
 
 /** The flag columns of a stored mail. */
 const columns = async (mail: DeliveredMail) => {
-  const [row] = await server.db.query(
-    "SELECT read, saved, deleted, draft, answered, expunged FROM mails WHERE mail_id = $1",
-    [mail.mail_id]
-  );
+  const [row] = await server.db.pick("mails", ["read", "saved", "deleted", "draft", "answered", "expunged"], {
+    mail_id: mail.mail_id,
+  });
   return row!;
 };
 const CLEAR = { read: false, saved: false, deleted: false, draft: false, answered: false, expunged: false };
 
 /** The mailboxes a mail is filed under, as `name#uid`. */
 const filedUnder = async (mail: DeliveredMail): Promise<string[]> => {
-  const rows = await server.db.query<{ mailbox: string; uid: string }>(
-    "SELECT mailbox, uid FROM mail_mailbox_uid WHERE mail_id = $1 ORDER BY mailbox",
-    [mail.mail_id]
+  const rows = await server.db.pick<{ mailbox: string; uid: string }>(
+    "mail_mailbox_uid",
+    ["mailbox", "uid"],
+    { mail_id: mail.mail_id },
+    "mailbox"
   );
   return rows.map((row) => `${row.mailbox}#${row.uid}`);
 };
@@ -134,7 +135,7 @@ describe("STORE: +FLAGS, -FLAGS and FLAGS", () => {
   test("every STORE stamps the messages it addressed with a new mod-sequence, changed or not", async () => {
     const { imap, mails } = await inbox(2);
     const modseq = async (mail: DeliveredMail) =>
-      Number((await server.db.query("SELECT modseq FROM mails WHERE mail_id = $1", [mail.mail_id]))[0]!.modseq);
+      Number((await server.db.one("mails", { mail_id: mail.mail_id }))!.modseq);
     const before = await modseq(mails[0]!);
     await imap.command("STORE 1 +FLAGS.SILENT (\\Seen)");
     const first = await modseq(mails[0]!);

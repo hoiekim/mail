@@ -3,6 +3,7 @@ import {
   ADMIN_PASSWORD,
   MAILGUN_KEY,
   createUser,
+  threadSubjectKey,
   waitFor,
   type MailgunRequest,
   type TestServer,
@@ -162,7 +163,7 @@ describe("a submission to an outside address", () => {
 
     const rows = await mailsOf(server, user.username);
     expect(rows).toHaveLength(1);
-    const { mail_id, updated, date, rfc822_size, search_vector, ...row } = rows[0]!;
+    const { mail_id, updated, date, rfc822_size, ...row } = rows[0]!;
     expect(mail_id).toMatch(/^[0-9a-f-]{36}$/);
     // The time of sending, not the message's own Date header.
     for (const stamp of [updated, date]) {
@@ -170,7 +171,6 @@ describe("a submission to an outside address", () => {
       expect(new Date(stamp).getTime()).toBeLessThanOrEqual(Date.now() + 1000);
     }
     expect(Number(rfc822_size)).toBeGreaterThan(0);
-    expect(search_vector).toContain("'outgo':1");
     expect(row).toEqual({
       user_id: user.id,
       // NOTE: Mailgun's id already comes in angle brackets and with a domain;
@@ -211,7 +211,12 @@ describe("a submission to an outside address", () => {
       html_line_count: null,
       in_reply_to: null,
       reference_ids: null,
+      thread_subject_key: threadSubjectKey("Outgoing subject"),
     });
+    // Found by a word of its subject.
+    const client = server.client();
+    await client.login(user.username, user.password);
+    expect((await client.get("/api/mails/search/outgoing")).body.body.map((found: { id: string }) => found.id)).toEqual([mail_id]);
 
     // Filed under the sender's Sent box only, numbered in the sent sequences.
     expect(await mappingsOf(server, mail_id)).toEqual([{ mailbox: "Sent Messages/accounts/me", uid: 1 }]);
@@ -309,8 +314,8 @@ describe("the body that is sent", () => {
   });
 
   test("a NUL character is left out of the Sent record", async () => {
-    // PostgreSQL text cannot hold one: the Sent copy used to fail to save
-    // while the client was told 250.
+    // The server's earlier database (PostgreSQL) could not hold one in text:
+    // the Sent copy used to fail to save while the client was told 250.
     const { result } = await sendAsAlice({ to: ["bob@remote.example"] }, "To: bob@remote.example", "Subject: nu\0l", "", "a\0b");
     expect(result.final.raw).toBe(QUEUED);
     const [row] = (await sentRows("alice")).slice(-1);
@@ -795,7 +800,7 @@ describe("when Mailgun refuses", () => {
     expect((await smtp.authPlain("admin", ADMIN_PASSWORD)).raw).toBe("235 Authentication successful");
     const result = await smtp.transaction({ from: "office@mail.test", to: ["bob@remote.example"], data: crlf("Subject: offline", "", "x") });
     expect(result.final.raw).toBe("450 ECONNREFUSED");
-    expect(await offline.db.query("SELECT 1 FROM mails")).toEqual([]);
+    expect(await offline.db.count("mails")).toBe(0);
   });
 
   test("with only Bcc recipients, one success is enough; if all fail the first failure answers", async () => {
@@ -867,7 +872,7 @@ describe("submissions the server refuses itself", () => {
 
   test("an account deleted after it signed in loses the session at the next MAIL FROM, as on a password change", async () => {
     const { user, smtp, at } = await freshSender();
-    await server.db.query("DELETE FROM users WHERE username = $1", [user.username]);
+    await server.db.remove("users", { username: user.username });
     expect((await smtp.send(`MAIL FROM:<${at("me")}>`)).raw).toBe("421 4.4.2 Credential changed, please re-authenticate");
     expect(await smtp.waitForClose(5000)).toBe(true);
     expect(server.mailgun.requests).toEqual([]);
@@ -877,7 +882,7 @@ describe("submissions the server refuses itself", () => {
     const { user, smtp, at } = await freshSender();
     expect((await smtp.send(`MAIL FROM:<${at("me")}>`)).raw).toBe("250 Accepted");
     expect((await smtp.send("RCPT TO:<bob@remote.example>")).raw).toBe("250 Accepted");
-    await server.db.query("DELETE FROM users WHERE username = $1", [user.username]);
+    await server.db.remove("users", { username: user.username });
     expect((await smtp.data(crlf("Subject: ghost", "", "x"))).raw).toBe("450 User not authenticated");
     expect(server.mailgun.requests).toEqual([]);
   });

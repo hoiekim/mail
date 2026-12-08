@@ -1,14 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import fs from "fs";
 import net from "net";
-import path from "path";
 import {
   ADMIN_PASSWORD,
-  REPO_ROOT,
   bootExpectingExit,
   createUser,
+  oneOf,
   seedAdmin,
-  waitFor,
   type ApiClient,
   type ServerOptions,
   type TestServer,
@@ -25,12 +22,113 @@ import {
   userRow,
 } from "./core-helpers";
 
-/** The schema the server creates. */
-const schema = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "src", "server", "schema.json"), "utf8")) as {
-  schemaHash: string;
-  maintenanceHash: string;
-  tables: { name: string; columns: [string, string][] }[];
-  indexes: { name: string }[];
+/**
+ * The schema the server creates, as the database describes it: each table
+ * in the order the server declares them, with its columns ("name type", in
+ * order), its primary key and the names of its other indexes, sorted.
+ * Written out from `src/server/src/postgres/schema.rs`.
+ */
+const SCHEMA: Record<string, { columns: string[]; primaryKey: string[]; indexes: string[] }> = {
+  users: {
+    columns: [
+      "user_id uuid", "username text", "password text", "password_version int", "email text", "expiry timestamp",
+      "token text", "updated timestamp", "is_deleted bool", "imap_uid_validity int", "auth_sub text",
+    ],
+    primaryKey: ["user_id"],
+    indexes: ["users_auth_sub_key", "users_email_lower", "users_username_key"],
+  },
+  sessions: {
+    columns: [
+      "session_id text", "session_user_id uuid", "session_username text", "session_email text",
+      "session_is_read_only bool", "session_authenticated_as text", "session_password_version int", "auth_sid text",
+      "auth_refresh_token text", "auth_recheck_at timestamp", "cookie_original_max_age int", "cookie_max_age int",
+      "cookie_signed bool", "cookie_expires timestamp", "cookie_http_only bool", "cookie_path text",
+      "cookie_domain text", "cookie_secure text", "cookie_same_site text", "updated timestamp",
+    ],
+    primaryKey: ["session_id"],
+    indexes: ["sessions_auth_sid", "sessions_cookie_expires", "sessions_user"],
+  },
+  mailboxes: {
+    columns: [
+      "mailbox_id uuid", "user_id uuid", "name text", "address text", "parent_id uuid", "uid_validity int",
+      "uid_next int", "subscribed bool", "special_use text", "created timestamp",
+    ],
+    primaryKey: ["mailbox_id"],
+    indexes: ["mailboxes_parent", "mailboxes_user_name"],
+  },
+  mails: {
+    columns: [
+      "mail_id uuid", "user_id uuid", "message_id text", "subject text", "date timestamp", "html text", "text text",
+      "from_address json", "from_text text", "to_address json", "to_text text", "cc_address json", "cc_text text",
+      "bcc_address json", "bcc_text text", "reply_to_address json", "reply_to_text text", "envelope_from json",
+      "envelope_to json", "attachments json", "read bool", "saved bool", "sent bool", "deleted bool", "draft bool",
+      "answered bool", "expunged bool", "insight json", "uid_domain int", "modseq int", "spam_score int",
+      "spam_reasons json", "is_spam bool", "rfc822_size int", "text_line_count int", "html_line_count int",
+      "in_reply_to text", "reference_ids json", "updated timestamp", "thread_subject_key text",
+    ],
+    primaryKey: ["mail_id"],
+    indexes: [
+      "mails_recipient", "mails_reference", "mails_search", "mails_sender", "mails_thread_subject",
+      "mails_user_date", "mails_user_in_reply_to", "mails_user_message_unique", "mails_user_sent_modseq",
+      "mails_user_sent_uid", "mails_user_updated",
+    ],
+  },
+  push_subscriptions: {
+    columns: [
+      "push_subscription_id uuid", "user_id uuid", "endpoint text", "keys_p256dh text", "keys_auth text",
+      "last_notified timestamp", "updated timestamp",
+    ],
+    primaryKey: ["push_subscription_id"],
+    indexes: ["push_subscriptions_user"],
+  },
+  spam_allowlist: {
+    columns: ["allowlist_id uuid", "user_id uuid", "pattern text", "created_at timestamp"],
+    primaryKey: ["allowlist_id"],
+    indexes: ["spam_allowlist_user_id_pattern_key", "spam_allowlist_user_lower"],
+  },
+  spam_training: {
+    columns: ["training_id uuid", "user_id uuid", "word text", "spam_count int", "ham_count int"],
+    primaryKey: ["training_id"],
+    indexes: ["spam_training_user_id_word_key"],
+  },
+  mail_uid_counters: {
+    columns: ["user_id uuid", "uid_kind text", "uid_scope text", "sent bool", "last_uid int"],
+    primaryKey: ["user_id", "uid_kind", "uid_scope", "sent"],
+    indexes: [],
+  },
+  mail_mailbox_uid: {
+    columns: ["user_id uuid", "mailbox text", "mail_id uuid", "uid int"],
+    primaryKey: ["user_id", "mailbox", "mail_id"],
+    indexes: ["mail_mailbox_uid_mail", "mail_mailbox_uid_user_id_mailbox_uid_key"],
+  },
+  mailgun_events: {
+    columns: [
+      "event_id text", "event text", "message_id text", "recipient text", "severity text", "reason text",
+      "occurred_at timestamp", "received_at timestamp", "raw json", "updated timestamp",
+    ],
+    primaryKey: ["event_id"],
+    indexes: [],
+  },
+  domains: {
+    columns: ["domain_id uuid", "name text", "user_id uuid", "verified_at timestamp", "created_at timestamp"],
+    primaryKey: ["domain_id"],
+    indexes: ["domains_name_key", "domains_user"],
+  },
+  domain_claims: {
+    columns: ["claim_id uuid", "name text", "user_id uuid", "token text", "created_at timestamp"],
+    primaryKey: ["claim_id"],
+    indexes: ["domain_claims_name_user_id_key", "domain_claims_user"],
+  },
+  domain_roles: {
+    columns: ["domain_id uuid", "user_id uuid", "role text", "created_at timestamp"],
+    primaryKey: ["domain_id", "user_id"],
+    indexes: ["domain_roles_user"],
+  },
+  former_domains: {
+    columns: ["user_id uuid", "name text", "created_at timestamp"],
+    primaryKey: ["user_id", "name"],
+    indexes: [],
+  },
 };
 
 const BOOT_TIMEOUT = 120_000;
@@ -53,23 +151,25 @@ const canLogin = async (server: TestServer, username: string, password: string) 
 
 const whoIs = async (client: ApiClient) => (await client.get("/api/users/login")).body.body.user?.username as string | undefined;
 
-const markers = async (server: TestServer) => {
-  const rows = await server.db.query<{ key: string; value: string }>("SELECT key, value FROM schema_meta ORDER BY key");
-  return Object.fromEntries(rows.map((row) => [row.key, row.value]));
-};
-
-/**
- * The markers once the boot's background maintenance has written its own:
- * that one follows the listeners, so a server is healthy a moment before it.
- */
-const bothMarkers = (server: TestServer) =>
-  waitFor(
-    async () => {
-      const found = await markers(server);
-      return found.maintenance_hash === schema.maintenanceHash ? found : undefined;
-    },
-    { what: "the maintenance marker of this boot", timeoutMs: 30_000 }
+/** The schema as the database describes it, in the shape of {@link SCHEMA}. */
+const describedSchema = async (server: TestServer) =>
+  Object.fromEntries(
+    (await server.db.describe()).map((table) => [
+      table.name,
+      {
+        columns: table.columns.map((column) => `${column.name} ${column.type.kind}`),
+        primaryKey: table.primaryKey,
+        indexes: table.indexes.map((index) => index.name).sort(),
+      },
+    ])
   );
+
+/** What the boots of `server` so far logged of bringing the schema up to date, in order. */
+const migrationLines = (server: TestServer) =>
+  server
+    .logEntries()
+    .map((entry) => entry.message)
+    .filter((message) => message.startsWith("[Migration]"));
 
 describe("SECRET", () => {
   test.each([
@@ -107,8 +207,8 @@ describe("accounts at boot", () => {
     await withServer(
       { seedAdmin: false, env: { ADMIN_PASSWORD: "boot-admin", ADMIN_PASSWORD_RESET: "1", ADMIN_RO_PASSWORD: "boot-ro" } },
       async (server) => {
-        expect(await server.db.query("SELECT username FROM users")).toEqual([]);
-        expect(await server.db.query("SELECT name FROM domains")).toEqual([]);
+        expect(await server.db.pick("users", ["username"])).toEqual([]);
+        expect(await server.db.pick("domains", ["name"])).toEqual([]);
         expect(await canLogin(server, "admin", "boot-admin")).toBe(false);
         expect(await canLogin(server, "admin-ro", "boot-ro")).toBe(false);
       }
@@ -132,21 +232,20 @@ describe("accounts at boot", () => {
   test("gives an account with no domain its own name under EMAIL_DOMAIN, and leaves a taken name alone", async () => {
     await withServer({}, async (server) => {
       const bare = async (username: string) =>
-        (
-          await server.db.query<{ user_id: string }>(
-            "INSERT INTO users (username, password, email) VALUES ($1, 'x', $2) RETURNING user_id",
-            [username, `${username}@elsewhere.example`]
-          )
-        )[0]!.user_id;
+        (await server.db.insert<{ user_id: string }>("users", { username, password: "x", email: `${username}@elsewhere.example` }))
+          .user_id;
       const bob = await bare("bob");
       const carol = await bare("carol");
       // Someone else holds carol's name already.
-      await server.db.query("INSERT INTO domains (name, user_id) VALUES ('carol.mail.test', $1)", [bob]);
+      await server.db.insert("domains", { name: "carol.mail.test", user_id: bob });
       // A sign-up that never set a password gets nothing.
-      await server.db.query("INSERT INTO users (username, email, token) VALUES ('user_pending1', 'p@elsewhere.example', 't')");
+      await server.db.insert("users", { username: "user_pending1", email: "p@elsewhere.example", token: "t" });
       await server.restart();
-      const owners = await server.db.query<{ name: string; user_id: string }>(
-        "SELECT name, user_id FROM domains WHERE name IN ('bob.mail.test', 'carol.mail.test', 'user_pending1.mail.test') ORDER BY name"
+      const owners = await server.db.pick<{ name: string; user_id: string }>(
+        "domains",
+        ["name", "user_id"],
+        { name: oneOf(["bob.mail.test", "carol.mail.test", "user_pending1.mail.test"]) },
+        "name"
       );
       expect(owners).toEqual([
         { name: "bob.mail.test", user_id: bob },
@@ -155,9 +254,7 @@ describe("accounts at boot", () => {
       expect(carol).not.toBe(bob);
       // Idempotent: another boot changes nothing.
       await server.restart();
-      expect(
-        await server.db.query("SELECT name FROM domains WHERE name IN ('bob.mail.test', 'carol.mail.test') ORDER BY name")
-      ).toHaveLength(2);
+      expect(await server.db.pick("domains", ["name"], { name: oneOf(["bob.mail.test", "carol.mail.test"]) })).toHaveLength(2);
     });
   }, BOOT_TIMEOUT);
 
@@ -176,7 +273,7 @@ describe("accounts at boot", () => {
   test("a password changed through the reset flow survives a restart", async () => {
     await withServer({}, async (server) => {
       const alice = await createUser(server, "alice");
-      await server.db.query("UPDATE users SET token = 'boot-reset-token' WHERE user_id = $1", [alice.id]);
+      await server.db.update("users", { user_id: alice.id }, { token: "boot-reset-token" });
       const result = await server.client().post("/api/users/set-info", {
         email: alice.email,
         username: "alice",
@@ -192,45 +289,21 @@ describe("accounts at boot", () => {
 });
 
 describe("the schema", () => {
-  test("a first boot creates the tables, their indexes, and both markers", async () => {
+  test("a first boot creates every table, with its columns and indexes, and says so", async () => {
     await withServer({}, async (server) => {
-      expect(await bothMarkers(server)).toEqual({
-        maintenance_hash: schema.maintenanceHash,
-        schema_hash: schema.schemaHash,
-      });
-
-      const tables = (
-        await server.db.query("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY table_name")
-      ).map((row) => row.table_name);
-      expect(tables).toEqual([...schema.tables.map((table) => table.name), "schema_meta"].sort());
-
-      for (const table of schema.tables) {
-        const columns = (
-          await server.db.query(
-            "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 ORDER BY ordinal_position",
-            [table.name]
-          )
-        ).map((row) => row.column_name);
-        expect({ table: table.name, columns }).toEqual({ table: table.name, columns: table.columns.map(([name]) => name) });
-      }
-
-      const indexes = new Set(
-        (await server.db.query("SELECT indexname FROM pg_indexes WHERE schemaname = 'public'")).map((row) => row.indexname)
-      );
-      for (const { name } of schema.indexes) expect({ name, exists: indexes.has(name) }).toEqual({ name, exists: true });
-      const invalid = await server.db.query("SELECT 1 FROM pg_index WHERE NOT indisvalid");
-      expect(invalid).toEqual([]);
-
-      const triggers = (
-        await server.db.query("SELECT DISTINCT trigger_name FROM information_schema.triggers WHERE event_object_table = 'mails' ORDER BY 1")
-      ).map((row) => row.trigger_name);
-      expect(triggers).toEqual(["mails_search_insert", "mails_search_update"]);
+      expect(await describedSchema(server)).toEqual(SCHEMA);
+      // The search runs on a full-text index of the database (it replaced search_vector and its triggers).
+      const mails = (await server.db.describe()).find((table) => table.name === "mails")!;
+      expect(mails.indexes.find((index) => index.name === "mails_search")!.index.kind).toBe("full_text");
+      expect(migrationLines(server)).toEqual(Object.keys(SCHEMA).map((table) => `[Migration] table ${table} created`));
+      expect(server.logEntries().filter((entry) => entry.level === "warn" && entry.message.startsWith("[Migration]"))).toEqual([]);
     });
   }, BOOT_TIMEOUT);
 
-  test("a second boot on the same database changes neither the markers nor the data", async () => {
+  test("a second boot on the same database changes neither the schema nor the data", async () => {
     await withServer({}, async (server) => {
-      const before = await bothMarkers(server);
+      const before = await describedSchema(server);
+      const added = migrationLines(server).length;
       const alice = await createUser(server, "alice");
       const client = server.client();
       await client.login(alice.username, alice.password);
@@ -238,66 +311,45 @@ describe("the schema", () => {
       const sessions = await sessionCount(server);
 
       await server.restart();
-      expect(await bothMarkers(server)).toEqual(before);
+      expect(migrationLines(server)).toHaveLength(added);
+      expect(await describedSchema(server)).toEqual(before);
       expect((await userRow(server, "admin"))!).toMatchObject({ user_id: admin.user_id, password: admin.password });
       expect((await userRow(server, "alice"))!.user_id).toBe(alice.id);
       expect(await sessionCount(server)).toBe(sessions);
       expect(await whoIs(client)).toBe("alice");
 
       await server.restart();
-      expect(await bothMarkers(server)).toEqual(before);
+      expect(migrationLines(server)).toHaveLength(added);
+      expect(await describedSchema(server)).toEqual(before);
     });
   }, BOOT_TIMEOUT);
 
-  test("a boot that finds another schema marker brings the schema to its own and rewrites it", async () => {
+  test("a boot brings an older database up to date and keeps its rows", async () => {
     await withServer({}, async (server) => {
-      await bothMarkers(server);
-      await server.kill();
-      // An older deployment: a column and an index this code expects are not there.
-      await server.db.query("ALTER TABLE users DROP COLUMN imap_uid_validity");
-      await server.db.query("DROP INDEX idx_users_email");
-      await server.db.query("UPDATE schema_meta SET value = 'an-older-hash'");
-
-      await server.restart();
-      expect(await bothMarkers(server)).toEqual({
-        maintenance_hash: schema.maintenanceHash,
-        schema_hash: schema.schemaHash,
-      });
-      const columns = (
-        await server.db.query("SELECT column_name FROM information_schema.columns WHERE table_name = 'users' AND table_schema = 'public'")
-      ).map((row) => row.column_name);
-      expect(columns).toContain("imap_uid_validity");
-      expect(await server.db.query("SELECT 1 FROM pg_indexes WHERE indexname = 'idx_users_email'")).toHaveLength(1);
-      expect(await canLogin(server, "admin", ADMIN_PASSWORD)).toBe(true);
-    });
-  }, BOOT_TIMEOUT);
-
-  test("with matching markers a boot leaves the schema as it finds it", async () => {
-    await withServer({}, async (server) => {
-      await bothMarkers(server);
-      await server.kill();
-      await server.db.query("DROP INDEX idx_mailgun_events_event");
-      await server.restart();
-      await bothMarkers(server);
-      expect((await server.client().get("/api/health")).status).toBe(200);
-      // Nothing told this boot there was work to do.
-      expect(await server.db.query("SELECT 1 FROM pg_indexes WHERE indexname = 'idx_mailgun_events_event'")).toEqual([]);
-    });
-  }, BOOT_TIMEOUT);
-
-  test("a database that has rows but no markers is adopted, not recreated", async () => {
-    await withServer({}, async (server) => {
-      await bothMarkers(server);
       const alice = await createUser(server, "alice");
       await server.kill();
-      await server.db.query("DROP TABLE schema_meta");
+      // An older deployment: a column, an index and a table this code expects are not there.
+      await server.db.client.dropColumn("users", "imap_uid_validity");
+      await server.db.client.dropIndex("users", "users_email_lower");
+      await server.db.client.dropTable("former_domains");
+      const added = migrationLines(server).length;
+
       await server.restart();
-      expect(await bothMarkers(server)).toEqual({
-        maintenance_hash: schema.maintenanceHash,
-        schema_hash: schema.schemaHash,
+      expect(migrationLines(server).slice(added)).toEqual([
+        "[Migration] column users.imap_uid_validity added",
+        "[Migration] index users_email_lower created on users",
+        "[Migration] table former_domains created",
+      ]);
+      // A column added to a table that exists comes after its other columns.
+      const users = SCHEMA.users!;
+      const moved = "imap_uid_validity int";
+      expect(await describedSchema(server)).toEqual({
+        ...SCHEMA,
+        users: { ...users, columns: [...users.columns.filter((column) => column !== moved), moved] },
       });
       expect((await userRow(server, "alice"))!.user_id).toBe(alice.id);
       expect(await canLogin(server, "alice", alice.password)).toBe(true);
+      expect(await canLogin(server, "admin", ADMIN_PASSWORD)).toBe(true);
     });
   }, BOOT_TIMEOUT);
 });

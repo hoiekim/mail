@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import crypto from "crypto";
-import { waitFor, type ApiResult, type TestServer } from "../harness";
+import { Query, Type, col, waitFor, type ApiResult, type TestServer } from "../harness";
 import { startServer } from "./core-helpers";
 import { JSON_TYPE, NOT_FOUND, eventId, mailgunSignature } from "./core-helpers";
 
@@ -57,10 +57,17 @@ interface EventRow {
   updated: Date;
 }
 
-const rowOf = async (id: string, target: TestServer = server): Promise<EventRow | undefined> =>
-  (await target.db.query<EventRow>("SELECT *, raw::text AS raw_text FROM mailgun_events WHERE event_id = $1", [id]))[0];
+/** The event's row, and `raw` as the database writes it out as text (keys shorter first, as `jsonb` did). */
+const rowOf = async (id: string, target: TestServer = server): Promise<EventRow | undefined> => {
+  const row = await target.db.one("mailgun_events", { event_id: id });
+  if (!row) return undefined;
+  const [text] = await target.db.query<{ raw_text: string }>(
+    Query.table("mailgun_events").filter(col("event_id").eq(id)).select("raw_text", col("raw").cast(Type.Text))
+  );
+  return { ...row, raw_text: text!.raw_text } as EventRow;
+};
 
-const rowCount = async () => (await server.db.query("SELECT COUNT(*)::int AS count FROM mailgun_events"))[0]!.count as number;
+const rowCount = () => server.db.count("mailgun_events");
 
 const isNow = (at: Date) => Math.abs(at.getTime() - Date.now()) < 15_000;
 
@@ -95,7 +102,7 @@ describe("POST /api/mailgun-events without a signing key", () => {
           expect((await unconfigured.client().post("/api/mailgun-events", body)).body).toEqual(NOT_CONFIGURED);
         }
         expect((await unconfigured.client().request("POST", "/api/mailgun-events")).body).toEqual(NOT_CONFIGURED);
-        expect(await unconfigured.db.query("SELECT 1 FROM mailgun_events")).toEqual([]);
+        expect(await unconfigured.db.count("mailgun_events")).toBe(0);
       } finally {
         await unconfigured.stop();
       }
@@ -565,7 +572,7 @@ describe("POST /api/mailgun-events — what is stored", () => {
     const after = (await rowOf(id))!;
     expect(after).toEqual(first);
     expect(after).toMatchObject({ event: "accepted", recipient: "first@elsewhere.example" });
-    expect((await server.db.query("SELECT 1 FROM mailgun_events WHERE event_id = $1", [id])).length).toBe(1);
+    expect(await server.db.count("mailgun_events", { event_id: id })).toBe(1);
   });
 
   test("ids are compared exactly", async () => {
@@ -576,18 +583,20 @@ describe("POST /api/mailgun-events — what is stored", () => {
     }
   });
 
-  test("an event PostgreSQL cannot store is still answered with success, and leaves no row", async () => {
+  test("an event with a NUL character is answered with success and stored with the NUL intact", async () => {
     const before = await rowCount();
-    // A NUL character fits neither a text column nor JSONB.
-    const inColumn = eventId("nul-column");
-    expect((await send({ id: inColumn, event: "delivered", recipient: "a\u0000b@elsewhere.example" })).body).toEqual(SUCCESS);
-    const inRaw = eventId("nul-raw");
-    expect((await send({ id: inRaw, event: "delivered", note: "nul \u0000 inside" })).body).toEqual(SUCCESS);
-    const inId = `${eventId("nul-id")}\u0000`;
-    expect((await send({ id: inId, event: "delivered" })).body).toEqual(SUCCESS);
-    expect(await rowOf(inColumn)).toBeUndefined();
-    expect(await rowOf(inRaw)).toBeUndefined();
-    expect(await rowCount()).toBe(before);
+    // The earlier database (PostgreSQL) held a NUL in neither text nor JSONB, and such an event left no row.
+    const inColumn = { id: eventId("nul-column"), event: "delivered", recipient: "a\u0000b@elsewhere.example" };
+    expect((await send(inColumn)).body).toEqual(SUCCESS);
+    const inRaw = { id: eventId("nul-raw"), event: "delivered", note: "nul \u0000 inside" };
+    expect((await send(inRaw)).body).toEqual(SUCCESS);
+    const inId = { id: `${eventId("nul-id")}\u0000`, event: "delivered" };
+    expect((await send(inId)).body).toEqual(SUCCESS);
+    expect(await rowOf(inColumn.id)).toMatchObject({ event_id: inColumn.id, recipient: "a\u0000b@elsewhere.example", raw: inColumn });
+    expect(await rowOf(inRaw.id)).toMatchObject({ event_id: inRaw.id, raw: inRaw });
+    expect((await rowOf(inRaw.id))!.raw_text).toBe(`{"id": "${inRaw.id}", "note": "nul \\u0000 inside", "event": "delivered"}`);
+    expect(await rowOf(inId.id)).toMatchObject({ event_id: inId.id, raw: inId });
+    expect(await rowCount()).toBe(before + 3);
   });
 });
 
@@ -747,10 +756,13 @@ describe("POST /api/mailgun-events — the raw copy", () => {
       headers: { "Content-Type": "application/json" },
     });
     expect(result.body).toEqual(SUCCESS);
-    expect((await rowOf(id))!.raw_text).toBe(
-      `{"a": 1, "b": 0, "c": 100, "d": 1.5, "e": 1000000000000000000000, "f": 0.0000001, ` +
-        `"g": 123456789012345680000, "h": 1, "i": 0.5, "j": 0, "id": "${id}", "event": "delivered"}`
-    );
+    // The values JSON.stringify writes: -0 as 0, the 21-digit integer rounded
+    // to a double. They are compared as values: the database writes a large
+    // or small double in exponent form ("e": 1e+21), where JSON.stringify
+    // writes digits.
+    const row = (await rowOf(id))!;
+    expect(row.raw).toEqual({ a: 1, b: 0, c: 100, d: 1.5, e: 1e21, f: 1e-7, g: 123456789012345680000, h: 1, i: 0.5, j: 0, id, event: "delivered" });
+    expect(row.raw_text).not.toContain("123456789012345678901");
   });
 
   test("the last of a repeated key wins", async () => {
@@ -880,7 +892,7 @@ describe("POST /api/mailgun-events — paths and methods", () => {
   test("needs no session and touches none", async () => {
     const result = await send({ id: eventId(), event: "delivered" });
     expect(result.setCookies).toEqual([]);
-    expect(await server.db.query("SELECT 1 FROM sessions")).toEqual([]);
+    expect(await server.db.count("sessions")).toBe(0);
   });
 });
 
@@ -1016,12 +1028,11 @@ describe("POST /api/mailgun-events — alarms", () => {
     expect((await rowOf(id, alarmed))!.recipient).toBe("first@elsewhere.example");
   });
 
-  test("an event that could not be stored still raises its alarm", async () => {
+  test("an event with a NUL character is stored and raises its alarm", async () => {
     await fresh();
-    const id = eventId("alarm-unstorable");
-    expect((await send({ id, event: "permanent_fail", recipient: "x@elsewhere.example", note: "nul \u0000" }, alarmed)).body).toEqual(
-      SUCCESS
-    );
+    const id = eventId("alarm-nul");
+    const data = { id, event: "permanent_fail", recipient: "x@elsewhere.example", note: "nul \u0000" };
+    expect((await send(data, alarmed)).body).toEqual(SUCCESS);
     await waitFor(() => alarmed.alarms.alarms.length > 0, { what: "the alarm" });
     expect(alarms()).toEqual([
       {
@@ -1029,6 +1040,7 @@ describe("POST /api/mailgun-events — alarms", () => {
         description: "**Event:** permanent_fail\n**Recipient:** x@elsewhere.example",
       },
     ]);
-    expect(await rowOf(id, alarmed)).toBeUndefined();
+    // The earlier database (PostgreSQL) could not hold the NUL, and the event left no row.
+    expect(await rowOf(id, alarmed)).toMatchObject({ event_id: id, event: "permanent_fail", raw: data });
   });
 });

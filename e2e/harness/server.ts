@@ -4,10 +4,10 @@ import os from "os";
 import path from "path";
 import type { Subprocess } from "bun";
 
-import { CLIENT_DIR, DOMAIN, POSTGRES, REPO_ROOT, SERVER_BINARY, STREAM_LOGS } from "./config";
+import { CLIENT_DIR, DOMAIN, REPO_ROOT, SERVER_BINARY, STREAM_LOGS } from "./config";
 import { ApiClient, checkResponse, HeaderPolicyError, type ClientOptions } from "./client";
 import { freePorts, sleep } from "./net";
-import { createTestDatabase, type TestDatabase } from "./postgres";
+import { createTestDatabase, type TestDatabase } from "./database";
 import { acceptMailgunKey, startAlarmStub, startMailgunStub, type AlarmStub, type MailgunStub } from "./stubs";
 import { generateCertificate, type TestCertificate } from "./tls";
 import { seedAdmin } from "./fixtures";
@@ -212,11 +212,8 @@ const buildEnv = (
     // Read only by a server that still seeds `admin` itself; the harness
     // seeds it either way (see `seedAdmin`), with the same password.
     ADMIN_PASSWORD,
-    POSTGRES_HOST: POSTGRES.host,
-    POSTGRES_PORT: String(POSTGRES.port),
-    POSTGRES_USER: POSTGRES.user,
-    POSTGRES_PASSWORD: POSTGRES.password,
-    POSTGRES_DATABASE: db.name,
+    // This server's own database, with its own password.
+    DATABASE_URL: db.url,
     PORT: String(ports.http),
     SMTP_PORT: String(ports.smtp),
     SMTPS_PORT: String(ports.smtps),

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { ADMIN_PASSWORD, createUser, type TestServer, type TestUser } from "../harness";
+import { ADMIN_PASSWORD, coalesce, col, createUser, hours, now, type TestServer, type TestUser } from "../harness";
 import { b64, ImapClient, lit, quote, saslPlain } from "../harness/imap";
 import { CAPABILITIES, raws, startImapServer } from "./support";
 
@@ -261,9 +261,7 @@ describe("a credential changed after sign-in", () => {
     await imap.command("SELECT INBOX");
 
     // What a password change does to the account row, wherever it was made.
-    await server.db.query(
-      "UPDATE users SET password_version = COALESCE(password_version, 1) + 1 WHERE username = 'dave'"
-    );
+    await server.db.update("users", { username: "dave" }, { password_version: coalesce([col("password_version"), 1]).add(1) });
 
     expect((await imap.command("NOOP")).lines).toEqual([
       "A3 NO [AUTHENTICATIONFAILED] Credential changed, please re-authenticate",
@@ -280,15 +278,15 @@ describe("a credential changed after sign-in", () => {
 
   test("deleting or soft-deleting the account refuses the next command the same way", async () => {
     for (const [name, remove] of [
-      ["gina", "DELETE FROM users WHERE username = 'gina'"],
-      ["hank", "UPDATE users SET is_deleted = TRUE WHERE username = 'hank'"],
+      ["gina", () => server.db.remove("users", { username: "gina" })],
+      ["hank", () => server.db.update("users", { username: "hank" }, { is_deleted: true })],
     ] as const) {
       const user = await createUser(server, name);
       const imap = await ImapClient.connect(server);
       await imap.login(name, user.password);
       await imap.command("SELECT INBOX");
 
-      await server.db.query(remove);
+      await remove();
 
       expect({ name, lines: (await imap.command("NOOP")).lines }).toEqual({
         name,
@@ -303,9 +301,7 @@ describe("a credential changed after sign-in", () => {
     const erin = await createUser(server, "erin");
     const imap = await ImapClient.connect(server);
     await imap.login("erin", erin.password);
-    await server.db.query(
-      "UPDATE users SET password_version = COALESCE(password_version, 1) + 1 WHERE username = 'erin'"
-    );
+    await server.db.update("users", { username: "erin" }, { password_version: coalesce([col("password_version"), 1]).add(1) });
     expect((await imap.command("LOGOUT")).lines).toEqual([
       "* BYE IMAP4rev1 Server logging out",
       "A2 OK LOGOUT completed",
@@ -420,9 +416,12 @@ describe("the failed sign-in limit", () => {
 
   test("an account with no password yet (a sign-up in progress) is refused as a wrong password is, and counted", async () => {
     // A sign-up is a users row with a NULL password until set-info writes one.
-    await proxied.db.query(
-      "INSERT INTO users (username, email, token, expiry) VALUES ('user_pending1', 'pending@elsewhere.example', 'tok', NOW() + INTERVAL '1 hour')"
-    );
+    await proxied.db.insert("users", {
+      username: "user_pending1",
+      email: "pending@elsewhere.example",
+      token: "tok",
+      expiry: now().add(hours(1)),
+    });
     const { imap, answers } = await fail(address(), 9, "user_pending1");
     expect(answers).toEqual(Array(9).fill("[AUTHENTICATIONFAILED] Invalid credentials."));
     expect((await imap.command(`AUTHENTICATE PLAIN ${saslPlain("user_pending1", "tok")}`)).lines).toEqual([`A10 ${LOCKED}`]);

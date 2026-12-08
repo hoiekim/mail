@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { addr, createUser, insertMail, type TestServer, type TestUser } from "../harness";
+import { addr, after, createUser, insertMail, type TestServer, type TestUser } from "../harness";
 import { ImapClient, lit, openSession } from "../harness/imap";
 import { crlf, deliver, mailDomain, startImapServer, type DeliveredMail } from "./support";
 
@@ -29,10 +29,9 @@ const uids = async (imap: ImapClient, command = "FETCH 1:* (UID)") => (await ima
 
 /** The mailboxes a mail has a `mail_mailbox_uid` row under. */
 const filedUnder = async (mailId: string): Promise<string[]> =>
-  (await server.db.query<{ mailbox: string }>(
-    "SELECT mailbox FROM mail_mailbox_uid WHERE mail_id = $1 ORDER BY mailbox",
-    [mailId]
-  )).map((row) => row.mailbox);
+  (await server.db.pick<{ mailbox: string }>("mail_mailbox_uid", ["mailbox"], { mail_id: mailId }, "mailbox")).map(
+    (row) => row.mailbox
+  );
 
 beforeAll(async () => {
   server = await startImapServer();
@@ -85,12 +84,9 @@ describe("EXPUNGE", () => {
   test("marks the rows expunged rather than deleting them, under one new mod-sequence", async () => {
     const { imap, user } = await inbox(3);
     await imap.command("STORE 1,3 +FLAGS.SILENT (\\Deleted)");
-    const before = await server.db.query("SELECT modseq FROM mails WHERE user_id = $1 ORDER BY uid_domain", [user.id]);
+    const before = await server.db.pick("mails", ["modseq"], { user_id: user.id }, "uid_domain");
     await imap.command("EXPUNGE");
-    const rows = await server.db.query(
-      "SELECT uid_domain, deleted, expunged, modseq FROM mails WHERE user_id = $1 ORDER BY uid_domain",
-      [user.id]
-    );
+    const rows = await server.db.pick("mails", ["uid_domain", "deleted", "expunged", "modseq"], { user_id: user.id }, "uid_domain");
     const highest = Math.max(...before.map((row) => Number(row.modseq)));
     expect(rows).toEqual([
       { uid_domain: 1, deleted: true, expunged: true, modseq: String(highest + 1) },
@@ -201,10 +197,7 @@ describe("EXPUNGE", () => {
     expect(await filedUnder(alreadyFlagged.mail_id)).toEqual([]);
     expect(await filedUnder(flaggedNow.mail_id)).toEqual(["Starred", "Trash"]);
     expect((await imap.command("EXPUNGE")).lines).toEqual(["* 3 EXPUNGE", "* 2 EXPUNGE", "A6 OK EXPUNGE completed"]);
-    const rows = await server.db.query(
-      "SELECT uid_domain, expunged FROM mails WHERE user_id = $1 ORDER BY uid_domain",
-      [user.id]
-    );
+    const rows = await server.db.pick("mails", ["uid_domain", "expunged"], { user_id: user.id }, "uid_domain");
     expect(rows).toEqual([
       { uid_domain: 1, expunged: false },
       { uid_domain: 100, expunged: true },
@@ -249,9 +242,11 @@ describe("EXPUNGE", () => {
       "* 1 EXPUNGE",
       "A7 OK EXPUNGE completed",
     ]);
-    const rows = await server.db.query(
-      "SELECT subject, deleted, expunged FROM mails WHERE user_id = $1 AND uid_domain > 3 ORDER BY uid_domain",
-      [user.id]
+    const rows = await server.db.pick(
+      "mails",
+      ["subject", "deleted", "expunged"],
+      { user_id: user.id, uid_domain: after(3) },
+      "uid_domain"
     );
     expect(rows).toEqual([
       { subject: "Mail 1", deleted: true, expunged: true },
@@ -270,10 +265,7 @@ describe("EXPUNGE", () => {
     await imap.command("STORE 1:* -FLAGS.SILENT (\\Deleted)");
     expect((await imap.command("EXPUNGE")).lines).toEqual(["* 2 EXPUNGE", "* 1 EXPUNGE", "A6 OK EXPUNGE completed"]);
     expect((await imap.command("STATUS Trash (MESSAGES)")).untagged).toEqual(['* STATUS "Trash" (MESSAGES 0)']);
-    const rows = await server.db.query(
-      "SELECT expunged FROM mails WHERE user_id = $1 AND uid_domain > 2 ORDER BY uid_domain",
-      [user.id]
-    );
+    const rows = await server.db.pick("mails", ["expunged"], { user_id: user.id, uid_domain: after(2) }, "uid_domain");
     expect(rows).toEqual([{ expunged: false }, { expunged: false }]);
     await imap.command("SELECT INBOX");
     expect(await uids(imap, "FETCH 1:* (UID FLAGS)")).toEqual([

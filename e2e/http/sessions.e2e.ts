@@ -3,7 +3,11 @@ import {
   ADMIN_PASSWORD,
   adminUser,
   createUser,
+  days,
+  hours,
+  now,
   rawHttp,
+  seconds,
   waitFor,
   type ApiClient,
   type HeaderPolicyExemption,
@@ -69,9 +73,10 @@ describe("a live session is renewed on every request", () => {
     const { client, id } = await signedIn();
     const sent = client.cookies.get("connect.sid");
     // An hour of life left, last touched a day ago.
-    await server.db.query(
-      "UPDATE sessions SET cookie_expires = NOW() + INTERVAL '1 hour', cookie_max_age = 1, updated = NOW() - INTERVAL '1 day' WHERE session_id = $1",
-      [id]
+    await server.db.update(
+      "sessions",
+      { session_id: id },
+      { cookie_expires: now().add(hours(1)), cookie_max_age: 1, updated: now().sub(days(1)) }
     );
 
     const { result, user } = await whoAmI(client);
@@ -131,7 +136,7 @@ describe("a live session is renewed on every request", () => {
 
   test("a body the server refuses to parse answers before any session is read", async () => {
     const { client, id } = await signedIn();
-    await server.db.query("UPDATE sessions SET updated = NOW() - INTERVAL '1 day' WHERE session_id = $1", [id]);
+    await server.db.update("sessions", { session_id: id }, { updated: now().sub(days(1)) });
     const result = await client.request("POST", "/api/users/login", {
       body: "{not json",
       headers: { "Content-Type": "application/json" },
@@ -144,7 +149,7 @@ describe("a live session is renewed on every request", () => {
 
   test("the row's own maximum age decides how far the expiry moves", async () => {
     const { client, id } = await signedIn();
-    await server.db.query("UPDATE sessions SET cookie_original_max_age = $2 WHERE session_id = $1", [id, HOUR]);
+    await server.db.update("sessions", { session_id: id }, { cookie_original_max_age: HOUR });
     const { result } = await whoAmI(client, undefined, ["stored-cookie-attributes"]);
     const cookie = onlySetCookie(result);
     expect(isAbout(cookie.attributes.expires!, HOUR)).toBe(true);
@@ -158,10 +163,7 @@ describe("a live session is renewed on every request", () => {
   test("a row without a maximum age, or with zero, is renewed for seven days", async () => {
     for (const value of [null, 0]) {
       const { client, id } = await signedIn();
-      await server.db.query(
-        "UPDATE sessions SET cookie_original_max_age = $2, cookie_expires = NOW() + INTERVAL '1 hour' WHERE session_id = $1",
-        [id, value]
-      );
+      await server.db.update("sessions", { session_id: id }, { cookie_original_max_age: value, cookie_expires: now().add(hours(1)) });
       const { result, user } = await whoAmI(client);
       expect(user?.username).toBe("alice");
       expect(isAboutSevenDaysAhead(onlySetCookie(result).attributes.expires!)).toBe(true);
@@ -174,17 +176,18 @@ describe("a live session is renewed on every request", () => {
 
   test("the identity comes from the session row, not from the users table", async () => {
     const { client, id } = await signedIn();
-    await server.db.query(
-      "UPDATE sessions SET session_username = 'renamed', session_email = 'renamed@elsewhere.example' WHERE session_id = $1",
-      [id]
+    await server.db.update(
+      "sessions",
+      { session_id: id },
+      { session_username: "renamed", session_email: "renamed@elsewhere.example" }
     );
     const { user } = await whoAmI(client);
     expect(user).toEqual({ id: alice.id, email: "renamed@elsewhere.example", username: "renamed", passwordVersion: 1 });
-    await server.db.query("UPDATE users SET email = 'moved@elsewhere.example' WHERE user_id = $1", [alice.id]);
+    await server.db.update("users", { user_id: alice.id }, { email: "moved@elsewhere.example" });
     try {
       expect((await whoAmI(client)).user?.email).toBe("renamed@elsewhere.example");
     } finally {
-      await server.db.query("UPDATE users SET email = $2 WHERE user_id = $1", [alice.id, alice.email]);
+      await server.db.update("users", { user_id: alice.id }, { email: alice.email });
     }
   });
 
@@ -192,9 +195,10 @@ describe("a live session is renewed on every request", () => {
     // Without the flag the attribution is not read at all, and the renewal
     // writes both columns back as null.
     const plain = await signedIn();
-    await server.db.query(
-      "UPDATE sessions SET session_is_read_only = FALSE, session_authenticated_as = 'someone' WHERE session_id = $1",
-      [plain.id]
+    await server.db.update(
+      "sessions",
+      { session_id: plain.id },
+      { session_is_read_only: false, session_authenticated_as: "someone" }
     );
     expect((await whoAmI(plain.client)).user).toEqual({ id: alice.id, email: alice.email, username: "alice", passwordVersion: 1 });
     const row = (await sessionRow(server, plain.id))!;
@@ -204,10 +208,7 @@ describe("a live session is renewed on every request", () => {
     // A read-only row was a view onto admin that this version no longer
     // grants: it ends at its next request.
     const { client, id } = await signedIn();
-    await server.db.query(
-      "UPDATE sessions SET session_is_read_only = TRUE, session_authenticated_as = 'someone' WHERE session_id = $1",
-      [id]
-    );
+    await server.db.update("sessions", { session_id: id }, { session_is_read_only: true, session_authenticated_as: "someone" });
     expect((await whoAmI(client)).user).toBeUndefined();
     expect(await sessionRow(server, id)).toBeUndefined();
   });
@@ -216,7 +217,7 @@ describe("a live session is renewed on every request", () => {
 describe("the cookie's attributes are the ones stored with the session", () => {
   const renewedWith = async (column: string, value: unknown) => {
     const { client, id } = await signedIn();
-    await server.db.query(`UPDATE sessions SET ${column} = $2 WHERE session_id = $1`, [id, value]);
+    await server.db.update("sessions", { session_id: id }, { [column]: value });
     // These renewals are the cookies the header policy sets aside: attributes read back from an edited row.
     const { result, user } = await whoAmI(client, undefined, ["stored-cookie-attributes"]);
     return { result, user, id, client };
@@ -288,7 +289,7 @@ describe("the cookie's attributes are the ones stored with the session", () => {
     "%s that is not JSON makes requests with that cookie fail with 500",
     async (column) => {
       const { client, id } = await signedIn();
-      await server.db.query(`UPDATE sessions SET ${column} = 'nonsense' WHERE session_id = $1`, [id]);
+      await server.db.update("sessions", { session_id: id }, { [column]: "nonsense" });
       const api = await client.get("/api/users/login");
       expect(api.status).toBe(500);
       expect(api.body).toEqual(INTERNAL_ERROR);
@@ -299,7 +300,7 @@ describe("the cookie's attributes are the ones stored with the session", () => {
       expect(page.headers.get("content-type")).toBe("text/plain; charset=utf-8");
       // The row is neither renewed nor removed.
       expect(await sessionRow(server, id)).toBeDefined();
-      await server.db.query("DELETE FROM sessions WHERE session_id = $1", [id]);
+      await server.db.remove("sessions", { session_id: id });
     }
   );
 });
@@ -475,7 +476,7 @@ describe("how the Cookie header is read", () => {
 describe("a session row that no longer counts", () => {
   test("an expired row reads as anonymous and is deleted", async () => {
     const { client, id } = await signedIn();
-    await server.db.query("UPDATE sessions SET cookie_expires = NOW() - INTERVAL '1 second' WHERE session_id = $1", [id]);
+    await server.db.update("sessions", { session_id: id }, { cookie_expires: now().sub(seconds(1)) });
     const { result } = await whoAmI(client);
     expect(result.text).toBe(ANONYMOUS_LOGIN_TEXT);
     expect(result.setCookies).toEqual([]);
@@ -486,14 +487,14 @@ describe("a session row that no longer counts", () => {
 
   test("a row without an expiry counts as expired", async () => {
     const { client, id } = await signedIn();
-    await server.db.query("UPDATE sessions SET cookie_expires = NULL WHERE session_id = $1", [id]);
+    await server.db.update("sessions", { session_id: id }, { cookie_expires: null });
     expect((await whoAmI(client)).result.text).toBe(ANONYMOUS_LOGIN_TEXT);
     await waitFor(async () => !(await sessionRow(server, id)), { what: "the row to be deleted" });
   });
 
   test("a row about to expire still counts", async () => {
     const { client, id } = await signedIn();
-    await server.db.query("UPDATE sessions SET cookie_expires = NOW() + INTERVAL '30 seconds' WHERE session_id = $1", [id]);
+    await server.db.update("sessions", { session_id: id }, { cookie_expires: now().add(seconds(30)) });
     expect((await whoAmI(client)).user?.username).toBe("alice");
     expect(isAboutSevenDaysAhead((await sessionRow(server, id))!.cookie_expires!)).toBe(true);
   });
@@ -501,7 +502,7 @@ describe("a session row that no longer counts", () => {
   test("a row stamped with an older credential generation is rejected and deleted", async () => {
     const bob = await createUser(server, "bob");
     const { client, id } = await signedIn(server, "bob");
-    await server.db.query("UPDATE users SET password_version = 2 WHERE user_id = $1", [bob.id]);
+    await server.db.update("users", { user_id: bob.id }, { password_version: 2 });
     const { result } = await whoAmI(client);
     expect(result.text).toBe(ANONYMOUS_LOGIN_TEXT);
     expect(result.setCookies).toEqual([]);
@@ -517,7 +518,7 @@ describe("a session row that no longer counts", () => {
   test("an unstamped row is generation 1, and so is an unstamped user", async () => {
     const carol = await createUser(server, "carol");
     const one = await signedIn(server, "carol");
-    await server.db.query("UPDATE sessions SET session_password_version = NULL WHERE session_id = $1", [one.id]);
+    await server.db.update("sessions", { session_id: one.id }, { session_password_version: null });
     expect((await whoAmI(one.client)).user).toEqual({
       id: carol.id,
       email: carol.email,
@@ -527,11 +528,11 @@ describe("a session row that no longer counts", () => {
     // The renewal stamps the generation it read.
     expect((await sessionRow(server, one.id))!.session_password_version).toBe(1);
 
-    await server.db.query("UPDATE users SET password_version = NULL WHERE user_id = $1", [carol.id]);
+    await server.db.update("users", { user_id: carol.id }, { password_version: null });
     expect((await whoAmI(one.client)).user?.username).toBe("carol");
 
-    await server.db.query("UPDATE sessions SET session_password_version = NULL WHERE session_id = $1", [one.id]);
-    await server.db.query("UPDATE users SET password_version = 2 WHERE user_id = $1", [carol.id]);
+    await server.db.update("sessions", { session_id: one.id }, { session_password_version: null });
+    await server.db.update("users", { user_id: carol.id }, { password_version: 2 });
     expect((await whoAmI(one.client)).user).toBeUndefined();
     expect(await sessionRow(server, one.id)).toBeUndefined();
   });
@@ -539,7 +540,7 @@ describe("a session row that no longer counts", () => {
   test("a row stamped ahead of the user's generation is accepted", async () => {
     await createUser(server, "dave");
     const { client, id } = await signedIn(server, "dave");
-    await server.db.query("UPDATE sessions SET session_password_version = 9 WHERE session_id = $1", [id]);
+    await server.db.update("sessions", { session_id: id }, { session_password_version: 9 });
     expect((await whoAmI(client)).user?.passwordVersion).toBe(9);
   });
 
@@ -547,7 +548,7 @@ describe("a session row that no longer counts", () => {
     const erin = await createUser(server, "erin");
     const { client, id } = await signedIn(server, "erin");
     const other = await signedIn(server, "alice");
-    await server.db.query("DELETE FROM users WHERE user_id = $1", [erin.id]);
+    await server.db.remove("users", { user_id: erin.id });
 
     const { result } = await whoAmI(client);
     expect(result.text).toBe(ANONYMOUS_LOGIN_TEXT);
@@ -564,7 +565,7 @@ describe("a session row that no longer counts", () => {
   test("a session whose user is soft-deleted is rejected and deleted, and does not come back with the user", async () => {
     const frank = await createUser(server, "frank");
     const { client, id } = await signedIn(server, "frank");
-    await server.db.query("UPDATE users SET is_deleted = TRUE WHERE user_id = $1", [frank.id]);
+    await server.db.update("users", { user_id: frank.id }, { is_deleted: true });
 
     const { result } = await whoAmI(client);
     expect(result.text).toBe(ANONYMOUS_LOGIN_TEXT);
@@ -572,7 +573,7 @@ describe("a session row that no longer counts", () => {
     expect(await sessionRow(server, id)).toBeUndefined();
 
     // Restoring the account restores no session: signing in again does.
-    await server.db.query("UPDATE users SET is_deleted = FALSE WHERE user_id = $1", [frank.id]);
+    await server.db.update("users", { user_id: frank.id }, { is_deleted: false });
     expect((await whoAmI(client)).user).toBeUndefined();
     const again = await signedIn(server, "frank");
     expect((await whoAmI(again.client)).user?.username).toBe("frank");
@@ -625,7 +626,7 @@ describe("the Secure cookie", () => {
     expect(result.body.status).toBe("success");
     expect(result.setCookies).toEqual([]);
     expect(await sessionCount(server)).toBe(before + 1);
-    const [row] = await server.db.query("SELECT * FROM sessions ORDER BY updated DESC LIMIT 1");
+    const row = await server.db.one("sessions", {}, "updated DESC");
     expect(row).toMatchObject({ session_username: "alice", cookie_secure: "true", cookie_same_site: '"strict"' });
     expect(row!.session_id).toMatch(SESSION_ID);
   });
@@ -650,7 +651,7 @@ describe("the Secure cookie", () => {
 
   test("a live session keeps working over plain HTTP, renewed but with no cookie sent back", async () => {
     const { client, id } = await signedIn(server);
-    await server.db.query("UPDATE sessions SET cookie_expires = NOW() + INTERVAL '1 hour' WHERE session_id = $1", [id]);
+    await server.db.update("sessions", { session_id: id }, { cookie_expires: now().add(hours(1)) });
     const plain = server.client({ forwarded: false });
     const result = await plain.get("/api/users/login", {
       headers: { Cookie: `connect.sid=${client.cookies.get("connect.sid")}` },

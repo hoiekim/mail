@@ -4,7 +4,19 @@
  * new one — and the two refusals, `account_exists` and `invalid_username`.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { createUser, startServer, waitFor, type ApiClient, type ApiResult, type TestServer } from "../harness";
+import {
+  createUser,
+  distinctFrom,
+  giveViewerRole,
+  hours,
+  now,
+  oneOf,
+  startServer,
+  waitFor,
+  type ApiClient,
+  type ApiResult,
+  type TestServer,
+} from "../harness";
 import { person, signIn, startIssuer, type FakeIssuer, type Identity } from "../harness/issuer";
 
 const CLEAR_LOGIN_COOKIE = "__Host-login=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0";
@@ -27,10 +39,10 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-  await server.db.query("DELETE FROM sessions");
-  await server.db.query("DELETE FROM users WHERE username <> 'admin'");
+  await server.db.remove("sessions");
+  await server.db.remove("users", { username: distinctFrom("admin") });
   // A sign-in may give admin a verified address, as any account; put it back.
-  await server.db.query("UPDATE users SET auth_sub = NULL, email = 'admin@mail.test'");
+  await server.db.update("users", {}, { auth_sub: null, email: "admin@mail.test" });
 });
 
 interface UserRow {
@@ -45,20 +57,14 @@ interface UserRow {
   updated: Date;
 }
 
-const userNamed = async (username: string) =>
-  (await server.db.query<UserRow>("SELECT * FROM users WHERE username = $1", [username]))[0];
-const usernames = async () =>
-  (await server.db.query<{ username: string }>("SELECT username FROM users ORDER BY username")).map(
-    (row) => row.username
-  );
+const userNamed = (username: string) => server.db.one<UserRow>("users", { username });
+const usernames = async () => (await server.db.rows<UserRow>("users", {}, "username")).map((row) => row.username);
 /** `username → subject` for every linked account. */
 const links = async () =>
   Object.fromEntries(
-    (
-      await server.db.query<UserRow>("SELECT username, auth_sub FROM users WHERE auth_sub IS NOT NULL ORDER BY username")
-    ).map((row) => [row.username, row.auth_sub])
+    (await server.db.rows<UserRow>("users", { auth_sub: distinctFrom(null) }, "username")).map((row) => [row.username, row.auth_sub])
   );
-const sessions = () => server.db.query("SELECT session_user_id, session_username, session_email FROM sessions");
+const sessions = () => server.db.pick("sessions", ["session_user_id", "session_username", "session_email"]);
 
 /** Signs `who` in and returns who the session says they are. */
 const signedInAs = async (who: Identity, client: ApiClient = server.client()) => {
@@ -123,7 +129,7 @@ describe("2. the account AUTH_LINK_USERS names for the provider username", () =>
 
   test("is skipped when it is linked to someone else already", async () => {
     await createUser(server, "carol");
-    await server.db.query("UPDATE users SET auth_sub = 'usr_someone' WHERE username = 'carol'");
+    await server.db.update("users", { username: "carol" }, { auth_sub: "usr_someone" });
     const erin = await createUser(server, "erin", { email: "CAROL-SSO@people.example" });
     // The next rule applies: the account with her address.
     expect((await signedInAs(person("carol-sso"))).id).toBe(erin.id);
@@ -136,7 +142,7 @@ describe("2. the account AUTH_LINK_USERS names for the provider username", () =>
     expect(await usernames()).toEqual(["admin", "ghost-sso"]);
 
     await createUser(server, "carol");
-    await server.db.query("UPDATE users SET is_deleted = TRUE WHERE username = 'carol'");
+    await server.db.update("users", { username: "carol" }, { is_deleted: true });
     expect((await signedInAs(person("carol-sso"))).username).toBe("carol-sso");
     expect((await userNamed("carol"))!.auth_sub).toBeNull();
   });
@@ -164,7 +170,7 @@ describe("3. the one account with the person's email address", () => {
 
   test("is linked by an address the provider has not verified, and keeps its own", async () => {
     for (const emailVerified of [false, undefined]) {
-      await server.db.query("DELETE FROM users WHERE username = 'bob'");
+      await server.db.remove("users", { username: "bob" });
       const bob = await createUser(server, "bob", { email: "Alice@People.Example" });
       const user = await signedInAs(person("alice", { emailVerified }));
       expect(user).toEqual({ id: bob.id, username: "bob", email: "Alice@People.Example", passwordVersion: 1 });
@@ -175,7 +181,7 @@ describe("3. the one account with the person's email address", () => {
 
   test("is not guessed between two accounts with the address: a new account is made", async () => {
     for (const emailVerified of [true, false]) {
-      await server.db.query("DELETE FROM users WHERE username IN ('alice', 'bob', 'carla')");
+      await server.db.remove("users", { username: oneOf(["alice", "bob", "carla"]) });
       await createUser(server, "bob", { email: "alice@people.example" });
       await createUser(server, "carla", { email: "ALICE@people.example" });
       const user = await signedInAs(person("alice", { emailVerified }));
@@ -190,30 +196,29 @@ describe("3. the one account with the person's email address", () => {
     expect(await links()).toEqual({ admin: "usr_zed" });
 
     // A viewer of mail.test reads admin's address, so the address proves nothing.
-    await server.db.query("UPDATE users SET auth_sub = NULL");
+    await server.db.update("users", {}, { auth_sub: null });
     const watcher = await createUser(server, "watcher");
-    await server.db.query(
-      `INSERT INTO domain_roles (domain_id, user_id, role)
-       SELECT domain_id, $1, 'viewer' FROM domains WHERE name = 'mail.test'`,
-      [watcher.id]
-    );
+    await giveViewerRole(server, watcher.id, "mail.test");
     try {
       const yan = await signedInAs(person("yan", { email: "ADMIN@mail.test" }));
       expect(yan.username).toBe("yan");
       expect(await links()).toEqual({ yan: "usr_yan" });
     } finally {
-      await server.db.query("DELETE FROM domain_roles WHERE user_id = $1", [watcher.id]);
+      await server.db.remove("domain_roles", { user_id: watcher.id });
     }
   });
 
   test("is never an unfinished sign-up, a deleted account, or one linked already", async () => {
-    await server.db.query(
-      "INSERT INTO users (username, email, token, expiry) VALUES ('user_1234abcd', 'alice@people.example', 'tok', now() + interval '1 hour')"
-    );
+    await server.db.insert("users", {
+      username: "user_1234abcd",
+      email: "alice@people.example",
+      token: "tok",
+      expiry: now().add(hours(1)),
+    });
     await createUser(server, "gone", { email: "alice@people.example" });
-    await server.db.query("UPDATE users SET is_deleted = TRUE WHERE username = 'gone'");
+    await server.db.update("users", { username: "gone" }, { is_deleted: true });
     await createUser(server, "taken", { email: "alice@people.example" });
-    await server.db.query("UPDATE users SET auth_sub = 'usr_other' WHERE username = 'taken'");
+    await server.db.update("users", { username: "taken" }, { auth_sub: "usr_other" });
 
     const user = await signedInAs(person("alice"));
     expect(user.username).toBe("alice");
@@ -346,11 +351,11 @@ describe("4. a new account named after the provider username", () => {
     // else, and a deleted account that still holds the name.
     const admin = await signIn(server.client(), issuer, { who: person("admin", { email: null }) });
     expectRefusal(admin.done, "account_exists");
-    await server.db.query("UPDATE users SET auth_sub = 'usr_other' WHERE username = 'alice'");
+    await server.db.update("users", { username: "alice" }, { auth_sub: "usr_other" });
     const linked = await signIn(server.client(), issuer, { who: person("alice") });
     expectRefusal(linked.done, "account_exists");
     await createUser(server, "gone");
-    await server.db.query("UPDATE users SET is_deleted = TRUE WHERE username = 'gone'");
+    await server.db.update("users", { username: "gone" }, { is_deleted: true });
     const deleted = await signIn(server.client(), issuer, { who: person("gone") });
     expectRefusal(deleted.done, "account_exists");
 

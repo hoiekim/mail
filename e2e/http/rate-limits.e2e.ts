@@ -190,8 +190,10 @@ describe("login: five failures per address in fifteen minutes", () => {
   }, 60_000);
 
   test("an account with no password yet (a sign-up in progress) counts as a wrong password does", async () => {
-    await server.db.query(
-      "INSERT INTO users (username, email, token) VALUES ('user_ratelimit', 'pending-rl@elsewhere.example', 't') ON CONFLICT DO NOTHING"
+    await server.db.insert(
+      "users",
+      { username: "user_ratelimit", email: "pending-rl@elsewhere.example", token: "t" },
+      { onConflictDoNothing: true }
     );
     const client = server.client();
     for (let i = 0; i < 5; i++) {
@@ -278,13 +280,13 @@ describe("token: three requests per address in fifteen minutes", () => {
   });
 
   test("the silent success for a reserved account at an outside address counts", async () => {
-    await server.db.query("UPDATE users SET email = 'owner@elsewhere.example' WHERE username = 'admin'");
+    await server.db.update("users", { username: "admin" }, { email: "owner@elsewhere.example" });
     try {
       const client = server.client();
       for (let i = 0; i < 3; i++) expect((await token(client, "owner@elsewhere.example")).body).toEqual(SUCCESS);
       expectLimited(await token(client, "owner@elsewhere.example"), TOKEN_LIMITED);
     } finally {
-      await server.db.query("UPDATE users SET email = 'admin@mail.test' WHERE username = 'admin'");
+      await server.db.update("users", { username: "admin" }, { email: "admin@mail.test" });
     }
   });
 
@@ -321,8 +323,10 @@ describe("token: three requests per address in fifteen minutes", () => {
   });
 
   test("asking again for an unfinished sign-up mails it again, and counts as any send does", async () => {
-    await server.db.query(
-      "INSERT INTO users (username, email, token) VALUES ('user_tokenlimit', 'pending-token-rl@elsewhere.example', 't') ON CONFLICT DO NOTHING"
+    await server.db.insert(
+      "users",
+      { username: "user_tokenlimit", email: "pending-token-rl@elsewhere.example", token: "t" },
+      { onConflictDoNothing: true }
     );
     const client = server.client();
     const sent = server.mailgun.requests.length;

@@ -26,7 +26,7 @@ const deliver = async (owner: Mailbox, recipients: string[], data: string, messa
   const result = await deliverMail(server, { from: SENDER, to: recipients, data });
   expect(result.accepted).toBe(true);
   return waitFor(
-    async () => (await server.db.query("SELECT * FROM mails WHERE user_id = $1 AND message_id = $2", [owner.id, messageId]))[0],
+    async () => server.db.one("mails", { user_id: owner.id, message_id: messageId }),
     { what: `the delivered mail ${messageId}` }
   );
 };
@@ -263,9 +263,7 @@ describe("one delivery to several recipients", () => {
     const to = [first.address(), first.address("second"), second.address()];
     const data = rfc822({ from: SENDER, to: to.join(", "), subject: "To several", text: "shared", messageId });
     const firstRow = await deliver(first, to, data, messageId);
-    const secondRow = await waitFor(
-      async () => (await server.db.query("SELECT * FROM mails WHERE user_id = $1 AND message_id = $2", [second.id, messageId]))[0]
-    );
+    const secondRow = await waitFor(async () => server.db.one("mails", { user_id: second.id, message_id: messageId }));
     expect(firstRow.mail_id).not.toBe(secondRow.mail_id);
 
     const accounts = (await first.client.get("/api/mails/accounts")).body.body.received;
@@ -303,9 +301,7 @@ describe("one delivery to several recipients", () => {
     const recipients = [first.address(), second.address(), "outsider@remote.example"];
     const data = rfc822({ from: SENDER, to: "list@remote.example", subject: "Bcc'd quince", text: "quince", messageId });
     const firstRow = await deliver(first, recipients, data, messageId);
-    const secondRow = await waitFor(
-      async () => (await server.db.query("SELECT * FROM mails WHERE user_id = $1 AND message_id = $2", [second.id, messageId]))[0]
-    );
+    const secondRow = await waitFor(async () => server.db.one("mails", { user_id: second.id, message_id: messageId }));
     // The rows still store the whole envelope; what a user is shown of it is cut when it is read.
     expect(secondRow.envelope_to).toEqual(recipients.map((address) => ({ address })));
 
@@ -341,9 +337,7 @@ describe("one delivery to several recipients", () => {
       expect({ account, envelopeTo: (await listRow(box, account, row.mail_id))!.envelopeTo }).toEqual({ account, envelopeTo: mine });
     }
     expect((await box.client.get("/api/mails/unified")).body.body[0].envelopeTo).toEqual(mine);
-    const theirs = await waitFor(
-      async () => (await server.db.query("SELECT mail_id FROM mails WHERE user_id = $1 AND message_id = $2", [other.id, messageId]))[0]
-    );
+    const theirs = await waitFor(async () => server.db.one("mails", { user_id: other.id, message_id: messageId }));
     expect((await listRow(other, other.address(), theirs.mail_id))!.envelopeTo).toEqual({ value: [{ address: other.address() }], text: "" });
   });
 

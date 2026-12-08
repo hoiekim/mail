@@ -105,7 +105,7 @@ describe("GET /api/auth/login", () => {
     // The cookie is exactly that JSON, base64url without padding.
     expect(Buffer.from(JSON.stringify(saved)).toString("base64url")).toBe(value);
 
-    expect(await server.db.query("SELECT 1 FROM sessions")).toEqual([]);
+    expect(await server.db.count("sessions")).toBe(0);
   });
 
   test("every sign-in gets its own state, nonce and verifier", async () => {
@@ -217,7 +217,7 @@ describe("GET /api/auth/login", () => {
   test("starts a sign-in for a browser that is signed in already, leaving its session alone", async () => {
     const client = server.client();
     await client.login("admin", ADMIN_PASSWORD);
-    const [before] = await server.db.query("SELECT session_id FROM sessions");
+    const before = await server.db.one("sessions");
 
     const result = await client.get("/api/auth/login?returnTo=%2Fmail");
     expect(result.status).toBe(302);
@@ -225,7 +225,7 @@ describe("GET /api/auth/login", () => {
     // The login cookie, then the session cookie every request of a live session renews.
     expect(result.setCookies.map((cookie) => cookie.split("=")[0])).toEqual([LOGIN_COOKIE, "connect.sid"]);
 
-    const rows = await server.db.query("SELECT session_id, session_username, auth_sid FROM sessions");
+    const rows = await server.db.pick("sessions", ["session_id", "session_username", "auth_sid"]);
     expect(rows).toEqual([{ session_id: before!.session_id, session_username: "admin", auth_sid: null }]);
     expect((await client.get("/api/users/login")).body.body.user.username).toBe("admin");
     await client.delete("/api/users/login");

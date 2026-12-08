@@ -11,7 +11,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import net from "net";
 import tls from "tls";
-import { ADMIN_PASSWORD, ReplyReader, createUser, startServer, type TestServer } from "../harness";
+import { ADMIN_PASSWORD, ReplyReader, createUser, hours, now, startServer, type TestServer } from "../harness";
 import { formEncode, jsonReply, person, signIn, startIssuer, type FakeIssuer, type Identity } from "../harness/issuer";
 
 const IMAP_CAPABILITIES = "IMAP4rev1 LITERAL+ SASL-IR LOGIN-REFERRALS ID ENABLE IDLE MOVE CONDSTORE AUTH=PLAIN";
@@ -162,7 +162,7 @@ const link = async (server: TestServer, issuer: FakeIssuer, who: Identity) => {
  * asked for afresh on every sign-in. This makes every account look settled.
  */
 const settleAccounts = (server: TestServer) =>
-  server.db.query("UPDATE users SET updated = now() - interval '1 hour'");
+  server.db.update("users", {}, { updated: now().sub(hours(1)) });
 
 describe("app passwords, with password sign-in off", () => {
   let issuer: FakeIssuer;
@@ -307,7 +307,7 @@ describe("app passwords, with password sign-in off", () => {
       expect(issuer.seen(INTROSPECT)).toHaveLength(1);
 
       // Something changed the account (a revocation another copy of the server handled, say).
-      await server.db.query("UPDATE users SET updated = now() WHERE username = 'alice'");
+      await server.db.update("users", { username: "alice" }, { updated: now() });
       known.active = false;
       expect(await imapLogin(server, "alice", known.secret)).toBe(IMAP_REJECTED);
       expect(issuer.seen(INTROSPECT)).toHaveLength(2);

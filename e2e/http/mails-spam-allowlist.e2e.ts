@@ -40,9 +40,11 @@ const patterns = async (box: Mailbox) => {
   return (body.body as { pattern: string }[]).map((entry) => entry.pattern);
 };
 const stored = (box: Mailbox) =>
-  server.db.query<{ allowlist_id: string; pattern: string; created_at: Date }>(
-    "SELECT allowlist_id, pattern, created_at FROM spam_allowlist WHERE user_id = $1 ORDER BY created_at, pattern",
-    [box.id]
+  server.db.pick<{ allowlist_id: string; pattern: string; created_at: Date }>(
+    "spam_allowlist",
+    ["allowlist_id", "pattern", "created_at"],
+    { user_id: box.id },
+    "created_at, pattern"
   );
 /** An address of exactly `bytes` ASCII bytes. */
 const ofLength = (bytes: number) => `${"a".repeat(bytes - "@example.com".length)}@example.com`;
@@ -59,10 +61,11 @@ describe("GET /api/mails/spam-allowlist", () => {
 
   test("lists entries as id, pattern, createdAt — newest first", async () => {
     const box = await newMailbox(server);
-    await server.db.query(
-      "INSERT INTO spam_allowlist (user_id, pattern, created_at) VALUES ($1, 'old@example.com', '2026-01-01T00:00:00Z'), ($1, '*@new.example', '2026-03-01 12:34:56.789123+09'), ($1, 'mid@example.com', '2026-02-01T00:00:00Z')",
-      [box.id]
-    );
+    await server.db.insertMany("spam_allowlist", [
+      { user_id: box.id, pattern: "old@example.com", created_at: "2026-01-01T00:00:00Z" },
+      { user_id: box.id, pattern: "*@new.example", created_at: "2026-03-01 12:34:56.789123+09" },
+      { user_id: box.id, pattern: "mid@example.com", created_at: "2026-02-01T00:00:00Z" },
+    ]);
     const rows = await stored(box);
     const id = (pattern: string) => rows.find((row) => row.pattern === pattern)!.allowlist_id;
     const { text } = await box.client.get("/api/mails/spam-allowlist");
@@ -215,9 +218,9 @@ describe("POST /api/mails/spam-allowlist — adding", () => {
 
   test("a user may hold 1000 entries; the 1001st is refused, a duplicate still reads as a duplicate", async () => {
     const box = await newMailbox(server);
-    await server.db.query(
-      "INSERT INTO spam_allowlist (user_id, pattern) SELECT $1, 'u' || g || '@example.com' FROM generate_series(1, 999) g",
-      [box.id]
+    await server.db.insertMany(
+      "spam_allowlist",
+      Array.from({ length: 999 }, (_, i) => ({ user_id: box.id, pattern: `u${i + 1}@example.com` }))
     );
     expect((await add(box, "last@example.com")).body.status).toBe("success");
     const over = await add(box, "over@example.com");

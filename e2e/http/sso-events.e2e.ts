@@ -7,6 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:tes
 import zlib from "zlib";
 import {
   createUser,
+  distinctFrom,
   rawHttp,
   startServer,
   type ApiClient,
@@ -49,8 +50,8 @@ describe("POST /api/auth/events", () => {
   });
 
   beforeEach(async () => {
-    await server.db.query("DELETE FROM sessions");
-    await server.db.query("DELETE FROM users WHERE username <> 'admin'");
+    await server.db.remove("sessions");
+    await server.db.remove("users", { username: distinctFrom("admin") });
     issuer.resetReplies();
     issuer.clearCalls();
   });
@@ -64,15 +65,12 @@ describe("POST /api/auth/events", () => {
   const whoAmI = async (client: ApiClient) => (await client.get("/api/users/login")).body.body.user?.username;
   const sessionSids = async () =>
     (
-      await server.db.query<{ session_username: string; auth_sid: string | null }>(
-        "SELECT session_username, auth_sid FROM sessions"
-      )
+      await server.db.pick<{ session_username: string; auth_sid: string | null }>("sessions", ["session_username", "auth_sid"])
     )
       .map((row) => `${row.session_username}:${row.auth_sid}`)
       .sort();
   const versionOf = async (username: string) =>
-    (await server.db.query<{ password_version: number }>("SELECT password_version FROM users WHERE username = $1", [username]))[0]
-      ?.password_version;
+    (await server.db.one<{ password_version: number }>("users", { username }))?.password_version;
 
   /** Posts one event and asserts the provider would take it as delivered. */
   const deliver = async (events: unknown, claims: Record<string, unknown> = {}) => {
@@ -104,7 +102,7 @@ describe("POST /api/auth/events", () => {
       expect(result.body).toEqual(ACCEPTED);
       expect(result.headers.get("content-type")).toBe("application/json; charset=utf-8");
       expect(result.setCookies).toEqual([]);
-      expect(await server.db.query("SELECT 1 FROM sessions")).toEqual([]);
+      expect(await server.db.count("sessions")).toBe(0);
       // The keys were fetched once, at the first event; nothing is asked per event.
       expect(issuer.calls).toEqual([]);
     });
@@ -219,7 +217,7 @@ describe("POST /api/auth/events", () => {
         expect(await versionOf("alice")).toBe(1);
 
         // The account itself is untouched: still linked, still there.
-        const [row] = await server.db.query("SELECT auth_sub, is_deleted, email FROM users WHERE username = 'bob'");
+        const [row] = await server.db.pick("users", ["auth_sub", "is_deleted", "email"], { username: "bob" });
         expect(row).toEqual({ auth_sub: "usr_bob", is_deleted: false, email: bob.email });
         // A new sign-in starts on the new generation.
         const back = await signedIn(person("bob"));
@@ -229,14 +227,10 @@ describe("POST /api/auth/events", () => {
 
     test("a session written back with the old generation is refused when it is next read", async () => {
       const { laptop } = await scene();
-      const [row] = await server.db.query("SELECT * FROM sessions WHERE auth_sid = 'ses_bob_laptop'");
+      const row = await server.db.one("sessions", { auth_sid: "ses_bob_laptop" });
       await deliver({ "user.disabled": { sub: "usr_bob" } });
       // What a request in flight during the event would leave behind.
-      const columns = Object.keys(row!);
-      await server.db.query(
-        `INSERT INTO sessions (${columns.join(", ")}) VALUES (${columns.map((_, i) => `$${i + 1}`).join(", ")})`,
-        columns.map((column) => row![column])
-      );
+      await server.db.insert("sessions", row!);
       expect(await whoAmI(laptop)).toBeUndefined();
       expect(await sessionSids()).toEqual(["alice:ses_alice"]);
     });

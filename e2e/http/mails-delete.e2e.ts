@@ -59,7 +59,7 @@ describe("DELETE /api/mails/:id", () => {
   test("its mailbox entries go with it", async () => {
     const mail = await box.mail();
     await box.client.post("/api/mails/mark", { mail_id: mail.mail_id, save: true });
-    const entries = () => server.db.query("SELECT mailbox FROM mail_mailbox_uid WHERE mail_id = $1", [mail.mail_id]);
+    const entries = () => server.db.pick("mail_mailbox_uid", ["mailbox"], { mail_id: mail.mail_id });
     expect(await entries()).toEqual([{ mailbox: "Starred" }]);
     await box.client.delete(`/api/mails/${mail.mail_id}`);
     expect(await entries()).toEqual([]);
