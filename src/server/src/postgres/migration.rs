@@ -349,7 +349,7 @@ mod tests {
             assert!(migration.warnings.iter().any(|warning| warning.starts_with("Check users_username_length")));
             let row = client.query_one(Query::table("users")).await.unwrap();
             assert_eq!(row.get::<i64>("password_version").unwrap(), 1);
-            assert_eq!(row.get::<bool>("is_deleted").unwrap(), false);
+            assert!(!row.get::<bool>("is_deleted").unwrap());
         })
     }
 
