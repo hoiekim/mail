@@ -1,64 +1,46 @@
-//! Storing mail against a real PostgreSQL: a parsed message handed to
+//! Storing mail against a real database: a parsed message handed to
 //! `save_mail_handler` with its envelope, the way the SMTP server delivers,
 //! and the sender's copy written by `save_mail`. What each leaves behind is
 //! what `e2e/smtp/delivery.e2e.ts` pins for the server.
 //!
-//! Runs when `MAIL_TEST_POSTGRES=1` and reports itself skipped otherwise:
+//! Runs when `TEST_DATABASE_URL` names the database server's administrator,
+//! and reports itself skipped otherwise:
 //!
 //! ```bash
-//! MAIL_TEST_POSTGRES=1 cargo test --manifest-path src/server/Cargo.toml --test mail_delivery_database
+//! TEST_DATABASE_URL='database://:admin@127.0.0.1:5454' cargo test --manifest-path src/server/Cargo.toml --test mail_delivery_database
 //! ```
 //!
-//! The server is `MAIL_TEST_POSTGRES_HOST`, `_PORT`, `_USER`, `_PASSWORD`
-//! (default `postgres:postgres@127.0.0.1:5432`). The database
-//! `mail_delivery_rs_<pid>` is created from `schema.json` and dropped at the end.
+//! The database `mail_delivery_<pid>_<random>` is created with the server's
+//! schema and dropped at the end.
+
+mod common;
 
 use std::panic::{resume_unwind, AssertUnwindSafe};
-use std::time::Duration;
 
 use futures_util::FutureExt;
+use hoie_database_client::{col, KeyRange, Query};
 use serde_json::{json, Value};
 
+use common::database::{TestDatabase, SKIPPED};
 use mail_server::imap::util::{account_to_box, account_to_sent_box};
 use mail_server::mails::receive::{
     incoming_mail_from_parsed, save_mail, save_mail_handler, IncomingMail, IncomingMailAddressValue, Mail,
     MailAddress, MailAddressValue, MailUid, SaveMailHandlerOptions,
 };
+use mail_server::mails::thread::{get_thread, own_addresses_of};
 use mail_server::mime::parser::{parse_message, ParseOptions};
-use mail_server::params;
-use mail_server::postgres::schema::schema;
-use mail_server::postgres::{pool, Pool, PoolOptions, Row};
+use mail_server::models::SignedUser;
+use mail_server::postgres::repositories::mails::core::{fit_address, fit_message_id};
+use mail_server::postgres::schema::{self, INDEX_MAILS_USER_DATE, INDEX_MAIL_MAILBOX_UID_MAIL};
+use mail_server::postgres::{pool, Executor, Row};
 
-fn setting(name: &str, default: &str) -> String {
-    std::env::var(format!("MAIL_TEST_POSTGRES_{name}")).unwrap_or_else(|_| default.to_string())
-}
-
-fn admin_pool() -> Pool {
-    Pool::new(PoolOptions {
-        host: setting("HOST", "127.0.0.1"),
-        port: setting("PORT", "5432").parse().expect("a port"),
-        user: setting("USER", "postgres"),
-        password: Some(setting("PASSWORD", "postgres")),
-        database: "postgres".to_string(),
-        max: 1,
-        connection_timeout: Duration::from_secs(5),
-        statement_timeout: Duration::from_secs(30),
-        query_timeout: Duration::from_secs(30),
-    })
-}
-
-async fn admin(sql: &str) {
-    let pool = admin_pool();
-    pool.query(sql, &[]).await.expect("the admin statement runs");
-    pool.end();
-}
-
-async fn rows(sql: &str, values: Vec<mail_server::postgres::Param>) -> Vec<Row> {
-    pool().query(sql, &values).await.expect("the query runs").rows
+async fn rows(query: Query) -> Vec<Row> {
+    pool().rows(query).await.expect("the query runs")
 }
 
 async fn new_user(username: &str) -> String {
-    rows("INSERT INTO users (username, password) VALUES ($1, 'not-a-digest') RETURNING user_id", params![username]).await[0].text("user_id")
+    let insert = schema::table("users").insert(&[("username", username.into()), ("password", "not-a-digest".into())]);
+    pool().first(insert.returning(["user_id"])).await.expect("the user is stored").expect("a row").text("user_id")
 }
 
 async fn parse(message: &str, attachment_dir: &std::path::Path) -> IncomingMail {
@@ -73,18 +55,52 @@ fn envelope(mail: &mut IncomingMail, from: Option<&str>, to: &[&str]) {
 }
 
 async fn mails_of(user_id: &str) -> Vec<Row> {
-    rows("SELECT * FROM mails WHERE user_id = $1 ORDER BY date, message_id", params![user_id]).await
+    let mails = schema::table("mails");
+    rows(
+        Query::table("mails")
+            .index(INDEX_MAILS_USER_DATE, KeyRange::eq([mails.val("user_id", user_id)]))
+            .order_by(col("date").asc())
+            .order_by(col("message_id").asc()),
+    )
+    .await
+}
+
+async fn mail_row(mail_id: &str) -> Row {
+    let mails = schema::table("mails");
+    rows(Query::table("mails").key(mails.key([mail_id]))).await.remove(0)
 }
 
 async fn mailboxes_of(user_id: &str, mail_id: &str) -> Vec<String> {
+    let mappings = schema::table("mail_mailbox_uid");
     rows(
-        "SELECT mailbox FROM mail_mailbox_uid WHERE user_id = $1 AND mail_id = $2 ORDER BY mailbox",
-        params![user_id, mail_id],
+        Query::table("mail_mailbox_uid")
+            .index(INDEX_MAIL_MAILBOX_UID_MAIL, KeyRange::eq([mappings.val("mail_id", mail_id)]))
+            .filter(mappings.eq("user_id", user_id))
+            .order_by(col("mailbox").asc())
+            .columns(["mailbox"]),
     )
     .await
     .iter()
     .map(|row| row.text("mailbox"))
     .collect()
+}
+
+fn signed(user_id: &str, username: &str) -> SignedUser {
+    SignedUser {
+        id: user_id.to_string(),
+        email: String::new(),
+        username: username.to_string(),
+        token: None,
+        expiry: None,
+        password_version: None,
+    }
+}
+
+/// The `mail_id`s of a conversation, oldest first.
+async fn thread_of(user_id: &str, mail_id: &str) -> Vec<String> {
+    let own = own_addresses_of(&["bob.mail.test"]);
+    let thread = get_thread(&signed(user_id, "bob"), mail_id, &own).await.expect("the thread is read");
+    thread.iter().map(|header| header["id"].as_str().unwrap_or_default().to_string()).collect()
 }
 
 async fn scenario(attachment_dir: &std::path::Path) {
@@ -173,6 +189,8 @@ async fn scenario(attachment_dir: &std::path::Path) {
     envelope(&mut nowhere, Some("a@remote.example"), &["x@ghost.mail.test"]);
     assert_eq!(save_mail_handler(&nowhere, &options).await.unwrap(), 0);
 
+    hostile_mail_is_stored_and_threads(&bob, attachment_dir).await;
+
     // The sender's copy of a sent mail lands in its Sent account.
     let sender = MailAddressValue::new("box@bob.mail.test", Some(json!("Box")));
     let sent = Mail {
@@ -192,7 +210,7 @@ async fn scenario(attachment_dir: &std::path::Path) {
     };
     let saved = save_mail(&sent, Some(&bob), None).await.expect("the copy is stored").expect("a row");
     assert_eq!(mailboxes_of(&bob, &saved.id).await, vec![account_to_sent_box("box@bob.mail.test")]);
-    let row = rows("SELECT * FROM mails WHERE mail_id = $1", params![saved.id.as_str()]).await.remove(0);
+    let row = mail_row(&saved.id).await;
     assert!(row.bool("sent") && row.bool("read"));
     assert_eq!(row.get("spam_reasons"), &Value::Null);
     assert_eq!(row.get("from_address"), &json!([{ "name": "Box", "address": "box@bob.mail.test" }]));
@@ -201,21 +219,67 @@ async fn scenario(attachment_dir: &std::path::Path) {
     assert!(save_mail(&sent, None, None).await.unwrap().is_none());
 }
 
+/// A mail carrying the longest values the parser lets through where the
+/// mail's indexes hold them, against the database's limit on an index key
+/// (1,900 bytes):
+///
+/// - a Message-ID of 512 UTF-16 units (the parser's bound), here 495
+///   three-byte characters: 1,502 bytes, which the index holds as it is;
+/// - a References entry of 5,000 characters, which the parser drops, as it
+///   drops any id past 512 units;
+/// - an address of 3,000 characters, which nothing bounds: the writer fits
+///   it to the key (`fit_address`).
+///
+/// It is stored, its repeat merges into it, and a reply naming it threads
+/// with it.
+async fn hostile_mail_is_stored_and_threads(bob: &str, attachment_dir: &std::path::Path) {
+    let options = SaveMailHandlerOptions { remote_address: Some("127.0.0.1".into()) };
+    let hostile_id = format!("<{}@remote.example>", "\u{20ac}".repeat(495));
+    assert_eq!(hostile_id.encode_utf16().count(), 512);
+    let long_reference = format!("<{}@remote.example>", "r".repeat(5000));
+    let long_address = format!("{}@remote.example", "a".repeat(3000));
+    let message = format!(
+        "From: {long_address}\r\nTo: bob@bob.mail.test, {long_address}\r\nSubject: Hostile\r\nMessage-ID: {hostile_id}\r\nReferences: {long_reference}\r\nDate: Wed, 04 Feb 2026 04:05:06 +0000\r\n\r\nLong values\r\n"
+    );
+    let mut mail = parse(&message, attachment_dir).await;
+    envelope(&mut mail, Some(&long_address), &["bob@bob.mail.test"]);
+    assert_eq!(save_mail_handler(&mail, &options).await.expect("the hostile mail is stored"), 1);
+    let hostile = mails_of(bob).await.into_iter().find(|row| row.text("subject") == "Hostile").expect("the hostile mail");
+    assert_eq!(hostile.text("message_id"), hostile_id);
+    assert_eq!(fit_message_id(&hostile_id), hostile_id);
+    assert_eq!(hostile.get("from_address")[0]["address"], json!(fit_address(&long_address)));
+    assert!(hostile.get("to_address").to_string().contains(&fit_address(&long_address)));
+    assert_eq!(hostile.get("reference_ids"), &Value::Null);
+    // Delivered again, it merges into the row it is.
+    let mut again = parse(&message, attachment_dir).await;
+    envelope(&mut again, Some(&long_address), &["bob@bob.mail.test"]);
+    assert_eq!(save_mail_handler(&again, &options).await.expect("the repeat is stored"), 1);
+    let stored = mails_of(bob).await;
+    assert_eq!(stored.iter().filter(|row| row.text("subject") == "Hostile").count(), 1);
+
+    let reply = format!(
+        "From: bob@bob.mail.test\r\nTo: {long_address}\r\nSubject: Re: Hostile\r\nMessage-ID: <hostile-reply@bob.mail.test>\r\nIn-Reply-To: {hostile_id}\r\nReferences: {long_reference} {hostile_id}\r\nDate: Wed, 04 Feb 2026 05:05:06 +0000\r\n\r\nA reply\r\n"
+    );
+    let mut reply = parse(&reply, attachment_dir).await;
+    envelope(&mut reply, Some("x@remote.example"), &["bob@bob.mail.test"]);
+    assert_eq!(save_mail_handler(&reply, &options).await.expect("the reply is stored"), 1);
+    let reply = mails_of(bob).await.into_iter().find(|row| row.text("subject") == "Re: Hostile").expect("the reply");
+    assert_eq!(reply.text("in_reply_to"), hostile_id);
+    assert_eq!(reply.get("reference_ids"), &json!([hostile_id]));
+
+    let both = vec![hostile.text("mail_id"), reply.text("mail_id")];
+    assert_eq!(thread_of(bob, &hostile.text("mail_id")).await, both);
+    assert_eq!(thread_of(bob, &reply.text("mail_id")).await, both);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deliveries_and_sent_copies_are_stored_as_pinned() {
-    if std::env::var("MAIL_TEST_POSTGRES").as_deref() != Ok("1") {
-        eprintln!("skipped: set MAIL_TEST_POSTGRES=1 to run against PostgreSQL");
+    let Some(database) = TestDatabase::create("mail_delivery").await else {
+        eprintln!("{SKIPPED}");
         return;
-    }
-    let database = format!("mail_delivery_rs_{}", std::process::id());
-    admin(&format!("DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE)")).await;
-    admin(&format!("CREATE DATABASE \"{database}\"")).await;
+    };
     // The pool and the domain helpers read these on first use.
-    std::env::set_var("POSTGRES_HOST", setting("HOST", "127.0.0.1"));
-    std::env::set_var("POSTGRES_PORT", setting("PORT", "5432"));
-    std::env::set_var("POSTGRES_USER", setting("USER", "postgres"));
-    std::env::set_var("POSTGRES_PASSWORD", setting("PASSWORD", "postgres"));
-    std::env::set_var("POSTGRES_DATABASE", &database);
+    database.install();
     std::env::set_var("EMAIL_DOMAIN", "mail.test");
     std::env::set_var("LOG_LEVEL", "error");
 
@@ -225,23 +289,14 @@ async fn deliveries_and_sent_copies_are_stored_as_pinned() {
     let attachment_dir = work_directory.path().join("incoming");
 
     let outcome = AssertUnwindSafe(async {
-        let schema = schema();
-        for table in &schema.tables {
-            pool().query(&table.create_sql, &[]).await.expect("the table is created");
-        }
-        for sql in &schema.search_vector_ddl {
-            pool().query(sql, &[]).await.expect("the search trigger is installed");
-        }
-        for index in &schema.indexes {
-            pool().query(&index.sql, &[]).await.expect("the index is created");
-        }
+        common::database::migrate().await;
         scenario(&attachment_dir).await
     })
     .catch_unwind()
     .await;
 
     pool().end();
-    admin(&format!("DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE)")).await;
+    database.drop_now().await;
     if let Err(panic) = outcome {
         resume_unwind(panic);
     }

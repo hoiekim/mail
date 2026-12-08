@@ -6,23 +6,36 @@
 //! test runs the same steps through the repositories against a fresh database
 //! and requires the same record.
 //!
-//! It needs PostgreSQL, so it only runs when asked to:
+//! It needs the database server, so it only runs when `TEST_DATABASE_URL`
+//! names the server's administrator:
 //!
 //! ```bash
-//! MAIL_TEST_POSTGRES=1 cargo test --manifest-path src/server/Cargo.toml --test storage_differential
+//! TEST_DATABASE_URL='database://:admin@127.0.0.1:5454' cargo test --manifest-path src/server/Cargo.toml --test storage_differential
 //! ```
 //!
-//! The server is reached with the usual `POSTGRES_*` variables (default
-//! `postgres:postgres@127.0.0.1:5432`); the database is created and dropped
-//! here, named `mail_core_rs_<pid>`.
+//! The database is created with the server's schema and dropped here, named
+//! `mail_core_<pid>_<random>`.
+//!
+//! The steps were recorded against PostgreSQL. Where the database differs the
+//! record follows the database: an error's wording is its own, a malformed
+//! timestamp is `22P02` rather than `22007`, and `mails` has no
+//! `search_vector` column (search is the `mails_search` index). The steps'
+//! `sql` inserts are read into the schema's inserts ([`scenario_insert`]),
+//! a `mails` row with the `thread_subject_key` the copy from Postgres gives
+//! a row it brings over.
+
+mod common;
 
 use std::collections::{HashMap, HashSet};
 use std::panic::{resume_unwind, AssertUnwindSafe};
 
 use futures_util::future::join_all;
 use futures_util::FutureExt;
+use hoie_database_client::{col, count, val, Insert, KeyRange, Query};
+use regex::Regex;
 use serde_json::{json, Map, Value};
 
+use common::database::{TestDatabase, SKIPPED};
 use mail_server::js;
 use mail_server::postgres::repositories::mailboxes::{
     create_mailbox, delete_mailbox_by_name, get_mailbox_by_address, get_mailbox_by_name, get_mailboxes_by_user,
@@ -41,8 +54,8 @@ use mail_server::postgres::repositories::mails::mapping_decisions::{MappingScope
 use mail_server::postgres::repositories::mails::model::{mails_table, MailModel};
 use mail_server::postgres::repositories::mails::set_flags_query::build_set_mail_flags_queries;
 use mail_server::postgres::repositories::mails::table::SelectFilter;
-use mail_server::postgres::schema::schema;
-use mail_server::postgres::{pool, DbError, Param};
+use mail_server::postgres::schema::{self, INDEX_MAILS_USER_MESSAGE, INDEX_MAIL_MAILBOX_UID_BOX_UID};
+use mail_server::postgres::{pool, DbError, Executor, Param};
 
 const STEPS: &str = include_str!("golden/storage/scenario.steps.json");
 const EXPECTED: &str = include_str!("golden/storage/scenario.expected.json");
@@ -156,6 +169,68 @@ fn uid_scope(scope: &Value) -> UidScope {
     }
 }
 
+/// A `sql` step of the scenario, which was written against Postgres: one of
+/// the two INSERT forms it spells, made through the schema, since the
+/// database takes no SQL. A `mails` row gets the key of its subject, which
+/// Postgres had no column for and every row here has. Any other statement is
+/// refused.
+fn scenario_insert(sql: &str, values: &[Value]) -> Insert {
+    let row = Regex::new(r"^INSERT INTO (\w+) \(([\w, ]+)\) VALUES \(([$\d, ]+)\)$").expect("a valid pattern");
+    if let Some(found) = row.captures(sql) {
+        let columns = found.get(2).expect("the columns").as_str().split(',').map(str::trim);
+        let placeholders = found.get(3).expect("the values").as_str().split(',');
+        let mut data: Vec<(&str, Param)> = columns
+            .zip(placeholders)
+            .map(|(column, placeholder)| {
+                let at: usize = placeholder.trim().trim_start_matches('$').parse().expect("a placeholder");
+                (column, param(&values[at - 1]))
+            })
+            .collect();
+        if &found[1] == "mails" && !data.iter().any(|(column, _)| *column == "thread_subject_key") {
+            let subject = data.iter().find_map(|(column, value)| match value {
+                Param::Text(text) if *column == "subject" => Some(text.clone()),
+                _ => None,
+            });
+            data.push(("thread_subject_key", schema::thread_subject_key(subject.as_deref().unwrap_or("")).into()));
+        }
+        return schema::table(&found[1]).insert(&data);
+    }
+    // `INSERT INTO mailboxes (user_id, name) SELECT $1::uuid, 'bulk-' || n FROM generate_series(a, b) AS n`
+    let bulk = Regex::new(
+        r"^INSERT INTO mailboxes \(user_id, name\) SELECT \$1::uuid, 'bulk-' \|\| n FROM generate_series\((\d+), (\d+)\) AS n$",
+    )
+    .expect("a valid pattern");
+    if let Some(found) = bulk.captures(sql) {
+        let (first, last): (i64, i64) = (found[1].parse().expect("a number"), found[2].parse().expect("a number"));
+        let boxes = schema::table("mailboxes");
+        let user_id = param(&values[0]);
+        return (first..=last).fold(Insert::into("mailboxes").columns(["user_id", "name"]), |insert, n| {
+            insert.values([boxes.value("user_id", &user_id), boxes.value("name", format!("bulk-{n}"))])
+        });
+    }
+    panic!("the scenario's SQL is not one the harness reads: {sql}")
+}
+
+/// The flag assignments a scenario STORE spells, `read = TRUE, saved = FALSE`.
+fn set_clause(text: &str) -> Vec<(&'static str, bool)> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|assignment| !assignment.is_empty())
+        .map(|assignment| {
+            let (column, value) = assignment.split_once('=').expect("column = value");
+            let column = match column.trim() {
+                "read" => "read",
+                "saved" => "saved",
+                "deleted" => "deleted",
+                "draft" => "draft",
+                "answered" => "answered",
+                other => panic!("no flag {other}"),
+            };
+            (column, value.trim().eq_ignore_ascii_case("true"))
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // Results
 // ---------------------------------------------------------------------------
@@ -170,7 +245,8 @@ struct Thrown {
 
 impl From<DbError> for Thrown {
     fn from(error: DbError) -> Thrown {
-        // PostgreSQL's own wording carries over; any other error's does not.
+        // The database's wording is recorded (PostgreSQL's where `error.rs`
+        // keeps it, as for `22001`); an error raised on this side has none.
         let message = error.code.as_ref().map(|_| error.message.clone());
         Thrown { code: error.code, constraint: error.constraint, message }
     }
@@ -232,17 +308,25 @@ fn is_raced(message_id: Option<&Value>) -> bool {
 
 impl Harness {
     async fn refresh_labels(&mut self) {
-        let mails = pool().query("SELECT mail_id, user_id, message_id FROM mails", &[]).await.expect("mails are readable");
-        for row in &mails.rows {
+        let mails = pool()
+            .rows(Query::table("mails").whole().columns(["mail_id", "user_id", "message_id"]))
+            .await
+            .expect("mails are readable");
+        for row in &mails {
             self.labels
                 .entry(row.text("mail_id"))
                 .or_insert_with(|| format!("mail({} {})", row.text("user_id"), row.text("message_id")));
         }
         let boxes = pool()
-            .query("SELECT mailbox_id, user_id, name FROM mailboxes WHERE name NOT LIKE 'bulk-%'", &[])
+            .rows(
+                Query::table("mailboxes")
+                    .whole()
+                    .filter(col("name").not_like("bulk-%"))
+                    .columns(["mailbox_id", "user_id", "name"]),
+            )
             .await
             .expect("mailboxes are readable");
-        for row in &boxes.rows {
+        for row in &boxes {
             self.labels
                 .entry(row.text("mailbox_id"))
                 .or_insert_with(|| format!("mailbox({} {})", row.text("user_id"), row.text("name")));
@@ -352,8 +436,8 @@ impl Harness {
         let mail_id = || text(args, "mail_id");
         Ok(match op {
             "sql" => {
-                let values: Vec<Param> = args["values"].as_array().expect("values is a list").iter().map(param).collect();
-                json!({ "rowCount": pool().query(text(args, "sql"), &values).await?.row_count })
+                let values = args["values"].as_array().expect("values is a list");
+                json!({ "rowCount": pool().insert(scenario_insert(text(args, "sql"), values)).await?.row_count })
             }
             "writeAttachment" => {
                 std::fs::create_dir_all("attachments").expect("the attachments folder");
@@ -452,10 +536,10 @@ impl Harness {
 
             // An IMAP STORE: the statements the builder returns, one reserved
             // mod-sequence, then the Starred / Trash pivots of every row the
-            // STORE touched.
+            // STORE touched. A domain view without UNCHANGEDSINCE is one
+            // UPDATE; otherwise the matched rows are read and updated by id.
             "setFlags" => {
-                let conditional = !args["unchangedSince"].is_null();
-                let set_clause = text(args, "setClause");
+                let assignments = set_clause(text(args, "setClause"));
                 let queries = build_set_mail_flags_queries(
                     user_id(),
                     opt_text(args, "mailbox"),
@@ -463,29 +547,32 @@ impl Harness {
                     integer(args, "start"),
                     integer(args, "end"),
                     flag(args, "useUid"),
-                    set_clause,
-                    conditional,
+                    &assignments,
                     None,
                 );
-                if set_clause.is_empty() {
-                    let selected = pool().query(&queries.select_sql, &queries.base_values).await?;
-                    return Ok(json!({ "selected": self.flag_rows(&selected.rows) }));
+                if assignments.is_empty() {
+                    let selected = pool().rows(queries.select.clone()).await?;
+                    return Ok(json!({ "selected": self.flag_rows(&selected) }));
                 }
                 let modseq = get_next_modseq(user_id()).await?;
-                let matched = if conditional {
-                    let rows = pool().query(&queries.matched_uid_sql, &queries.base_values).await?.rows;
-                    let mut uids: Vec<i64> = rows.iter().map(|row| row.i64("uid")).collect();
-                    uids.sort();
-                    json!(uids)
-                } else {
-                    Value::Null
+                let ceiling = opt_integer(args, "unchangedSince");
+                let (matched, updated) = match (ceiling, queries.update(modseq)) {
+                    (None, Some(update)) => (Value::Null, pool().rows(update).await?),
+                    _ => {
+                        let rows = pool().rows(queries.matched_uid.clone()).await?;
+                        let ids: Vec<String> = rows.iter().map(|row| row.text("mail_id")).collect();
+                        let matched = match ceiling {
+                            Some(_) => {
+                                let mut uids: Vec<i64> = rows.iter().map(|row| row.i64("uid")).collect();
+                                uids.sort();
+                                json!(uids)
+                            }
+                            None => Value::Null,
+                        };
+                        (matched, pool().rows(queries.update_matched(&ids, modseq, ceiling)).await?)
+                    }
                 };
-                let mut values = queries.base_values.clone();
-                values.push(Param::from(modseq));
-                if conditional {
-                    values.push(param(&args["unchangedSince"]));
-                }
-                let updated = self.flag_rows(&pool().query(&queries.update_sql, &values).await?.rows);
+                let updated = self.flag_rows(&updated);
                 for row in &updated {
                     if flag(args, "touchesSaved") {
                         sync_mailbox_pivot(user_id(), "Starred", text(row, "mail_id"), flag(row, "saved")).await?;
@@ -539,16 +626,33 @@ impl Harness {
                 .await;
                 let saved = saved.into_iter().collect::<anyhow::Result<Vec<Option<SavedMail>>>>()?;
                 self.refresh_labels().await;
+                let mails = schema::table("mails");
                 let rows = pool()
-                    .query(
-                        "SELECT modseq FROM mails WHERE user_id = $1 AND message_id LIKE '<conc-%' ORDER BY modseq",
-                        &[Param::from(user_id())],
+                    .rows(
+                        Query::table("mails")
+                            .index(INDEX_MAILS_USER_MESSAGE, KeyRange::eq([mails.val("user_id", user_id())]))
+                            .filter(col("message_id").like("<conc-%"))
+                            .order_by(col("modseq").asc())
+                            .columns(["modseq"]),
                     )
                     .await?;
+                let mappings = schema::table("mail_mailbox_uid");
+                // In UID order, the index's.
                 let starred = pool()
-                    .query(
-                        "SELECT x.uid FROM mail_mailbox_uid x JOIN mails m ON m.mail_id = x.mail_id WHERE x.user_id = $1 AND x.mailbox = 'Starred' AND m.message_id LIKE '<conc-%' ORDER BY x.uid",
-                        &[Param::from(user_id())],
+                    .rows(
+                        Query::table("mail_mailbox_uid")
+                            .alias("x")
+                            .index(
+                                INDEX_MAIL_MAILBOX_UID_BOX_UID,
+                                KeyRange::eq([mappings.val("user_id", user_id()), val("Starred")]),
+                            )
+                            .join(
+                                Query::table("mails")
+                                    .alias("m")
+                                    .key([col("x.mail_id")])
+                                    .filter(col("m.message_id").like("<conc-%")),
+                            )
+                            .select("uid", col("x.uid")),
                     )
                     .await?;
                 let stored: HashSet<Option<&str>> = saved.iter().map(|result| result.as_ref().map(|s| s.id.as_str())).collect();
@@ -562,8 +666,8 @@ impl Harness {
                     "stored": stored.len(),
                     "uid_domain": sorted(|saved| saved.uid_domain),
                     "uid_mailbox": sorted(|saved| saved.uid_mailbox),
-                    "modseq": rows.rows.iter().map(|row| row.i64("modseq")).collect::<Vec<_>>(),
-                    "starred": starred.rows.iter().map(|row| row.i64("uid")).collect::<Vec<_>>(),
+                    "modseq": rows.iter().map(|row| row.i64("modseq")).collect::<Vec<_>>(),
+                    "starred": starred.iter().map(|row| row.i64("uid")).collect::<Vec<_>>(),
                 })
             }
 
@@ -595,14 +699,15 @@ impl Harness {
                 let saved = saved.into_iter().collect::<anyhow::Result<Vec<(i64, Option<SavedMail>)>>>()?;
                 self.refresh_labels().await;
                 let after = modseq_counter(user_id()).await?;
-                let row = pool()
-                    .query(
-                        "SELECT modseq, uid_domain, jsonb_array_length(envelope_to) AS recipients FROM mails WHERE user_id = $1 AND message_id = '<race-1@example.com>'",
-                        &[Param::from(user_id())],
+                let mails = schema::table("mails");
+                let raced = Query::table("mails")
+                    .index(
+                        INDEX_MAILS_USER_MESSAGE,
+                        KeyRange::eq([mails.val("user_id", user_id()), val("<race-1@example.com>")]),
                     )
-                    .await?
-                    .into_first()
-                    .expect("the raced mail is stored");
+                    .columns(["modseq", "uid_domain"])
+                    .select("recipients", col("envelope_to").json_len());
+                let row = pool().first(raced).await?.expect("the raced mail is stored");
                 let distinct = |pick: fn(&SavedMail) -> Option<i64>| {
                     let mut seen: Vec<i64> = Vec::new();
                     for (_, result) in &saved {
@@ -674,20 +779,81 @@ impl Harness {
 }
 
 async fn modseq_counter(user_id: &str) -> Result<i64, DbError> {
-    let result = pool()
-        .query(
-            "SELECT last_uid FROM mail_uid_counters WHERE user_id = $1 AND uid_kind = 'modseq'",
-            &[Param::from(user_id)],
+    let counters = schema::table("mail_uid_counters");
+    // The primary key leads with (user_id, uid_kind).
+    let row = pool()
+        .first(
+            Query::table("mail_uid_counters")
+                .range(KeyRange::eq([counters.val("user_id", user_id), counters.val("uid_kind", "modseq")]))
+                .columns(["last_uid"]),
         )
         .await?;
-    Ok(result.rows.first().map(|row| row.i64("last_uid")).unwrap_or(0))
+    Ok(row.map(|row| row.i64("last_uid")).unwrap_or(0))
 }
 
-const MAIL_COLUMNS: &str = "mail_id, user_id, message_id, subject, date, html, text, from_address, from_text, to_address, to_text, cc_address, cc_text, bcc_address, bcc_text, reply_to_address, reply_to_text, envelope_from, envelope_to, attachments, read, saved, sent, deleted, draft, answered, expunged, insight, uid_domain, modseq, spam_score, spam_reasons, is_spam, rfc822_size, text_line_count, html_line_count, in_reply_to, reference_ids, search_vector::text AS search_vector";
+/// The columns of `mails` the record holds. `search_vector` is gone: the
+/// full-text index (`mails_search`) is no column, and `thread_subject_key`
+/// is checked apart ([`subject_keys_are_written_with_the_subject`]).
+const MAIL_COLUMNS: [&str; 38] = [
+    "mail_id",
+    "user_id",
+    "message_id",
+    "subject",
+    "date",
+    "html",
+    "text",
+    "from_address",
+    "from_text",
+    "to_address",
+    "to_text",
+    "cc_address",
+    "cc_text",
+    "bcc_address",
+    "bcc_text",
+    "reply_to_address",
+    "reply_to_text",
+    "envelope_from",
+    "envelope_to",
+    "attachments",
+    "read",
+    "saved",
+    "sent",
+    "deleted",
+    "draft",
+    "answered",
+    "expunged",
+    "insight",
+    "uid_domain",
+    "modseq",
+    "spam_score",
+    "spam_reasons",
+    "is_spam",
+    "rfc822_size",
+    "text_line_count",
+    "html_line_count",
+    "in_reply_to",
+    "reference_ids",
+];
 
-async fn table(sql: &str) -> Vec<Value> {
-    let result = pool().query(sql, &[]).await.unwrap_or_else(|error| panic!("{sql}: {error}"));
-    result.rows.into_iter().map(|row| Value::Object(row.into_map())).collect()
+/// A whole table read, in the order the record keeps.
+async fn table(query: Query) -> Vec<Value> {
+    let rows = pool().rows(query.clone()).await.unwrap_or_else(|error| panic!("{query:?}: {error}"));
+    rows.into_iter().map(|row| Value::Object(row.into_map())).collect()
+}
+
+/// Every mail carries its subject's threading key: the ones the
+/// repositories wrote, and the ones the scenario inserted itself, as the
+/// copy from Postgres leaves the rows an old server wrote.
+async fn subject_keys_are_written_with_the_subject() {
+    let rows = pool()
+        .rows(Query::table("mails").whole().columns(["message_id", "subject", "thread_subject_key"]))
+        .await
+        .expect("mails are readable");
+    for row in &rows {
+        let message_id = row.text("message_id");
+        let expected = schema::thread_subject_key(&row.text("subject"));
+        assert_eq!(row.text("thread_subject_key"), expected, "the subject key of {message_id}");
+    }
 }
 
 /// Runs every step and returns the record `scenario.expected.json` holds.
@@ -730,12 +896,15 @@ async fn run_scenario() -> Value {
     }
 
     harness.refresh_labels().await;
-    let mails = table(&format!("SELECT {MAIL_COLUMNS} FROM mails ORDER BY user_id, message_id COLLATE \"C\"")).await;
+    subject_keys_are_written_with_the_subject().await;
+    // Text sorts by code point, as `COLLATE "C"` did.
+    let by = |columns: &[&str], query: Query| columns.iter().fold(query, |query, column| query.order_by(col(column).asc()));
+    let mails = table(by(&["user_id", "message_id"], Query::table("mails").whole().columns(MAIL_COLUMNS))).await;
     let raced: HashSet<&str> =
         mails.iter().filter(|row| is_raced(row.get("message_id"))).map(|row| text(row, "mail_id")).collect();
-    let mut mappings: Vec<Value> =
-        table("SELECT user_id, mailbox, mail_id, uid FROM mail_mailbox_uid ORDER BY user_id, mailbox COLLATE \"C\", uid")
-            .await
+    let mappings = Query::table("mail_mailbox_uid").whole().columns(["user_id", "mailbox", "mail_id", "uid"]);
+    let mut mappings: Vec<Value> = table(by(&["user_id", "mailbox", "uid"], mappings))
+        .await
             .into_iter()
             .map(|mut row| {
                 if raced.contains(text(&row, "mail_id")) {
@@ -745,15 +914,27 @@ async fn run_scenario() -> Value {
             })
             .collect();
     mappings.sort_by(|a, b| js_order(&a.to_string(), &b.to_string()));
-    let counters = table(
-        "SELECT user_id, uid_kind, uid_scope, sent, last_uid FROM mail_uid_counters ORDER BY user_id, uid_kind, uid_scope COLLATE \"C\", sent",
-    )
-    .await;
-    let boxes = table(
-        "SELECT mailbox_id, user_id, name, address, parent_id, uid_validity, uid_next, subscribed, special_use FROM mailboxes WHERE name NOT LIKE 'bulk-%' ORDER BY user_id, name COLLATE \"C\"",
-    )
-    .await;
-    let counts = table("SELECT user_id, COUNT(*)::int AS count FROM mailboxes GROUP BY user_id ORDER BY user_id").await;
+    let counters = Query::table("mail_uid_counters").whole().columns(["user_id", "uid_kind", "uid_scope", "sent", "last_uid"]);
+    let counters = table(by(&["user_id", "uid_kind", "uid_scope", "sent"], counters)).await;
+    let boxes = Query::table("mailboxes").whole().filter(col("name").not_like("bulk-%")).columns([
+        "mailbox_id",
+        "user_id",
+        "name",
+        "address",
+        "parent_id",
+        "uid_validity",
+        "uid_next",
+        "subscribed",
+        "special_use",
+    ]);
+    let boxes = table(by(&["user_id", "name"], boxes)).await;
+    let counts = Query::table("mailboxes")
+        .whole()
+        .group_by([col("user_id")])
+        .select("user_id", col("user_id"))
+        .select("count", count())
+        .order_by(col("user_id").asc());
+    let counts = table(counts).await;
 
     let normalized = |rows: &[Value]| -> Vec<Value> { rows.iter().map(|row| harness.normalize(row)).collect() };
     json!({
@@ -800,60 +981,14 @@ fn differences(path: &str, actual: &Value, expected: &Value, out: &mut Vec<Strin
     }
 }
 
-struct Server {
-    host: String,
-    port: String,
-    user: String,
-    password: String,
-}
-
-impl Server {
-    fn from_env() -> Server {
-        let var = |name: &str, default: &str| {
-            std::env::var(name).ok().filter(|value| !value.is_empty()).unwrap_or_else(|| default.to_string())
-        };
-        Server {
-            host: var("POSTGRES_HOST", "127.0.0.1"),
-            port: var("POSTGRES_PORT", "5432"),
-            user: var("POSTGRES_USER", "postgres"),
-            password: std::env::var("POSTGRES_PASSWORD").unwrap_or_else(|_| "postgres".to_string()),
-        }
-    }
-
-    /// Runs one statement on the server's maintenance database.
-    async fn admin(&self, sql: &str) {
-        let mut config = tokio_postgres::Config::new();
-        config
-            .host(&self.host)
-            .port(self.port.parse().expect("POSTGRES_PORT is a port"))
-            .user(&self.user)
-            .password(&self.password)
-            .dbname("postgres");
-        let (client, connection) = config.connect(tokio_postgres::NoTls).await.expect("PostgreSQL is reachable");
-        let driver = tokio::spawn(connection);
-        client.batch_execute(sql).await.unwrap_or_else(|error| panic!("{sql}: {error}"));
-        drop(client);
-        let _ = driver.await;
-    }
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_repositories_answer_and_leave_the_database_as_recorded() {
-    if std::env::var("MAIL_TEST_POSTGRES").as_deref() != Ok("1") {
-        eprintln!("skipped: set MAIL_TEST_POSTGRES=1 to run the differential database test");
+    let Some(database) = TestDatabase::create("mail_core").await else {
+        eprintln!("{SKIPPED}");
         return;
-    }
-
-    let server = Server::from_env();
-    let database = format!("mail_core_rs_{}", std::process::id());
-    server.admin(&format!("DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE)")).await;
-    server.admin(&format!("CREATE DATABASE \"{database}\"")).await;
-    // The pool reads these on first use; nothing has used it yet.
-    std::env::set_var("POSTGRES_HOST", &server.host);
-    std::env::set_var("POSTGRES_PORT", &server.port);
-    std::env::set_var("POSTGRES_USER", &server.user);
-    std::env::set_var("POSTGRES_PASSWORD", &server.password);
-    std::env::set_var("POSTGRES_DATABASE", &database);
+    };
+    // The pool reads DATABASE_URL on first use; nothing has used it yet.
+    database.install();
     std::env::set_var("LOG_LEVEL", "error");
 
     // Attachments are measured under `./attachments`.
@@ -861,23 +996,14 @@ async fn the_repositories_answer_and_leave_the_database_as_recorded() {
     std::env::set_current_dir(work_directory.path()).expect("the working directory");
 
     let outcome = AssertUnwindSafe(async {
-        let schema = schema();
-        for table in &schema.tables {
-            pool().query(&table.create_sql, &[]).await.expect("the table is created");
-        }
-        for sql in &schema.search_vector_ddl {
-            pool().query(sql, &[]).await.expect("the search trigger is installed");
-        }
-        for index in &schema.indexes {
-            pool().query(&index.sql, &[]).await.expect("the index is created");
-        }
+        common::database::migrate().await;
         run_scenario().await
     })
     .catch_unwind()
     .await;
 
     pool().end();
-    server.admin(&format!("DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE)")).await;
+    database.drop_now().await;
 
     let actual = match outcome {
         Ok(actual) => actual,

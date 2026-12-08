@@ -69,7 +69,7 @@ pub async fn handle_health(req: &mut HttpRequest, path: &str) -> anyhow::Result<
         ok
     };
 
-    let database_ok = pool().query("SELECT 1", &[]).await.is_ok();
+    let database_ok = pool().ping().await.is_ok();
     all_healthy &= record(&mut checks, "database".into(), database_ok);
 
     // This request proves the HTTP server is up.

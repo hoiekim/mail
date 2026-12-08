@@ -1,8 +1,10 @@
 //! Statement builders and the table wrapper (`Table`) the mail and mailbox
 //! repositories write through.
 //!
-//! The builders are pure, so the SQL text and the bound parameters can be
-//! compared with what the golden fixtures record.
+//! The builders are pure: each returns the [`Statement`] it would run, so a
+//! test can look at it, and [`run`] / [`run_in`] carry it out. A `Table`
+//! statement reads through the primary key or the declared index that its
+//! equalities bind ([`Table::rows_for`]), and names that way in.
 //!
 //! ```ignore
 //! let rows = mails_table()
@@ -14,17 +16,17 @@
 //!     .await?;
 //! ```
 
+// `DbError`, the crate's error type, is 152 bytes; the synchronous builders
+// here return it as the async repositories do. Boxing it is `error.rs`'s call.
+#![allow(clippy::result_large_err)]
+
+use std::collections::HashSet;
+
+use hoie_database_client::{col, count, now, val, Delete, Expr, IndexKind, Insert, KeyRange, Query, Update, Value as DbValue};
 use serde_json::{Map, Value};
 
-use crate::postgres::schema::schema;
-use crate::postgres::{DbError, DbResult, Param};
-
-/// A statement and the parameters it binds.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PreparedQuery {
-    pub sql: String,
-    pub values: Vec<Param>,
-}
+use crate::postgres::schema::{self, TableSchema};
+use crate::postgres::{DbError, DbResult, Executor, Param, Statement, Tx};
 
 /// One result row, column name to value, in select order.
 pub type Record = Map<String, Value>;
@@ -33,35 +35,37 @@ pub type Record = Map<String, Value>;
 #[derive(Debug, Clone, Default)]
 pub struct Rows {
     pub rows: Vec<Record>,
-    /// Rows returned by a SELECT or affected by an INSERT, UPDATE or DELETE.
+    /// Rows returned by a query, or written by an insert, update or delete.
     pub row_count: Option<u64>,
 }
 
 /// Runs one statement on the pool. Every statement the mail and mailbox
-/// repositories issue goes through here.
-pub(crate) async fn run(sql: &str, values: &[Param]) -> DbResult<Rows> {
+/// repositories issue goes through here or [`run_in`].
+pub async fn run(statement: impl Into<Statement>) -> DbResult<Rows> {
+    run_in(None, statement).await
+}
+
+/// Runs one statement in `tx`, or on the pool when `None`.
+pub async fn run_in(tx: Option<&Tx>, statement: impl Into<Statement>) -> DbResult<Rows> {
+    let statement = statement.into();
     #[cfg(test)]
-    if let Some(scripted) = script::intercept(sql, values) {
+    if let Some(scripted) = script::intercept(&statement) {
         return scripted;
     }
-    let result = crate::postgres::pool().query(sql, values).await?;
+    let result = tx.run(statement).await?;
     Ok(Rows {
         row_count: result.row_count,
         rows: result.rows.into_iter().map(|row| row.into_map()).collect(),
     })
 }
 
-pub(crate) async fn run_query(query: &PreparedQuery) -> DbResult<Rows> {
-    run(&query.sql, &query.values).await
-}
-
 /// A value in an UPDATE's data bag.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SetValue {
     Value(Param),
-    /// Stamped from the database clock (`CURRENT_TIMESTAMP`), binding no
-    /// parameter. Keeps every mutation on one timeline: the `?since=` delta
-    /// cursor reads the database clock too.
+    /// Stamped from the database clock (`now()`). Keeps every mutation on
+    /// one timeline: the `?since=` delta cursor reads the database clock
+    /// too.
     DbNow,
 }
 
@@ -82,13 +86,13 @@ pub enum CompareOp {
 }
 
 impl CompareOp {
-    fn sql(self) -> &'static str {
+    fn apply(self, column: Expr, value: Expr) -> Expr {
         match self {
-            CompareOp::Eq => "=",
-            CompareOp::Lt => "<",
-            CompareOp::Le => "<=",
-            CompareOp::Gt => ">",
-            CompareOp::Ge => ">=",
+            CompareOp::Eq => column.eq(value),
+            CompareOp::Lt => column.lt(value),
+            CompareOp::Le => column.le(value),
+            CompareOp::Gt => column.gt(value),
+            CompareOp::Ge => column.ge(value),
         }
     }
 }
@@ -100,11 +104,11 @@ pub enum Filter {
     /// runs with one of these: dropping the predicate would widen the
     /// statement to every row the remaining ones match.
     Missing,
-    /// `column = $n`. A NULL value binds as `= NULL`, which matches nothing.
+    /// `column = value`. A NULL value matches nothing, as `= NULL` did.
     Equals(Param),
-    /// `column <op> $n`, preceded by `column IS NOT NULL` when `not_null`.
+    /// `column <op> value`, and `column IS NOT NULL` when `not_null`.
     Compare { op: CompareOp, value: Option<Param>, not_null: bool },
-    /// `column IN ($n, …)`, preceded by `column IS NOT NULL` when `not_null`.
+    /// `column IN (…)`, and `column IS NOT NULL` when `not_null`.
     In { values: Option<Vec<Param>>, not_null: bool },
     /// `column IS NULL`.
     IsNull,
@@ -167,64 +171,157 @@ pub fn resolve_mutation_filters(method: &str, filters: &[(&str, Filter)]) -> DbR
     Ok(())
 }
 
-/// A WHERE clause from mutation filters, with placeholders numbered from
-/// `start_index`. An empty IN list is refused: Postgres rejects `col IN ()`.
-pub fn build_filter_clauses(filters: &[(&str, Filter)], start_index: usize) -> DbResult<PreparedQuery> {
-    let mut clauses: Vec<String> = Vec::new();
-    let mut values: Vec<Param> = Vec::new();
-    let mut index = start_index;
-    for (column, filter) in filters {
-        match filter {
-            Filter::IsNull => clauses.push(format!("{column} IS NULL")),
-            Filter::IsNotTrue => clauses.push(format!("{column} IS NOT TRUE")),
-            Filter::In { values: list, not_null } => {
-                if *not_null {
-                    clauses.push(format!("{column} IS NOT NULL"));
+/// What a predicate binds a key column to: one value, or any of several.
+#[derive(Debug, Clone)]
+enum KeyValues {
+    One(DbValue),
+    Any(Vec<DbValue>),
+}
+
+/// Each value once, in the order given: a repeated value would read its
+/// rows twice where `IN` matched them once.
+fn distinct_values(values: Vec<DbValue>) -> Vec<DbValue> {
+    let mut seen = HashSet::new();
+    values.into_iter().filter(|value| seen.insert(format!("{value:?}"))).collect()
+}
+
+/// The rows of `table` whose key columns hold the values `bound` gives
+/// them, read through the primary key or the declared index that binds the
+/// most of them from its first key on (a wholly bound unique key first, then
+/// the most parts, then the primary key, then the index declared first),
+/// and the columns that read binds. A partial, full-text or per-item index
+/// is never chosen, since it does not hold every row. With nothing bound,
+/// the server chooses from the filter.
+fn bound_rows(table: &TableSchema, bound: &[(&str, KeyValues)]) -> (Query, Vec<String>) {
+    let def = table.def();
+    let lookup = |column: &str| bound.iter().find(|(name, _)| *name == column).map(|(_, values)| values);
+    let mut candidates: Vec<(Option<&str>, Vec<&str>, bool)> =
+        vec![(None, def.primary_key.iter().map(String::as_str).collect(), true)];
+    for index in &def.indexes {
+        if index.filter.is_some() || !matches!(index.kind, IndexKind::Ordered) {
+            continue;
+        }
+        let columns: Vec<&str> = index
+            .keys
+            .iter()
+            .map_while(|key| match &key.expr {
+                Expr::Column(None, name) if !key.each => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        let whole_key = columns.len() == index.keys.len();
+        candidates.push((Some(index.name.as_str()), columns, index.unique && whole_key));
+    }
+
+    // (rank, index name, key prefixes, the filter columns the key binds)
+    type Choice<'a> = ((bool, usize, bool), Option<&'a str>, Vec<Vec<DbValue>>, Vec<&'a str>);
+    let mut best: Option<Choice> = None;
+    for (name, columns, unique) in candidates {
+        let mut prefixes: Vec<Vec<DbValue>> = vec![Vec::new()];
+        let mut used: Vec<&str> = Vec::new();
+        let mut forked = false;
+        for &column in &columns {
+            match lookup(column) {
+                Some(KeyValues::One(value)) => prefixes.iter_mut().for_each(|prefix| prefix.push(value.clone())),
+                Some(KeyValues::Any(values)) if !forked => {
+                    forked = true;
+                    prefixes = prefixes
+                        .into_iter()
+                        .flat_map(|prefix| {
+                            values.iter().map(move |value| prefix.iter().cloned().chain([value.clone()]).collect())
+                        })
+                        .collect();
                 }
-                let list = list.as_deref().unwrap_or(&[]);
-                if list.is_empty() {
-                    return Err(DbError::new(format!("IN filter for {column} requires a non-empty array")));
-                }
-                let placeholders: Vec<String> = list
-                    .iter()
-                    .map(|_| {
-                        index += 1;
-                        format!("${}", index - 1)
-                    })
-                    .collect();
-                clauses.push(format!("{column} IN ({})", placeholders.join(", ")));
-                values.extend(list.iter().cloned());
+                _ => break,
             }
-            Filter::Compare { op, value, not_null } => {
-                if *not_null {
-                    clauses.push(format!("{column} IS NOT NULL"));
-                }
-                clauses.push(format!("{column} {} ${index}", op.sql()));
-                index += 1;
-                values.push(value.clone().unwrap_or(Param::Null));
-            }
-            Filter::Equals(value) => {
-                clauses.push(format!("{column} = ${index}"));
-                index += 1;
-                values.push(value.clone());
-            }
-            Filter::Missing => {
-                clauses.push(format!("{column} = ${index}"));
-                index += 1;
-                values.push(Param::Null);
-            }
+            used.push(column);
+        }
+        if used.is_empty() {
+            continue;
+        }
+        let rank = (unique && used.len() == columns.len(), used.len(), name.is_none());
+        if best.as_ref().is_none_or(|(best_rank, ..)| rank > *best_rank) {
+            best = Some((rank, name, prefixes, used));
         }
     }
-    Ok(PreparedQuery { sql: clauses.join(" AND "), values })
+
+    let query = Query::table(table.name());
+    match best {
+        None => (query, Vec::new()),
+        Some((_, None, prefixes, used)) => (query.keys(prefixes), used.iter().map(|c| c.to_string()).collect()),
+        Some((_, Some(index), prefixes, used)) => (
+            query.index_ranges(index, prefixes.into_iter().map(KeyRange::eq)),
+            used.iter().map(|c| c.to_string()).collect(),
+        ),
+    }
+}
+
+/// The key values a mutation filter binds, if it is one an index can read.
+fn filter_key_values(table: &TableSchema, column: &str, filter: &Filter) -> Option<KeyValues> {
+    match filter {
+        Filter::Equals(value) | Filter::Compare { op: CompareOp::Eq, value: Some(value), .. } => {
+            Some(KeyValues::One(table.value(column, value.clone())))
+        }
+        Filter::In { values: Some(values), .. } if !values.is_empty() => Some(KeyValues::Any(distinct_values(
+            values.iter().map(|value| table.value(column, value.clone())).collect(),
+        ))),
+        _ => None,
+    }
+}
+
+/// The condition a mutation filter puts on its column. An empty IN list is
+/// refused, as Postgres refused `col IN ()`.
+fn filter_condition(table: &TableSchema, column: &str, filter: &Filter) -> DbResult<Expr> {
+    let not_null = |not_null: bool, condition: Expr| {
+        if not_null {
+            col(column).is_not_null().and(condition)
+        } else {
+            condition
+        }
+    };
+    Ok(match filter {
+        Filter::IsNull => col(column).is_null(),
+        Filter::IsNotTrue => col(column).is_not_true(),
+        Filter::In { values, not_null: required } => {
+            let values = values.as_deref().unwrap_or(&[]);
+            if values.is_empty() {
+                return Err(DbError::new(format!("IN filter for {column} requires a non-empty array")));
+            }
+            not_null(*required, table.in_list(column, values.iter().cloned()))
+        }
+        Filter::Compare { op, value, not_null: required } => {
+            let value = table.val(column, value.clone().unwrap_or(Param::Null));
+            not_null(*required, op.apply(col(column), value))
+        }
+        Filter::Equals(value) => table.eq(column, value.clone()),
+        Filter::Missing => table.eq(column, Param::Null),
+    })
+}
+
+/// The rows a mutation's filters match: the way in they bind, and a filter
+/// for the rest.
+fn mutation_rows(table: &TableSchema, filters: &[(&str, Filter)]) -> DbResult<Query> {
+    let bound: Vec<(&str, KeyValues)> = filters
+        .iter()
+        .filter_map(|(column, filter)| filter_key_values(table, column, filter).map(|values| (*column, values)))
+        .collect();
+    let (mut query, used) = bound_rows(table, &bound);
+    for (column, filter) in filters {
+        let condition = filter_condition(table, column, filter)?;
+        if !used.iter().any(|used| used == column) {
+            query = query.filter(condition);
+        }
+    }
+    Ok(query)
 }
 
 /// One predicate of a SELECT.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SelectFilter {
-    /// `column = $n`; a NULL value reads as `column IS NULL`.
+    /// `column = value`; a NULL value reads as `column IS NULL`.
     Equals(Param),
-    /// `column @> $n::jsonb`: the JSONB column contains this document. This
-    /// is how a mail is found by one of its attachments.
+    /// The json column contains this document (Postgres's `@>`). This is
+    /// how a mail is found by one of its attachments.
     Contains(Value),
 }
 
@@ -234,105 +331,34 @@ impl<T: Into<Param>> From<T> for SelectFilter {
     }
 }
 
-/// `SELECT <columns> FROM <table> [WHERE …] [LIMIT $n]`.
-pub fn build_select_with_filters(
-    table: &str,
-    columns: Option<&[&str]>,
-    filters: &[(&str, SelectFilter)],
-    limit: Option<i64>,
-) -> PreparedQuery {
-    let mut conditions: Vec<String> = Vec::new();
-    let mut values: Vec<Param> = Vec::new();
+/// The rows of `table` matching the select filters: the way in their
+/// equalities bind, and a filter for the rest.
+fn select_rows(table: &TableSchema, filters: &[(&str, SelectFilter)]) -> Query {
+    let bound: Vec<(&str, KeyValues)> = filters
+        .iter()
+        .filter_map(|(column, filter)| match filter {
+            SelectFilter::Equals(value) if !value.is_null() => {
+                Some((*column, KeyValues::One(table.value(column, value.clone()))))
+            }
+            _ => None,
+        })
+        .collect();
+    let (mut query, used) = bound_rows(table, &bound);
     for (column, filter) in filters {
-        match filter {
-            SelectFilter::Equals(Param::Null) => conditions.push(format!("{column} IS NULL")),
-            SelectFilter::Equals(value) => {
-                values.push(value.clone());
-                conditions.push(format!("{column} = ${}", values.len()));
-            }
-            SelectFilter::Contains(document) => {
-                values.push(Param::json(document));
-                conditions.push(format!("{column} @> ${}::jsonb", values.len()));
-            }
-        }
-    }
-    let column_list = match columns {
-        Some(columns) => columns.join(", "),
-        None => "*".to_string(),
-    };
-    let mut sql = format!("SELECT {column_list} FROM {table}");
-    if !conditions.is_empty() {
-        sql.push_str(&format!(" WHERE {}", conditions.join(" AND ")));
-    }
-    if let Some(limit) = limit {
-        values.push(Param::from(limit));
-        sql.push_str(&format!(" LIMIT ${}", values.len()));
-    }
-    PreparedQuery { sql, values }
-}
-
-/// `INSERT INTO <table> (…) VALUES (…) [RETURNING …]`, stamping `updated`
-/// from the database clock when `stamp_updated`.
-pub fn build_insert(
-    table: &str,
-    data: &[(&str, Param)],
-    returning: &[&str],
-    stamp_updated: bool,
-) -> PreparedQuery {
-    let mut columns: Vec<String> = Vec::new();
-    let mut placeholders: Vec<String> = Vec::new();
-    if stamp_updated {
-        columns.push("updated".to_string());
-        placeholders.push("CURRENT_TIMESTAMP".to_string());
-    }
-    let mut values: Vec<Param> = Vec::new();
-    for (column, value) in data {
-        values.push(value.clone());
-        columns.push((*column).to_string());
-        placeholders.push(format!("${}", values.len()));
-    }
-    let mut sql = format!("INSERT INTO {table} ({}) VALUES ({})", columns.join(", "), placeholders.join(", "));
-    if !returning.is_empty() {
-        sql.push_str(&format!(" RETURNING {}", returning.join(", ")));
-    }
-    PreparedQuery { sql, values }
-}
-
-/// `UPDATE <table> SET … WHERE <primary key> = $n [RETURNING …]`, or `None`
-/// when the data bag sets nothing.
-pub fn build_update(
-    table: &str,
-    primary_key: &str,
-    primary_key_value: Param,
-    data: &[(&str, Param)],
-    returning: &[&str],
-    stamp_updated: bool,
-) -> Option<PreparedQuery> {
-    let mut set_clauses: Vec<String> = Vec::new();
-    if stamp_updated {
-        set_clauses.push("updated = CURRENT_TIMESTAMP".to_string());
-    }
-    let mut values: Vec<Param> = Vec::new();
-    for (column, value) in data {
-        if *column == "raw" {
+        if used.iter().any(|used| used == column) {
             continue;
         }
-        values.push(value.clone());
-        set_clauses.push(format!("{column} = ${}", values.len()));
+        query = query.filter(match filter {
+            SelectFilter::Equals(Param::Null) => col(column).is_null(),
+            SelectFilter::Equals(value) => table.eq(column, value.clone()),
+            SelectFilter::Contains(document) => col(column).json_contains(val(DbValue::Json(document.clone()))),
+        });
     }
-    if values.is_empty() {
-        return None;
-    }
-    values.push(primary_key_value);
-    let mut sql = format!(
-        "UPDATE {table} SET {} WHERE {primary_key} = ${}",
-        set_clauses.join(", "),
-        values.len()
-    );
-    if !returning.is_empty() {
-        sql.push_str(&format!(" RETURNING {}", returning.join(", ")));
-    }
-    Some(PreparedQuery { sql, values })
+    query
+}
+
+fn limit_of(limit: i64) -> u64 {
+    u64::try_from(limit).unwrap_or(0)
 }
 
 /// One table: its name, its primary key, and the statements the repositories
@@ -344,19 +370,24 @@ pub struct Table {
 }
 
 impl Table {
-    /// The table's columns in declaration order, from the schema snapshot.
-    pub fn columns(&self) -> Vec<&'static str> {
-        schema()
-            .tables
-            .iter()
-            .find(|table| table.name == self.name)
-            .map(|table| table.columns.iter().map(|(column, _)| column.as_str()).collect())
-            .unwrap_or_default()
+    fn schema(&self) -> &'static TableSchema {
+        schema::table(self.name)
     }
 
-    /// The builders stamp `updated` only where the DDL declares the column.
+    /// The table's columns in declaration order, from the declared schema.
+    pub fn columns(&self) -> Vec<&'static str> {
+        self.schema().columns()
+    }
+
+    /// The builders stamp `updated` only where the schema declares the column.
     fn stamp_updated(&self) -> bool {
-        self.columns().contains(&"updated")
+        self.schema().has_column("updated")
+    }
+
+    /// The rows the select filters match, read through the way in their
+    /// equalities bind. See the module's notes.
+    pub fn rows_for(&self, filters: &[(&str, SelectFilter)]) -> Query {
+        select_rows(self.schema(), filters)
     }
 
     pub fn prepare_select(
@@ -364,31 +395,38 @@ impl Table {
         columns: Option<&[&str]>,
         filters: &[(&str, SelectFilter)],
         limit: Option<i64>,
-    ) -> PreparedQuery {
-        build_select_with_filters(self.name, columns, filters, limit)
+    ) -> Statement {
+        let mut query = self.rows_for(filters);
+        if let Some(columns) = columns {
+            query = query.columns(columns.iter().copied());
+        }
+        if let Some(limit) = limit {
+            query = query.limit(limit_of(limit));
+        }
+        query.into()
     }
 
     /// Every row matching the filters.
     pub async fn query(&self, filters: &[(&str, SelectFilter)]) -> DbResult<Vec<Record>> {
-        Ok(run_query(&self.prepare_select(None, filters, None)).await?.rows)
+        Ok(run(self.prepare_select(None, filters, None)).await?.rows)
     }
 
-    pub fn prepare_count(&self, filters: &[(&str, SelectFilter)]) -> PreparedQuery {
-        build_select_with_filters(self.name, Some(&["COUNT(*)::int AS count"]), filters, None)
+    pub fn prepare_count(&self, filters: &[(&str, SelectFilter)]) -> Statement {
+        self.rows_for(filters).select("count", count()).into()
     }
 
     pub async fn count(&self, filters: &[(&str, SelectFilter)]) -> DbResult<i64> {
-        let result = run_query(&self.prepare_count(filters)).await?;
+        let result = run(self.prepare_count(filters)).await?;
         Ok(result.rows.first().and_then(|row| row.get("count")).and_then(Value::as_i64).unwrap_or(0))
     }
 
     /// The statement `query_one` runs. A column the table does not declare
-    /// fails here instead of as a Postgres error at run time.
+    /// fails here instead of as a database error at run time.
     pub fn prepare_query_one(
         &self,
         filters: &[(&str, SelectFilter)],
         columns: Option<&[&str]>,
-    ) -> DbResult<PreparedQuery> {
+    ) -> DbResult<Statement> {
         if let Some(columns) = columns {
             let known = self.columns();
             let unknown: Vec<&str> = columns.iter().copied().filter(|column| !known.contains(column)).collect();
@@ -410,25 +448,61 @@ impl Table {
         columns: Option<&[&str]>,
     ) -> DbResult<Option<Record>> {
         let query = self.prepare_query_one(filters, columns)?;
-        Ok(run_query(&query).await?.rows.into_iter().next())
+        Ok(run(query).await?.rows.into_iter().next())
     }
 
-    pub fn prepare_insert(&self, data: &[(&str, Param)], returning: &[&str]) -> PreparedQuery {
-        build_insert(self.name, data, returning, self.stamp_updated())
+    /// An insert of one row, each value typed by its column, `updated`
+    /// stamped from the database clock where the table has it. `["*"]`
+    /// returns the whole row.
+    pub fn prepare_insert(&self, data: &[(&str, Param)], returning: &[&str]) -> Statement {
+        let table = self.schema();
+        let mut insert = Insert::into(self.name);
+        if self.stamp_updated() {
+            insert = insert.set("updated", now());
+        }
+        for (column, value) in data {
+            insert = insert.set(column, table.val(column, value.clone()));
+        }
+        insert.returning(returning.iter().copied()).into()
     }
 
     /// Inserts one row; `None` when nothing came back.
     pub async fn insert(&self, data: &[(&str, Param)], returning: &[&str]) -> DbResult<Option<Record>> {
-        Ok(run_query(&self.prepare_insert(data, returning)).await?.rows.into_iter().next())
+        Ok(run(self.prepare_insert(data, returning)).await?.rows.into_iter().next())
     }
 
+    /// The rows whose primary key column (`self.primary_key`) holds this
+    /// value.
+    fn by_primary_key(&self, primary_key_value: Param) -> Query {
+        let table = self.schema();
+        let bound = [(self.primary_key, KeyValues::One(table.value(self.primary_key, primary_key_value.clone())))];
+        let (query, used) = bound_rows(table, &bound);
+        if used.is_empty() {
+            query.filter(table.eq(self.primary_key, primary_key_value))
+        } else {
+            query
+        }
+    }
+
+    /// The update of the row with this primary key, or `None` when the data
+    /// bag sets nothing. A `raw` entry is never written.
     pub fn prepare_update(
         &self,
         primary_key_value: Param,
         data: &[(&str, Param)],
         returning: &[&str],
-    ) -> Option<PreparedQuery> {
-        build_update(self.name, self.primary_key, primary_key_value, data, returning, self.stamp_updated())
+    ) -> Option<Statement> {
+        let data: Vec<(&str, Param)> =
+            data.iter().filter(|(column, _)| *column != "raw").map(|(column, value)| (*column, value.clone())).collect();
+        if data.is_empty() {
+            return None;
+        }
+        let mut update = Update::rows(self.by_primary_key(primary_key_value));
+        if self.stamp_updated() {
+            update = update.set("updated", now());
+        }
+        let update = self.schema().assign(update, &data);
+        Some(update.returning(returning.iter().copied()).into())
     }
 
     /// Updates the row with this primary key; `None` when no row matched or
@@ -442,37 +516,28 @@ impl Table {
         let Some(query) = self.prepare_update(primary_key_value, data, returning) else {
             return Ok(None);
         };
-        Ok(run_query(&query).await?.rows.into_iter().next())
+        Ok(run(query).await?.rows.into_iter().next())
     }
 
-    pub fn prepare_hard_delete(&self, primary_key_value: Param) -> PreparedQuery {
-        PreparedQuery {
-            sql: format!(
-                "DELETE FROM {} WHERE {} = $1 RETURNING {}",
-                self.name, self.primary_key, self.primary_key
-            ),
-            values: vec![primary_key_value],
-        }
+    pub fn prepare_hard_delete(&self, primary_key_value: Param) -> Statement {
+        Delete::rows(self.by_primary_key(primary_key_value)).returning([self.primary_key]).into()
     }
 
     pub async fn hard_delete(&self, primary_key_value: Param) -> DbResult<bool> {
-        let result = run_query(&self.prepare_hard_delete(primary_key_value)).await?;
+        let result = run(self.prepare_hard_delete(primary_key_value)).await?;
         Ok(result.row_count.is_some_and(|count| count > 0))
     }
 
-    pub fn prepare_delete_where(&self, filters: &[(&str, Filter)]) -> DbResult<PreparedQuery> {
+    pub fn prepare_delete_where(&self, filters: &[(&str, Filter)]) -> DbResult<Statement> {
         resolve_mutation_filters("deleteWhere", filters)?;
-        let clauses = build_filter_clauses(filters, 1)?;
-        Ok(PreparedQuery {
-            sql: format!("DELETE FROM {} WHERE {} RETURNING {}", self.name, clauses.sql, self.primary_key),
-            values: clauses.values,
-        })
+        let rows = mutation_rows(self.schema(), filters)?;
+        Ok(Delete::rows(rows).returning([self.primary_key]).into())
     }
 
     /// Deletes every row matching the filters and returns how many there were.
     pub async fn delete_where(&self, filters: &[(&str, Filter)]) -> DbResult<u64> {
         let query = self.prepare_delete_where(filters)?;
-        Ok(run_query(&query).await?.row_count.unwrap_or(0))
+        Ok(run(query).await?.row_count.unwrap_or(0))
     }
 
     /// The statement `update_where` runs; `None` when the data bag sets
@@ -482,38 +547,20 @@ impl Table {
         filters: &[(&str, Filter)],
         data: &[(&str, SetValue)],
         returning: &[&str],
-    ) -> DbResult<Option<PreparedQuery>> {
+    ) -> DbResult<Option<Statement>> {
         resolve_mutation_filters("updateWhere", filters)?;
         if data.is_empty() {
             return Ok(None);
         }
-        let mut values: Vec<Param> = Vec::new();
-        let set_clauses: Vec<String> = data
-            .iter()
-            .map(|(column, value)| match value {
-                SetValue::DbNow => format!("{column} = CURRENT_TIMESTAMP"),
-                SetValue::Value(value) => {
-                    values.push(value.clone());
-                    format!("{column} = ${}", values.len())
-                }
-            })
-            .collect();
-        let clauses = build_filter_clauses(filters, values.len() + 1)?;
-        let returning_clause = if returning.is_empty() {
-            String::new()
-        } else {
-            format!(" RETURNING {}", returning.join(", "))
-        };
-        values.extend(clauses.values);
-        Ok(Some(PreparedQuery {
-            sql: format!(
-                "UPDATE {} SET {} WHERE {}{returning_clause}",
-                self.name,
-                set_clauses.join(", "),
-                clauses.sql
-            ),
-            values,
-        }))
+        let table = self.schema();
+        let mut update = Update::rows(mutation_rows(table, filters)?);
+        for (column, value) in data {
+            update = match value {
+                SetValue::DbNow => update.set(column, now()),
+                SetValue::Value(value) => update.set(column, table.val(column, value.clone())),
+            };
+        }
+        Ok(Some(update.returning(returning.iter().copied()).into()))
     }
 
     /// Updates every row matching the filters and returns the `returning`
@@ -527,7 +574,7 @@ impl Table {
         let Some(query) = self.prepare_update_where(filters, data, returning)? else {
             return Ok(Vec::new());
         };
-        Ok(run_query(&query).await?.rows)
+        Ok(run(query).await?.rows)
     }
 }
 
@@ -539,25 +586,28 @@ pub(crate) mod script {
     use std::future::Future;
     use std::sync::{Arc, Mutex};
 
-    use super::{DbResult, Param, PreparedQuery, Rows};
+    use super::{DbResult, Rows, Statement};
 
     #[derive(Default)]
     struct Script {
         responses: VecDeque<DbResult<Rows>>,
-        trace: Vec<PreparedQuery>,
+        trace: Vec<Statement>,
     }
 
     tokio::task_local! {
         static SCRIPT: Arc<Mutex<Script>>;
     }
 
-    pub(crate) fn intercept(sql: &str, values: &[Param]) -> Option<DbResult<Rows>> {
+    pub(crate) fn intercept(statement: &Statement) -> Option<DbResult<Rows>> {
         SCRIPT
             .try_with(|script| {
                 let mut script = script.lock().unwrap();
-                script.trace.push(PreparedQuery { sql: sql.to_string(), values: values.to_vec() });
+                script.trace.push(statement.clone());
                 let at = script.trace.len();
-                script.responses.pop_front().unwrap_or_else(|| panic!("no scripted response for statement {at}: {sql}"))
+                script
+                    .responses
+                    .pop_front()
+                    .unwrap_or_else(|| panic!("no scripted response for statement {at}: {statement:?}"))
             })
             .ok()
     }
@@ -588,7 +638,7 @@ pub(crate) mod script {
     pub(crate) async fn with_script<F: Future>(
         responses: Vec<DbResult<Rows>>,
         work: F,
-    ) -> (F::Output, Vec<PreparedQuery>) {
+    ) -> (F::Output, Vec<Statement>) {
         let script = Arc::new(Mutex::new(Script { responses: responses.into(), trace: Vec::new() }));
         let output = SCRIPT.scope(script.clone(), work).await;
         let trace = std::mem::take(&mut script.lock().unwrap().trace);
@@ -598,16 +648,40 @@ pub(crate) mod script {
 
 #[cfg(test)]
 mod tests {
+    use hoie_database_client::Access;
+    use serde_json::json;
+
     use super::script::with_script;
     use super::*;
+    use crate::postgres::pool::test_database;
+    use crate::postgres::schema::{INDEX_MAILBOXES_USER_NAME, INDEX_MAILS_USER_MESSAGE, INDEX_MAILS_USER_SENT_UID};
 
     const USER_ID: &str = "11111111-1111-1111-1111-111111111111";
     const MAIL_ID: &str = "22222222-2222-2222-2222-222222222222";
 
     const MAILS: Table = Table { name: "mails", primary_key: "mail_id" };
+    const MAILBOXES: Table = Table { name: "mailboxes", primary_key: "mailbox_id" };
+    const MAILBOX_UIDS: Table = Table { name: "mail_mailbox_uid", primary_key: "user_id" };
 
     fn refusal(method: &str, filters: &[(&str, Filter)]) -> String {
         resolve_mutation_filters(method, filters).expect_err("the filters are refused").message
+    }
+
+    /// The way into the table a statement reads by.
+    fn access(statement: &Statement) -> &Access {
+        match statement {
+            Statement::Query(query) => &query.access,
+            Statement::Update(update) => &update.rows.access,
+            Statement::Delete(delete) => &delete.rows.access,
+            Statement::Insert(_) => panic!("an insert reads no rows"),
+        }
+    }
+
+    fn index_name(statement: &Statement) -> Option<&str> {
+        match access(statement) {
+            Access::Index { index, .. } => Some(index),
+            _ => None,
+        }
     }
 
     // resolve_mutation_filters rejects an undefined filter value
@@ -653,9 +727,6 @@ mod tests {
     fn accepts_the_scoped_id_and_owner_case() {
         let filters = [("mail_id", Filter::from(MAIL_ID)), ("user_id", Filter::from(USER_ID))];
         assert!(resolve_mutation_filters("updateWhere", &filters).is_ok());
-        let clauses = build_filter_clauses(&filters, 1).unwrap();
-        assert_eq!(clauses.sql, "mail_id = $1 AND user_id = $2");
-        assert_eq!(clauses.values, vec![Param::from(MAIL_ID), Param::from(USER_ID)]);
     }
 
     #[test]
@@ -667,7 +738,6 @@ mod tests {
             filters.push(("is_spam", Filter::from(false)));
         }
         assert!(resolve_mutation_filters("updateWhere", &filters).is_ok());
-        assert_eq!(build_filter_clauses(&filters, 1).unwrap().sql, "user_id = $1 AND sent = $2 AND expunged = $3");
     }
 
     #[test]
@@ -675,10 +745,6 @@ mod tests {
         let filters =
             [("user_id", Filter::from(USER_ID)), ("expunged", Filter::from(false)), ("is_spam", Filter::from(false))];
         assert!(resolve_mutation_filters("updateWhere", &filters).is_ok());
-        assert_eq!(
-            build_filter_clauses(&filters, 1).unwrap().sql,
-            "user_id = $1 AND expunged = $2 AND is_spam = $3"
-        );
     }
 
     #[test]
@@ -694,9 +760,6 @@ mod tests {
     fn passes_an_in_list_through_untouched() {
         let filters = [("mail_id", Filter::any_of(&[MAIL_ID]))];
         assert!(resolve_mutation_filters("updateWhere", &filters).is_ok());
-        let clauses = build_filter_clauses(&filters, 1).unwrap();
-        assert_eq!(clauses.sql, "mail_id IN ($1)");
-        assert_eq!(clauses.values, vec![Param::from(MAIL_ID)]);
     }
 
     #[test]
@@ -708,9 +771,14 @@ mod tests {
             ("insight", Filter::Equals(Param::Null)),
         ];
         assert!(resolve_mutation_filters("deleteWhere", &filters).is_ok());
-        let clauses = build_filter_clauses(&filters, 1).unwrap();
-        assert_eq!(clauses.sql, "expunged = $1 AND uid_domain = $2 AND subject = $3 AND insight = $4");
-        assert_eq!(clauses.values.len(), 4);
+        assert!(MAILS.prepare_delete_where(&filters).is_ok());
+    }
+
+    #[test]
+    fn refuses_an_empty_in_list() {
+        let filters = [("user_id", Filter::from(USER_ID)), ("mail_id", Filter::any_of::<&str>(&[]))];
+        let error = MAILS.prepare_delete_where(&filters).unwrap_err();
+        assert_eq!(error.message, "IN filter for mail_id requires a non-empty array");
     }
 
     // Table wires both mutation builders through the guard
@@ -735,17 +803,146 @@ mod tests {
         assert!(trace.is_empty());
     }
 
+    // Each statement reads through the key its equalities bind
+
     #[test]
-    fn stamps_updated_only_where_the_table_declares_the_column() {
-        // `mailboxes` declares `created` and no `updated`: a stamped INSERT
-        // would fail every IMAP CREATE.
-        let mailboxes = Table { name: "mailboxes", primary_key: "mailbox_id" };
-        let insert = mailboxes.prepare_insert(&[("name", Param::from("Archive"))], &["*"]);
-        assert_eq!(insert.sql, "INSERT INTO mailboxes (name) VALUES ($1) RETURNING *");
-        let insert = MAILS.prepare_insert(&[("subject", Param::from("s"))], &["mail_id"]);
-        assert_eq!(
-            insert.sql,
-            "INSERT INTO mails (updated, subject) VALUES (CURRENT_TIMESTAMP, $1) RETURNING mail_id"
-        );
+    fn a_statement_reads_through_the_key_its_equalities_bind() {
+        let by_message = MAILS.prepare_select(None, &[("user_id", USER_ID.into()), ("message_id", "<m@x>".into())], None);
+        assert_eq!(index_name(&by_message), Some(INDEX_MAILS_USER_MESSAGE));
+        let Statement::Query(query) = &by_message else { panic!("a query") };
+        assert!(query.filter.is_none(), "the index binds both columns");
+
+        // The primary key, wholly bound, wins over an index bound in part.
+        let one = MAILS.prepare_query_one(&[("mail_id", MAIL_ID.into()), ("user_id", USER_ID.into())], None).unwrap();
+        assert!(matches!(access(&one), Access::Primary { ranges, .. } if ranges.len() == 1));
+
+        // An IN list on the next key part reads one range per distinct value.
+        let uids = MAILS
+            .prepare_update_where(
+                &[("user_id", USER_ID.into()), ("sent", false.into()), ("uid_domain", Filter::any_of(&[4i64, 9, 4]))],
+                &[("read", true.into())],
+                &[],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(index_name(&uids), Some(INDEX_MAILS_USER_SENT_UID));
+        assert!(matches!(access(&uids), Access::Index { ranges, .. } if ranges.len() == 2));
+
+        let boxes = MAILBOXES.prepare_count(&[("user_id", USER_ID.into())]);
+        assert_eq!(index_name(&boxes), Some(INDEX_MAILBOXES_USER_NAME));
+
+        // A table keyed here by the first column of its primary key reads
+        // that prefix of it.
+        let mapped = MAILBOX_UIDS.prepare_hard_delete(Param::from(USER_ID));
+        assert!(matches!(access(&mapped), Access::Primary { ranges, .. } if ranges.len() == 1));
+    }
+
+    #[test]
+    fn a_mutation_names_the_rows_it_touches_and_nothing_else() {
+        // A bare primary-key update: no data, no statement.
+        assert!(MAILBOXES.prepare_update(Param::from(MAIL_ID), &[("raw", "x".into())], &[]).is_none());
+        assert!(MAILBOXES.prepare_update(Param::from(MAIL_ID), &[("name", "Archive".into())], &["*"]).is_some());
+    }
+
+    /// The statements against a real database: what they write and return.
+    #[test]
+    fn the_statements_read_and_write_what_they_say() {
+        test_database::run(async {
+            if !test_database::ready().await {
+                return;
+            }
+            let users = Table { name: "users", primary_key: "user_id" };
+            let user = users
+                .insert(&[("username", "table-runner".into())], &["user_id"])
+                .await
+                .unwrap()
+                .unwrap()["user_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let mail = |n: u32| {
+                MAILS.prepare_insert(
+                    &[
+                        ("user_id", user.as_str().into()),
+                        ("message_id", format!("<{n}@table.test>").into()),
+                        ("uid_domain", i64::from(n).into()),
+                        ("attachments", Param::json(&json!([{ "content": { "data": format!("file-{n}") } }]))),
+                        ("thread_subject_key", schema::thread_subject_key("").into()),
+                    ],
+                    &["mail_id", "updated"],
+                )
+            };
+            let mut ids = Vec::new();
+            for n in 1..=3 {
+                let row = run(mail(n)).await.unwrap().rows.remove(0);
+                // `mails` has `updated`, stamped from the database clock.
+                assert!(row["updated"].is_string());
+                ids.push(row["mail_id"].as_str().unwrap().to_string());
+            }
+
+            // `mailboxes` has no `updated`: its insert stamps nothing.
+            let mailbox = MAILBOXES
+                .insert(&[("user_id", user.as_str().into()), ("name", "Archive".into())], &["*"])
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(mailbox["name"], json!("Archive"));
+            assert!(!mailbox.contains_key("updated"));
+            assert_eq!(MAILBOXES.count(&[("user_id", user.as_str().into())]).await.unwrap(), 1);
+            let renamed = MAILBOXES
+                .update(Param::from(mailbox["mailbox_id"].as_str().unwrap()), &[("name", "Old".into())], &["name"])
+                .await
+                .unwrap();
+            assert_eq!(renamed.unwrap()["name"], json!("Old"));
+
+            let mine = [("user_id", SelectFilter::from(user.as_str()))];
+            assert_eq!(MAILS.query(&mine).await.unwrap().len(), 3);
+            assert_eq!(MAILS.count(&mine).await.unwrap(), 3);
+            let by_attachment = [
+                ("user_id", SelectFilter::from(user.as_str())),
+                ("attachments", SelectFilter::Contains(json!([{ "content": { "data": "file-2" } }]))),
+            ];
+            let found = MAILS.query_one(&by_attachment, Some(&["mail_id", "message_id"])).await.unwrap().unwrap();
+            assert_eq!(found["message_id"], json!("<2@table.test>"));
+            assert_eq!(found.len(), 2);
+            let unknown = MAILS.query_one(&by_attachment, Some(&["nope"])).await.unwrap_err();
+            assert_eq!(unknown.message, "queryOne: unknown columns nope for table mails");
+            assert!(MAILS.query_one(&[("in_reply_to", SelectFilter::Equals(Param::Null))], None).await.unwrap().is_some());
+
+            // An IN list, a NULL-guarded comparison, and the clock stamp.
+            let marked = MAILS
+                .update_where(
+                    &[
+                        ("user_id", Filter::from(user.as_str())),
+                        ("mail_id", Filter::any_of(&ids)),
+                        ("uid_domain", Filter::Compare { op: CompareOp::Ge, value: Some(2.into()), not_null: true }),
+                    ],
+                    &[("read", true.into()), ("updated", SetValue::DbNow)],
+                    &["message_id"],
+                )
+                .await
+                .unwrap();
+            let mut marked: Vec<&str> = marked.iter().map(|row| row["message_id"].as_str().unwrap()).collect();
+            marked.sort();
+            assert_eq!(marked, ["<2@table.test>", "<3@table.test>"]);
+            // `= NULL` matches nothing.
+            let none = MAILS
+                .update_where(&[("user_id", Filter::from(user.as_str())), ("in_reply_to", Filter::Equals(Param::Null))], &[("read", true.into())], &[])
+                .await
+                .unwrap();
+            assert!(none.is_empty());
+
+            assert_eq!(
+                MAILS.delete_where(&[("user_id", Filter::from(user.as_str())), ("read", Filter::from(true))]).await.unwrap(),
+                2
+            );
+            assert!(MAILS.hard_delete(Param::from(ids[0].as_str())).await.unwrap());
+            assert!(!MAILS.hard_delete(Param::from(ids[0].as_str())).await.unwrap());
+            assert_eq!(MAILS.count(&mine).await.unwrap(), 0);
+
+            // A malformed key is refused as Postgres refused it.
+            let malformed = MAILS.query_one(&[("mail_id", "not-a-uuid".into())], None).await.unwrap_err();
+            assert_eq!(malformed.code.as_deref(), Some("22P02"));
+        })
     }
 }

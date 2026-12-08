@@ -2772,6 +2772,12 @@ mod command_budget_wiring {
     #[tokio::test]
     async fn keeps_a_starved_but_fast_command_at_info_on_the_budget_wait_alone() {
         let _lock = test_lock().await;
+        // The first SELECT in the process maps the code it runs, which can
+        // raise the process's RSS by a megabyte on its own: run one first, so
+        // the measured command's RSS delta is its own.
+        let warm = Wire::open(Recorder::real()).await;
+        warm.send("t0 SELECT INBOX\r\n").await;
+        warm.wait_for_output("t0 NO").await;
         saturate().await;
         let wire = Wire::open(Recorder::real()).await;
         wire.send("t1 SELECT INBOX\r\n").await;

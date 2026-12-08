@@ -1,12 +1,9 @@
 use std::time::Duration;
 
 use mail_server::alarm::send_alarm;
-use mail_server::postgres::initialize::{
-    boot_maintenance, initialize_domains, initialize_postgres,
-};
+use mail_server::postgres::initialize::{initialize_database, initialize_domains};
 use mail_server::postgres::pool;
 use mail_server::{http, push, smtp};
-use tokio_util::sync::CancellationToken;
 
 /// Ceiling on the startup-failure alarm, so a wedged webhook cannot hold the exit.
 const CRASH_ALARM_TIMEOUT: Duration = Duration::from_secs(5);
@@ -15,7 +12,7 @@ async fn start() -> anyhow::Result<()> {
     // Settings only: a misconfiguration stops the start here, before anything
     // binds, and the provider is first contacted by the first sign-in.
     mail_server::sso::initialize_sso()?;
-    initialize_postgres().await?;
+    initialize_database().await?;
     initialize_domains().await?;
     push::init_push()?;
     let http_server = http::initialize_http().await?;
@@ -25,22 +22,12 @@ async fn start() -> anyhow::Result<()> {
     let imap_servers = mail_server::imap::initialize_imap().await?;
     push::clean_subscriptions();
 
-    // Index builds and the search-vector reindex scale with the size of
-    // `mails`, so they run after the listeners are bound rather than in
-    // front of them.
-    let maintenance_cancel = CancellationToken::new();
-    let maintenance = tokio::spawn(boot_maintenance(maintenance_cancel.clone()));
-
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let signal = tokio::select! {
         _ = sigterm.recv() => "SIGTERM",
         _ = tokio::signal::ctrl_c() => "SIGINT",
     };
     println!("{signal} received — shutting down gracefully");
-
-    // First: cancelling an in-flight index build is a round trip on another
-    // connection, so it overlaps the server closes below.
-    maintenance_cancel.cancel();
 
     http_server.stop().await;
     println!("HTTP server closed");
@@ -66,9 +53,6 @@ async fn start() -> anyhow::Result<()> {
     };
     tokio::join!(close_imap, close_smtp);
 
-    let _ = maintenance.await;
-    println!("Boot maintenance stopped");
-
     pool().end();
     println!("Database pool closed");
     Ok(())
@@ -79,8 +63,11 @@ fn main() {
     match args.split_first() {
         None => serve(),
         Some((command, rest)) if command == "user" => std::process::exit(mail_server::user_admin::command::run(rest)),
+        Some((command, rest)) if command == "migrate" && rest.is_empty() => {
+            std::process::exit(mail_server::postgres::migration::command())
+        }
         Some(_) => {
-            eprintln!("Usage:\n  mail-server\n{}", mail_server::user_admin::command::COMMANDS);
+            eprintln!("Usage:\n  mail-server\n  mail-server migrate\n{}", mail_server::user_admin::command::COMMANDS);
             std::process::exit(1);
         }
     }

@@ -1,29 +1,31 @@
-//! `mail-server user …`, run as the built binary: the exit code, what it
-//! answers, and what it leaves in a real PostgreSQL.
+//! `mail-server user …` and `mail-server migrate`, run as the built binary:
+//! the exit code, what it answers, and what it leaves in a real database.
 //!
-//! The usage checks always run. The rest run when `MAIL_TEST_POSTGRES=1` and
-//! report themselves skipped otherwise:
+//! The usage checks always run. The rest run when `TEST_DATABASE_URL` names
+//! the database server's administrator, and report themselves skipped
+//! otherwise:
 //!
 //! ```bash
-//! MAIL_TEST_POSTGRES=1 cargo test --manifest-path src/server/Cargo.toml --test user_command
+//! TEST_DATABASE_URL='database://:admin@127.0.0.1:5454' cargo test --manifest-path src/server/Cargo.toml --test user_command
 //! ```
 //!
-//! The server is `MAIL_TEST_POSTGRES_HOST`, `_PORT`, `_USER`, `_PASSWORD`
-//! (default `postgres:postgres@127.0.0.1:5432`). A database named
-//! `mail_user_command_rs_<pid>_<time>` is created empty, the binary creates
-//! its tables, and it is dropped when the test process exits.
+//! A database named `mail_user_command_<pid>_<random>` is created empty,
+//! the binary creates its tables, and it is dropped when the test process
+//! exits.
+
+mod common;
 
 use std::future::Future;
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::{LazyLock, OnceLock};
-use std::time::Duration;
 
 use tokio::runtime::Runtime;
 
-use mail_server::params;
-use mail_server::postgres::schema::schema;
-use mail_server::postgres::{Pool, PoolOptions};
+use common::database::{TestDatabase, SKIPPED};
+use hoie_database_client::{col, Db, KeyRange, Query};
+use mail_server::postgres::schema::{self, INDEX_DOMAINS_NAME, INDEX_SESSIONS_USER, INDEX_USERS_USERNAME};
+use mail_server::postgres::{Executor, Pool};
 use mail_server::verify_password::verify_password;
 
 const DOMAIN: &str = "mail.test";
@@ -40,24 +42,6 @@ static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
     tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("a runtime")
 });
 
-fn setting(name: &str, default: &str) -> String {
-    std::env::var(format!("MAIL_TEST_POSTGRES_{name}")).unwrap_or_else(|_| default.to_string())
-}
-
-fn pool_for(database: &str) -> Pool {
-    Pool::new(PoolOptions {
-        host: setting("HOST", "127.0.0.1"),
-        port: setting("PORT", "5432").parse().expect("a port"),
-        user: setting("USER", "postgres"),
-        password: Some(setting("PASSWORD", "postgres")),
-        database: database.to_string(),
-        max: 2,
-        connection_timeout: Duration::from_secs(5),
-        statement_timeout: Duration::from_secs(30),
-        query_timeout: Duration::from_secs(30),
-    })
-}
-
 /// What one run of the binary did.
 #[derive(Debug)]
 struct Outcome {
@@ -67,16 +51,14 @@ struct Outcome {
 }
 
 /// Runs the binary with `args`, `stdin` piped in, and nothing in its
-/// environment but the database settings and `EMAIL_DOMAIN`.
-fn run(database: &str, args: &[&str], stdin: &str) -> Outcome {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_mail-server"))
-        .args(args)
-        .env_clear()
-        .env("POSTGRES_HOST", setting("HOST", "127.0.0.1"))
-        .env("POSTGRES_PORT", setting("PORT", "5432"))
-        .env("POSTGRES_USER", setting("USER", "postgres"))
-        .env("POSTGRES_PASSWORD", setting("PASSWORD", "postgres"))
-        .env("POSTGRES_DATABASE", database)
+/// environment but `DATABASE_URL` (unless it is empty) and `EMAIL_DOMAIN`.
+fn run(database_url: &str, args: &[&str], stdin: &str) -> Outcome {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mail-server"));
+    command.args(args).env_clear();
+    if !database_url.is_empty() {
+        command.env("DATABASE_URL", database_url);
+    }
+    let mut child = command
         .env("EMAIL_DOMAIN", DOMAIN)
         .env("LOG_LEVEL", "error")
         .stdin(Stdio::piped())
@@ -93,66 +75,30 @@ fn run(database: &str, args: &[&str], stdin: &str) -> Outcome {
     }
 }
 
-/// The database this process created, for the exit handler to drop.
-static CREATED: OnceLock<String> = OnceLock::new();
-
-extern "C" {
-    fn atexit(callback: extern "C" fn()) -> std::os::raw::c_int;
-}
-
-/// Drops the database this process created, on a thread and runtime of its
-/// own: the test runtime's are winding down.
-extern "C" fn drop_created_database() {
-    let Some(name) = CREATED.get() else { return };
-    let dropped = std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
-        runtime.block_on(async {
-            let admin = pool_for("postgres");
-            let result = admin.query(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"), &[]).await;
-            admin.end();
-            result.map(|_| ())
-        })
-    })
-    .join();
-    if !matches!(dropped, Ok(Ok(()))) {
-        eprintln!("could not drop the test database {name}; drop it by hand");
-    }
-}
-
-/// The database the tests run on and a pool on it, set up once; `None` when
-/// they are not enabled. The first command runs here, on the empty database,
-/// so no two tests create the tables at once.
+/// The database the tests run on (its URL) and a pool on it, set up once;
+/// `None` when they are not enabled. The first command runs here, on the
+/// empty database, so no two tests create the tables at once.
 fn database() -> Option<&'static (String, Pool)> {
     static DATABASE: OnceLock<Option<(String, Pool)>> = OnceLock::new();
     DATABASE
         .get_or_init(|| {
-            if std::env::var("MAIL_TEST_POSTGRES").as_deref() != Ok("1") {
-                return None;
-            }
-            let name = format!("mail_user_command_rs_{}_{}", std::process::id(), mail_server::js::now_ms());
-            RUNTIME.block_on(async {
-                let admin = pool_for("postgres");
-                admin.query(&format!("CREATE DATABASE {name}"), &[]).await.expect("the database is created");
-                admin.end();
-            });
-            CREATED.set(name.clone()).expect("set once");
-            // SAFETY: registers a plain function with the C runtime.
-            unsafe { atexit(drop_created_database) };
-
-            let first = run(&name, &["user", "disable", "nobody"], "");
+            let database = RUNTIME.block_on(TestDatabase::create("mail_user_command"))?;
+            database.drop_at_exit();
+            let first = run(&database.url, &["user", "disable", "nobody"], "");
             assert_eq!((first.code, first.stderr.as_str()), (1, "There is no account named nobody.\n"), "{first:?}");
-            Some((name.clone(), pool_for(&name)))
+            let pool = database.pool();
+            Some((database.url, pool))
         })
         .as_ref()
 }
 
 /// Runs a test against the database, or reports it skipped.
 fn with_database<F: Future<Output = ()>>(test: impl FnOnce(&'static str, &'static Pool) -> F) {
-    let Some((name, pool)) = database() else {
-        eprintln!("skipped: set MAIL_TEST_POSTGRES=1 to run against PostgreSQL");
+    let Some((url, pool)) = database() else {
+        eprintln!("{SKIPPED}");
         return;
     };
-    RUNTIME.block_on(test(name, pool));
+    RUNTIME.block_on(test(url, pool));
 }
 
 /// A username no other test uses.
@@ -162,44 +108,54 @@ fn unique(prefix: &str) -> String {
 
 /// `(user_id, email, password, password_version)` of the account.
 async fn account(pool: &Pool, username: &str) -> (String, String, String, i64) {
-    let result = pool
-        .query(
-            "SELECT user_id, email, password, password_version FROM users WHERE username = $1",
-            &params![username],
+    let row = pool
+        .first(
+            Query::table("users")
+                .index(INDEX_USERS_USERNAME, KeyRange::eq([username]))
+                .columns(["user_id", "email", "password", "password_version"]),
         )
         .await
-        .expect("the row is read");
-    let row = result.rows.first().expect("the account exists");
+        .expect("the row is read")
+        .expect("the account exists");
     (row.text("user_id"), row.text("email"), row.text("password"), row.i64("password_version"))
 }
 
 async fn owner_of(pool: &Pool, name: &str) -> Option<String> {
-    let result = pool
-        .query(
-            "SELECT u.username FROM domains d JOIN users u ON u.user_id = d.user_id WHERE d.name = $1",
-            &params![name],
+    let row = pool
+        .first(
+            Query::table("domains")
+                .alias("d")
+                .index(INDEX_DOMAINS_NAME, KeyRange::eq([name]))
+                .join(Query::table("users").alias("u").key([col("d.user_id")]))
+                .select("username", col("u.username")),
         )
         .await
         .expect("the row is read");
-    result.rows.first().map(|row| row.text("username"))
+    row.map(|row| row.text("username"))
 }
 
 async fn add_session(pool: &Pool, session_id: &str, user_id: &str) {
-    pool.query(
-        "INSERT INTO sessions (session_id, session_user_id, session_username, session_email)
-         VALUES ($1, $2, 'u', 'u@example.com')",
-        &params![session_id, user_id],
-    )
-    .await
-    .expect("the session is stored");
+    let insert = schema::table("sessions").insert(&[
+        ("session_id", session_id.into()),
+        ("session_user_id", user_id.into()),
+        ("session_username", "u".into()),
+        ("session_email", "u@example.com".into()),
+    ]);
+    pool.insert(insert).await.expect("the session is stored");
 }
 
 async fn sessions_of(pool: &Pool, user_id: &str) -> Vec<String> {
-    let result = pool
-        .query("SELECT session_id FROM sessions WHERE session_user_id = $1 ORDER BY session_id", &params![user_id])
+    let sessions = schema::table("sessions");
+    let rows = pool
+        .rows(
+            Query::table("sessions")
+                .index(INDEX_SESSIONS_USER, KeyRange::eq([sessions.val("session_user_id", user_id)]))
+                .columns(["session_id"])
+                .order_by(col("session_id")),
+        )
         .await
         .expect("the rows are read");
-    result.rows.iter().map(|row| row.text("session_id")).collect()
+    rows.iter().map(|row| row.text("session_id")).collect()
 }
 
 /// Creates `username` with `password` and returns its id.
@@ -212,7 +168,7 @@ async fn created(database: &str, pool: &Pool, username: &str, password: &str) ->
 #[test]
 fn without_a_command_or_with_an_unknown_one_the_usage_is_the_answer() {
     // No database is needed: the arguments are checked before it is reached.
-    let unreachable = "mail_user_command_no_such_database";
+    let unreachable = "database://mail_user_command_no_such_database:x@127.0.0.1:1";
     for args in [&["user"][..], &["user", "frobnicate", "alice"], &["user", "add-domain", "alice"]] {
         let outcome = run(unreachable, args, "");
         assert_eq!((outcome.code, outcome.stdout.as_str()), (1, ""), "{args:?}");
@@ -222,17 +178,63 @@ fn without_a_command_or_with_an_unknown_one_the_usage_is_the_answer() {
     assert_eq!((unknown.code, unknown.stderr), (1, format!("Unknown option --bogus\nUsage:\n{COMMANDS}")));
 
     let not_user = run(unreachable, &["frobnicate"], "");
-    assert_eq!((not_user.code, not_user.stderr), (1, format!("Usage:\n  mail-server\n{COMMANDS}")));
+    assert_eq!((not_user.code, not_user.stderr), (1, format!("Usage:\n  mail-server\n  mail-server migrate\n{COMMANDS}")));
+}
+
+#[test]
+fn migrate_and_the_user_commands_refuse_to_run_without_a_database_url() {
+    for args in [&["migrate"][..], &["user", "disable", "nobody"]] {
+        let outcome = run("", args, "");
+        assert_eq!((outcome.code, outcome.stdout.as_str()), (1, ""), "{args:?}");
+        assert!(
+            outcome.stderr.starts_with("The database is misconfigured:\n  - DATABASE_URL is not set"),
+            "{args:?}: {outcome:?}"
+        );
+    }
+    let postgres = run("postgres://postgres@127.0.0.1:5432/mail", &["migrate"], "");
+    assert_eq!(postgres.code, 1);
+    assert!(postgres.stderr.contains("DATABASE_URL must be a database:// URL"), "{postgres:?}");
+}
+
+#[test]
+fn migrate_creates_the_schema_once_and_then_finds_it_up_to_date() {
+    let Some(database) = RUNTIME.block_on(TestDatabase::create("mail_migrate_command")) else {
+        eprintln!("{SKIPPED}");
+        return;
+    };
+    database.drop_at_exit();
+    // Nothing in the environment but DATABASE_URL.
+    let migrate = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_mail-server"))
+            .arg("migrate")
+            .env_clear()
+            .env("DATABASE_URL", &database.url)
+            .output()
+            .expect("the binary runs");
+        let stdout = String::from_utf8(output.stdout).expect("UTF-8");
+        (output.status.code(), stdout, String::from_utf8(output.stderr).expect("UTF-8"))
+    };
+    let (code, stdout, stderr) = migrate();
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    let lines: Vec<&str> = stdout.lines().collect();
+    let tables = schema::tables().len();
+    assert_eq!(lines.len(), tables + 1, "{stdout}");
+    assert_eq!(lines[0], "table users created");
+    assert_eq!(lines[tables], "the schema is up to date");
+    assert_eq!(stderr, "");
+    let (code, stdout, _) = migrate();
+    assert_eq!((code, stdout.as_str()), (Some(0), "the schema is up to date\n"));
 }
 
 #[test]
 fn the_first_command_on_an_empty_database_creates_the_schema_the_server_expects() {
     with_database(|database, pool| async move {
-        let marker = pool
-            .query("SELECT value FROM schema_meta WHERE key = 'schema_hash'", &[])
-            .await
-            .expect("the marker is read");
-        assert_eq!(marker.rows.first().map(|row| row.text("value")), Some(schema().schema_hash.clone()));
+        let tables = pool.raw().expect("a pool").describe().await.expect("the tables are described");
+        let mut names: Vec<String> = tables.into_iter().map(|table| table.name).collect();
+        names.sort();
+        let mut expected: Vec<String> = schema::tables().iter().map(|table| table.name().to_string()).collect();
+        expected.sort();
+        assert_eq!(names, expected);
         let username = unique("first");
         let outcome = run(database, &["user", "create", &username], "long-enough\n");
         assert_eq!(outcome.code, 0, "{outcome:?}");

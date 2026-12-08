@@ -1,39 +1,63 @@
-//! The SELECT / UPDATE pair one IMAP STORE runs, built without touching the
-//! pool so the parameter numbering can be asserted directly.
+//! The statements one IMAP STORE runs, built without touching the pool so a
+//! test can look at them.
+//!
+//! A STORE on a domain view with no UNCHANGEDSINCE is one UPDATE over the
+//! rows it addresses. Otherwise the addressed rows are read first
+//! (`matched_uid`) and the UPDATE takes them by id, two statements as the
+//! old guarded STORE was:
+//!
+//! - a guarded STORE has to report what the guard left alone, so it reads
+//!   what the range matched before it writes;
+//! - an UPDATE starts from `mails`, the table it changes. A mapped box's rows
+//!   are found through `mail_mailbox_uid`, so one UPDATE could reach them
+//!   only by reading every mail of the owner, or by a subquery the engine
+//!   runs again for each of those mails. Read by the box's UID index first,
+//!   the UPDATE reads only the mails it changes, by primary key.
 //!
 //! ```ignore
-//! let queries = build_set_mail_flags_queries(user_id, mailbox, sent, start, end, true, "read = TRUE", false, None);
-//! let mut values = queries.base_values.clone();
-//! values.push(modseq.into());
-//! pool().query(&queries.update_sql, &values).await?;
+//! let queries = build_set_mail_flags_queries(user_id, mailbox, sent, start, end, true, &[("read", true)], None);
+//! let rows = match queries.update(modseq) {
+//!     Some(update) => run(update).await?,
+//!     None => {
+//!         let ids = /* the `mail_id`s of */ run(queries.matched_uid.clone()).await?;
+//!         run(queries.update_matched(&ids, modseq, ceiling)).await?
+//!     }
+//! };
 //! ```
 
-use super::views::{membership_condition, membership_expression, uses_domain_uid_space};
-use crate::params;
-use crate::postgres::Param;
+use hoie_database_client::{col, now, val, Expr, Query, Update};
+
+use super::imap_query::{mail_is, mails, mapped_box, mapping_of_mail, shown, uid_of, Window, FLAG_COLUMNS};
+use super::model::{MODSEQ, SENT, UPDATED, USER_ID};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetMailFlagsQueries {
-    pub select_sql: String,
-    /// The same match as `select_sql`, projecting only `uid`. The conditional
-    /// path reads it purely to diff matched against updated, so a
-    /// `UID STORE 1:*` over a large mailbox has no reason to materialize
-    /// eight flag columns per row.
-    pub matched_uid_sql: String,
-    pub update_sql: String,
-    /// The values bound ahead of the two the caller appends: the freshly
-    /// reserved mod-sequence, then the UNCHANGEDSINCE ceiling when
-    /// `conditional`. So the stamped placeholder is `$(base_values.len() + 1)`
-    /// and the guard is one past it.
-    pub base_values: Vec<Param>,
+    /// The messages the STORE addresses as they stand, in UID order:
+    /// `mail_id`, `uid`, the five flags and `modseq`. What a STORE that names
+    /// no stored flag answers with.
+    pub select: Query,
+    /// The same messages, `mail_id` and `uid` only: what the UPDATE takes by
+    /// id, and what a guarded STORE reports as MODIFIED when the guard left
+    /// it alone. A `UID STORE 1:*` over a large mailbox has no reason to
+    /// read eight flag columns per row for that.
+    pub matched_uid: Query,
+    /// The UPDATE of a domain view without a guard, which reaches its rows
+    /// itself.
+    direct: Option<Query>,
+    user_id: String,
+    sent: bool,
+    mailbox: Option<String>,
+    window: Window,
+    /// What the box shows: the condition every row the UPDATE takes by id
+    /// must still meet.
+    shown: Expr,
+    set_clause: Vec<(&'static str, bool)>,
 }
 
 /// Builds the statements for a STORE over `start..=end` of `mailbox`.
 ///
 /// `start` and `end` are UIDs when `use_uid`, 1-based sequence numbers
-/// otherwise. `set_clause` is the flag assignment list; with `conditional`
-/// the UPDATE also requires the row's mod-sequence to be at most the value
-/// the caller binds last.
+/// otherwise. `set_clause` is the flag columns to assign and their values.
 #[allow(clippy::too_many_arguments)]
 pub fn build_set_mail_flags_queries(
     user_id: &str,
@@ -42,347 +66,165 @@ pub fn build_set_mail_flags_queries(
     start: i64,
     end: i64,
     use_uid: bool,
-    set_clause: &str,
-    conditional: bool,
+    set_clause: &[(&'static str, bool)],
     domains: Option<&[String]>,
 ) -> SetMailFlagsQueries {
     // A STORE addresses messages in the selected mailbox, so it has to see
     // the same set the reads do: otherwise `UID STORE 1:* +FLAGS (\Deleted)`
     // on INBOX would flag quarantined spam the client was never shown, and
     // the following EXPUNGE would destroy it.
-    let membership = membership_condition(mailbox, sent, "", domains);
-
-    let Some(mailbox) = mailbox.filter(|name| !uses_domain_uid_space(Some(name))) else {
-        // Domain-scoped: stays on `mails.uid_domain`.
-        let returning_cols = "mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq";
-        let uid_col = "uid_domain as uid";
-        let guard = if conditional { " AND modseq <= $6" } else { "" };
-        let (where_clause, base_values) = if use_uid {
-            (
-                format!(
-                    "user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE{membership}"
-                ),
-                params![user_id, sent, start, end],
-            )
-        } else {
-            (
-                format!(
-                    "mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE{membership}\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )"
-                ),
-                params![user_id, sent, start - 1, end - start + 1],
-            )
-        };
-        return SetMailFlagsQueries {
-            select_sql: format!("SELECT {returning_cols} FROM mails WHERE {where_clause}"),
-            matched_uid_sql: format!("SELECT {uid_col} FROM mails WHERE {where_clause}"),
-            update_sql: format!(
-                "UPDATE mails\n        SET {set_clause}, updated = CURRENT_TIMESTAMP, modseq = $5\n        WHERE {where_clause}{guard}\n        RETURNING {returning_cols}"
-            ),
-            base_values,
-        };
-    };
-
-    // Per-mailbox: JOIN `mail_mailbox_uid` for both membership and UID.
-    // RETURNING `x.uid`, the mailbox-specific UID the client sees; the
-    // mapping table is its sole source.
-    let returning_cols =
-        "m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq";
-    let uid_col = "x.uid as uid";
-    let guard = if conditional { " AND m.modseq <= $7" } else { "" };
-    let (where_clause, base_values) = if use_uid {
-        (
-            format!(
-                "m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE{}",
-                membership_condition(Some(mailbox), sent, "m.", domains)
-            ),
-            params![user_id, sent, mailbox, start, end],
-        )
-    } else {
-        // Sequence-number path: slice the mailbox's UID-ordered list by
-        // position. That list is the one the sequence map is built from, so
-        // the walk filters `sent` and `expunged` too, not just membership:
-        // mapping rows outlive the expunge that hid their mail. The join
-        // carries those filters unconditionally: the membership expression
-        // is `TRUE` on a box that shows spam, where a gated join would drop
-        // them.
-        let membership_join = format!(
-            "JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND {}",
-            membership_expression(Some(mailbox), sent, "z.", domains)
-        );
-        let target_subquery = format!(
-            "(\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        {membership_join}\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )"
-        );
-        (
-            format!(
-                "m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN {target_subquery}"
-            ),
-            params![user_id, sent, mailbox, start - 1, end - start + 1],
-        )
-    };
+    let shown = shown(mailbox, sent, domains);
+    let mapped = mapped_box(mailbox);
+    let window = Window::of_store(start, end, use_uid);
+    // A sequence number is a position in the box's UID-ordered list, the
+    // one the sequence map is built from: so positions count only what the
+    // box shows. In a mapped box that is the mapping rows whose mail is on
+    // this side, not expunged and a member; mapping rows outlive the expunge
+    // that hid their mail.
+    let addressed = window.positioned(window.rows(user_id, sent, mapped).filter(shown.clone()));
+    let uid = uid_of(mapped);
+    let matched = addressed.clone().columns(["m.mail_id"]).select("uid", uid);
     SetMailFlagsQueries {
-        select_sql: format!("SELECT {returning_cols} FROM mails m, mail_mailbox_uid x WHERE {where_clause}"),
-        matched_uid_sql: format!("SELECT {uid_col} FROM mails m, mail_mailbox_uid x WHERE {where_clause}"),
-        // UPDATE ... FROM joins the mapping to the target mails rows; rows
-        // matching the join get updated once.
-        update_sql: format!(
-            "UPDATE mails m\n        SET {set_clause}, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE {where_clause}{guard}\n        RETURNING {returning_cols}"
-        ),
-        base_values,
+        select: matched.clone().columns(FLAG_COLUMNS).columns(["m.modseq"]),
+        matched_uid: matched,
+        direct: mapped.is_none().then_some(addressed),
+        user_id: user_id.to_string(),
+        sent,
+        mailbox: mapped.map(str::to_string),
+        window,
+        shown,
+        set_clause: set_clause.to_vec(),
+    }
+}
+
+impl SetMailFlagsQueries {
+    /// The UPDATE of a domain view's addressed rows, unguarded, stamping
+    /// `modseq`; `None` in a mapped box, whose rows [`Self::update_matched`]
+    /// takes by id.
+    pub fn update(&self, modseq: i64) -> Option<Update> {
+        let rows = self.direct.clone()?;
+        Some(self.assigned(Update::rows(rows), modseq))
+    }
+
+    /// The UPDATE of the mails `matched_uid` found, by id, stamping `modseq`.
+    /// A mail that left the box since, or whose UID left the range, is not
+    /// changed. With `ceiling` (UNCHANGEDSINCE) a mail whose mod-sequence
+    /// exceeds it is left alone too.
+    pub fn update_matched<S: AsRef<str>>(&self, mail_ids: &[S], modseq: i64, ceiling: Option<i64>) -> Update {
+        let mut rows = Query::table("mails")
+            .alias("m")
+            .keys(mail_ids.iter().map(|id| mails().key([id.as_ref()])))
+            .filter(mail_is(USER_ID, &self.user_id).and(mail_is(SENT, self.sent)).and(self.shown.clone()));
+        if let Some(mailbox) = &self.mailbox {
+            rows = rows.join(mapping_of_mail(mailbox));
+        }
+        if let Window::Uids { low, high } = self.window {
+            rows = rows.filter(uid_of(self.mailbox.as_deref()).between(val(low), val(high)));
+        }
+        if let Some(ceiling) = ceiling {
+            rows = rows.filter(col("m.modseq").le(val(ceiling)));
+        }
+        self.assigned(Update::rows(rows), modseq)
+    }
+
+    /// `update` assigning the flags, the database clock and `modseq`, and
+    /// returning what `select` reads of each row it changed.
+    fn assigned(&self, update: Update, modseq: i64) -> Update {
+        let update = self.set_clause.iter().fold(update, |update, (column, value)| update.set(column, val(*value)));
+        update
+            .set(UPDATED, now())
+            .set(MODSEQ, mails().val(MODSEQ, modseq))
+            .returning(["m.mail_id"])
+            .returning_expr("uid", uid_of(self.mailbox.as_deref()))
+            .returning(FLAG_COLUMNS)
+            .returning(["m.modseq"])
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use hoie_database_client::{Access, Bound, KeyRange};
+
     use super::*;
+    use crate::postgres::schema::{INDEX_MAILS_USER_SENT_UID, INDEX_MAIL_MAILBOX_UID_BOX_UID};
 
-    const USER: &str = "user-1";
-    const START: i64 = 3;
-    const END: i64 = 9;
-    const SET_CLAUSE: &str = "read = TRUE";
+    const USER: &str = "11111111-1111-4111-8111-111111111111";
+    const IDS: [&str; 2] = ["22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333"];
+    const SEEN: [(&str, bool); 1] = [("read", true)];
 
-    fn build(mailbox: Option<&str>, sent: bool, use_uid: bool, conditional: bool) -> SetMailFlagsQueries {
-        build_set_mail_flags_queries(USER, mailbox, sent, START, END, use_uid, SET_CLAUSE, conditional, None)
+    fn build(mailbox: Option<&str>, use_uid: bool) -> SetMailFlagsQueries {
+        build_set_mail_flags_queries(USER, mailbox, false, 3, 9, use_uid, &SEEN, None)
     }
 
-    struct Branch {
-        label: &'static str,
-        mailbox: Option<&'static str>,
-        sent: bool,
-        use_uid: bool,
-        /// The alias `expunged` wears where this branch applies it.
-        expunged: &'static str,
-        /// Membership terms the box contributes; empty for a box that shows everything.
-        membership: Vec<&'static str>,
-        base_values: Vec<Param>,
-    }
-
-    fn branches() -> Vec<Branch> {
-        vec![
-            Branch {
-                label: "domain UID range, INBOX tree",
-                mailbox: None,
-                sent: false,
-                use_uid: true,
-                expunged: "expunged",
-                membership: vec!["is_spam = FALSE", "draft = FALSE"],
-                base_values: params![USER, false, START, END],
-            },
-            Branch {
-                label: "domain sequence, INBOX tree",
-                mailbox: None,
-                sent: false,
-                use_uid: false,
-                expunged: "expunged",
-                membership: vec!["is_spam = FALSE", "draft = FALSE"],
-                base_values: params![USER, false, START - 1, END - START + 1],
-            },
-            Branch {
-                label: "domain UID range, sent lane (filters nothing)",
-                mailbox: None,
-                sent: true,
-                use_uid: true,
-                expunged: "expunged",
-                membership: vec![],
-                base_values: params![USER, true, START, END],
-            },
-            Branch {
-                label: "domain sequence, sent lane (filters nothing)",
-                mailbox: None,
-                sent: true,
-                use_uid: false,
-                expunged: "expunged",
-                membership: vec![],
-                base_values: params![USER, true, START - 1, END - START + 1],
-            },
-            Branch {
-                label: "utility view stays in the domain UID space",
-                mailbox: Some("Junk"),
-                sent: false,
-                use_uid: true,
-                expunged: "expunged",
-                membership: vec!["is_spam = TRUE"],
-                base_values: params![USER, false, START, END],
-            },
-            Branch {
-                label: "mapped UID range, INBOX tree",
-                mailbox: Some("INBOX/accounts/someone"),
-                sent: false,
-                use_uid: true,
-                expunged: "m.expunged",
-                membership: vec!["m.is_spam = FALSE", "m.draft = FALSE"],
-                base_values: params![USER, false, "INBOX/accounts/someone", START, END],
-            },
-            Branch {
-                label: "mapped UID range, box that filters nothing",
-                mailbox: Some("Archive"),
-                sent: false,
-                use_uid: true,
-                expunged: "m.expunged",
-                membership: vec![],
-                base_values: params![USER, false, "Archive", START, END],
-            },
-            Branch {
-                label: "mapped sequence, INBOX tree",
-                mailbox: Some("INBOX/accounts/someone"),
-                sent: false,
-                use_uid: false,
-                expunged: "z.expunged",
-                membership: vec!["z.is_spam = FALSE", "z.draft = FALSE"],
-                base_values: params![USER, false, "INBOX/accounts/someone", START - 1, END - START + 1],
-            },
-            Branch {
-                label: "mapped sequence, box that filters nothing",
-                mailbox: Some("Archive"),
-                sent: false,
-                use_uid: false,
-                expunged: "z.expunged",
-                membership: vec![],
-                base_values: params![USER, false, "Archive", START - 1, END - START + 1],
-            },
-        ]
-    }
-
-    /// Every distinct `$N` the statement binds, ascending.
-    fn param_indices(sql: &str) -> Vec<usize> {
-        let bytes = sql.as_bytes();
-        let mut found = std::collections::BTreeSet::new();
-        let mut at = 0;
-        while at < bytes.len() {
-            if bytes[at] == b'$' {
-                let digits: String =
-                    sql[at + 1..].chars().take_while(char::is_ascii_digit).collect();
-                if let Ok(index) = digits.parse::<usize>() {
-                    found.insert(index);
-                }
-            }
-            at += 1;
+    fn index_of(query: &Query) -> &str {
+        match &query.access {
+            Access::Index { index, .. } => index,
+            Access::Primary { .. } => "PRIMARY",
+            other => panic!("an unexpected way in: {other:?}"),
         }
-        found.into_iter().collect()
     }
 
-    fn up_to(n: usize) -> Vec<usize> {
-        (1..=n).collect()
+    fn assigned(update: &Update) -> Vec<&str> {
+        update.set.iter().map(|assign| assign.column.as_str()).collect()
     }
 
-    /// Everything from the `FROM` onwards: the match, without the projection.
-    fn match_of(sql: &str) -> &str {
-        &sql[sql.find(" FROM ").expect("the statement has a FROM")..]
+    fn returned(update: &Update) -> Vec<&str> {
+        update.returning.iter().map(|select| select.name.as_str()).collect()
     }
-
-    // the emitted match
 
     #[test]
-    fn never_addresses_expunged_mail() {
-        for branch in branches() {
-            let queries = build(branch.mailbox, branch.sent, branch.use_uid, false);
-            for sql in [&queries.select_sql, &queries.matched_uid_sql, &queries.update_sql] {
-                assert!(sql.contains(&format!("{} = FALSE", branch.expunged)), "{}", branch.label);
+    fn a_domain_store_is_one_update_over_the_rows_it_addresses() {
+        let queries = build(None, true);
+        let update = queries.update(7).expect("a domain view updates its rows itself");
+        assert_eq!(update.rows, Query::table("mails").alias("m").index(INDEX_MAILS_USER_SENT_UID, {
+            let [user_id, sent] = [mails().val("user_id", USER), mails().val("sent", false)];
+            KeyRange::within([user_id, sent], Bound::included([val(3)]), Bound::included([val(9)]))
+        }).filter(shown(None, false, None)));
+        assert_eq!(assigned(&update), ["read", "updated", "modseq"]);
+        assert_eq!(update.set[2].value, val(7));
+        assert_eq!(returned(&update), ["mail_id", "uid", "read", "saved", "deleted", "draft", "answered", "modseq"]);
+    }
+
+    #[test]
+    fn a_sequence_store_addresses_positions_of_what_the_box_shows() {
+        for mailbox in [None, Some("Archive")] {
+            let queries = build(mailbox, false);
+            for query in [&queries.select, &queries.matched_uid] {
+                assert_eq!((query.offset, query.limit), (2, Some(7)), "{mailbox:?}");
+                assert!(query.filter.is_some());
             }
         }
+        let update = build(None, false).update(7).unwrap();
+        assert_eq!((update.rows.offset, update.rows.limit), (2, Some(7)));
     }
 
     #[test]
-    fn keeps_the_sequence_walks_own_filters_on_a_box_whose_membership_rule_is_true() {
-        let queries = build(Some("Archive"), false, false, false);
-        assert!(queries.select_sql.contains("z.sent = $2"));
-        assert!(queries.select_sql.contains("z.expunged = FALSE"));
-        assert!(queries.select_sql.contains("AND TRUE"));
+    fn a_mapped_store_reads_the_box_and_updates_its_mails_by_id() {
+        let queries = build(Some("Archive"), true);
+        assert_eq!(index_of(&queries.matched_uid), INDEX_MAIL_MAILBOX_UID_BOX_UID);
+        assert!(queries.update(7).is_none());
+        let update = queries.update_matched(&IDS, 7, None);
+        assert_eq!((update.rows.table.as_str(), index_of(&update.rows)), ("mails", "PRIMARY"));
+        assert_eq!(update.rows.joins[0].query.table, "mail_mailbox_uid");
+        assert_eq!(update.returning[1].expr, col("x.uid"));
+        assert_eq!(assigned(&update), ["read", "updated", "modseq"]);
     }
 
     #[test]
-    fn applies_exactly_its_own_membership_rule() {
-        for branch in branches() {
-            let queries = build(branch.mailbox, branch.sent, branch.use_uid, false);
-            for sql in [&queries.select_sql, &queries.matched_uid_sql, &queries.update_sql] {
-                for term in &branch.membership {
-                    assert!(sql.contains(term), "{}", branch.label);
-                }
-                if branch.membership.is_empty() {
-                    assert!(!sql.contains("is_spam"), "{}", branch.label);
-                }
-            }
+    fn a_guarded_store_leaves_newer_rows_alone_and_the_read_unguarded() {
+        for mailbox in [None, Some("Archive")] {
+            let queries = build(mailbox, true);
+            let guard = col("m.modseq").le(val(4));
+            let guarded = queries.update_matched(&IDS, 7, Some(4));
+            let unguarded = queries.update_matched(&IDS, 7, None);
+            assert_eq!(guarded.rows.filter, unguarded.rows.filter.map(|filter| filter.and(guard)));
+            assert_ne!(queries.matched_uid.filter, guarded.rows.filter);
         }
     }
 
     #[test]
-    fn projects_the_uid_only_match_over_the_same_rows() {
-        for branch in branches() {
-            let queries = build(branch.mailbox, branch.sent, branch.use_uid, false);
-            assert_eq!(match_of(&queries.matched_uid_sql), match_of(&queries.select_sql), "{}", branch.label);
-            let projection = &queries.matched_uid_sql[..queries.matched_uid_sql.find(" FROM ").unwrap()];
-            assert!(!projection.contains("read"), "{}", branch.label);
-        }
-    }
-
-    // the emitted range
-
-    #[test]
-    fn slices_the_one_based_range_as_offset_limit() {
-        for branch in branches().into_iter().filter(|branch| !branch.use_uid) {
-            let queries = build(branch.mailbox, branch.sent, branch.use_uid, false);
-            let offset = queries.base_values.len() - 1;
-            let limit = queries.base_values.len();
-            for sql in [&queries.select_sql, &queries.update_sql] {
-                assert!(sql.contains(&format!("OFFSET ${offset} LIMIT ${limit}")), "{}", branch.label);
-            }
-            assert_eq!(queries.base_values[offset - 1], Param::from(START - 1), "{}", branch.label);
-            assert_eq!(queries.base_values[limit - 1], Param::from(END - START + 1), "{}", branch.label);
-        }
-    }
-
-    #[test]
-    fn bounds_the_uid_range_instead_of_paging_it() {
-        for branch in branches().into_iter().filter(|branch| branch.use_uid) {
-            let queries = build(branch.mailbox, branch.sent, branch.use_uid, false);
-            for sql in [&queries.select_sql, &queries.update_sql] {
-                assert!(!sql.contains("OFFSET"), "{}", branch.label);
-                assert!(!sql.contains("LIMIT"), "{}", branch.label);
-            }
-        }
-    }
-
-    #[test]
-    fn binds_the_values_its_placeholders_name() {
-        for branch in branches() {
-            assert_eq!(
-                build(branch.mailbox, branch.sent, branch.use_uid, false).base_values,
-                branch.base_values,
-                "{}",
-                branch.label
-            );
-        }
-    }
-
-    // placeholder numbering
-
-    #[test]
-    fn numbers_the_match_contiguously_from_one() {
-        for branch in branches() {
-            let queries = build(branch.mailbox, branch.sent, branch.use_uid, false);
-            for sql in [&queries.select_sql, &queries.matched_uid_sql] {
-                assert_eq!(param_indices(sql), up_to(queries.base_values.len()), "{}", branch.label);
-            }
-        }
-    }
-
-    #[test]
-    fn appends_the_stamped_mod_sequence_past_the_bound_values() {
-        for branch in branches() {
-            let queries = build(branch.mailbox, branch.sent, branch.use_uid, false);
-            let stamped = queries.base_values.len() + 1;
-            assert_eq!(param_indices(&queries.update_sql), up_to(stamped), "{}", branch.label);
-            assert!(queries.update_sql.contains(&format!("modseq = ${stamped}")), "{}", branch.label);
-        }
-    }
-
-    #[test]
-    fn guards_on_one_index_past_the_stamped_mod_sequence() {
-        for branch in branches() {
-            let queries = build(branch.mailbox, branch.sent, branch.use_uid, true);
-            let guard = queries.base_values.len() + 2;
-            assert_eq!(param_indices(&queries.update_sql), up_to(guard), "{}", branch.label);
-            assert!(queries.update_sql.contains(&format!("modseq <= ${guard}")), "{}", branch.label);
-            assert!(!queries.select_sql.contains("modseq <="), "{}", branch.label);
-        }
+    fn a_store_postgres_refused_addresses_nothing() {
+        let queries = build_set_mail_flags_queries(USER, None, false, 0, 9, false, &SEEN, None);
+        assert_eq!((queries.select.offset, queries.select.limit), (0, Some(0)));
     }
 }

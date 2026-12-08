@@ -1,6 +1,6 @@
 //! `mail-server user <command>`: reads the same environment as the server
-//! (the database settings and `EMAIL_DOMAIN`), and brings the schema to what
-//! the server expects before it writes, as the server's boot does.
+//! (`DATABASE_URL` and `EMAIL_DOMAIN`), and brings the schema to what the
+//! server expects before it writes, as the server's boot does.
 //!
 //! ```text
 //! mail-server user create alice --domain example.com   # alice also receives *@example.com
@@ -12,7 +12,7 @@ use tokio::runtime::Runtime;
 
 use super::password_input::{read_new_password, NewPassword};
 use super::{add_domain, create_user, disable_user, set_password, NewAccount, PostgresUserAdminStore};
-use crate::postgres::initialize::{initialize_domains, initialize_postgres};
+use crate::postgres::initialize::{initialize_database, initialize_domains};
 use crate::postgres::pool;
 
 /// The commands, one usage line each.
@@ -106,7 +106,7 @@ pub fn run(args: &[String]) -> i32 {
 
 fn execute(runtime: &Runtime, command: Command) -> Result<String, Failure> {
     runtime.block_on(async {
-        initialize_postgres().await?;
+        initialize_database().await?;
         initialize_domains().await
     })?;
 

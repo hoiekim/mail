@@ -1,9 +1,9 @@
 //! The `mailgun_events` table.
 
+use hoie_database_client::{now, PRIMARY};
 use serde_json::Value;
 
-use crate::params;
-use crate::postgres::{pool, DbError, Param};
+use crate::postgres::{pool, schema, DbError, Executor, Param};
 
 /// One delivery-lifecycle event as Mailgun reported it.
 pub struct MailgunEvent<'a> {
@@ -21,21 +21,20 @@ pub struct MailgunEvent<'a> {
 /// Inserts the event. Mailgun retries an event id after a failed delivery, so
 /// a duplicate is the expected no-op.
 pub async fn insert_mailgun_event(event: &MailgunEvent<'_>) -> Result<(), DbError> {
-    pool()
-        .query(
-            "INSERT INTO mailgun_events (updated, event_id, event, message_id, recipient, severity, reason, occurred_at, received_at, raw) VALUES (CURRENT_TIMESTAMP, $1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (event_id) DO NOTHING RETURNING *",
-            &params![
-                event.event_id,
-                event.event,
-                event.message_id,
-                event.recipient,
-                event.severity,
-                event.reason,
-                event.occurred_at,
-                event.received_at,
-                Param::json(event.raw)
-            ],
-        )
-        .await?;
+    let insert = schema::table("mailgun_events")
+        .insert(&[
+            ("event_id", event.event_id.into()),
+            ("event", event.event.into()),
+            ("message_id", event.message_id.into()),
+            ("recipient", event.recipient.into()),
+            ("severity", event.severity.into()),
+            ("reason", event.reason.into()),
+            ("occurred_at", event.occurred_at.into()),
+            ("received_at", event.received_at.into()),
+            ("raw", Param::json(event.raw)),
+        ])
+        .set("updated", now())
+        .on_conflict_do_nothing_on(PRIMARY);
+    pool().insert(insert).await?;
     Ok(())
 }

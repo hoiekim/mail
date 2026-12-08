@@ -2,12 +2,14 @@
 //! into its "nothing happened" result.
 
 use chrono::{DateTime, Utc};
+use hoie_database_client::{col, now, Delete, KeyRange, Query, Update};
 use serde_json::json;
 
 use crate::models::SignedUser;
-use crate::postgres::{pool, DbError, Param};
+use crate::postgres::schema::{self, INDEX_PUSH_SUBSCRIPTIONS_USER};
+use crate::postgres::{pool, DbError, Executor, Param};
 use crate::push_validation::PushSubscription;
-use crate::{js, logger, params};
+use crate::{js, logger};
 
 /// A stored subscription joined with the user it belongs to.
 #[derive(Debug, Clone)]
@@ -31,49 +33,45 @@ fn absorbed<T>(what: &str, fallback: T, result: Result<T, DbError>) -> T {
 /// Stores a subscription and returns its new id.
 pub async fn store_subscription(user_id: &str, subscription: &PushSubscription) -> Option<String> {
     let id = uuid::Uuid::new_v4().to_string();
-    let result = pool()
-        .query(
-            "INSERT INTO push_subscriptions (updated, push_subscription_id, user_id, endpoint, keys_p256dh, keys_auth, last_notified) VALUES (CURRENT_TIMESTAMP, $1, $2, $3, $4, $5, $6) RETURNING push_subscription_id",
-            &params![&id, user_id, &subscription.endpoint, &subscription.p256dh, &subscription.auth, js::now_iso()],
-        )
-        .await
-        .map(|result| result.rows.first().map(|row| row.text("push_subscription_id")));
+    let insert = schema::table("push_subscriptions")
+        .insert(&[
+            ("push_subscription_id", Param::from(&id)),
+            ("user_id", Param::from(user_id)),
+            ("endpoint", Param::from(&subscription.endpoint)),
+            ("keys_p256dh", Param::from(&subscription.p256dh)),
+            ("keys_auth", Param::from(&subscription.auth)),
+            ("last_notified", Param::from(js::now_iso())),
+        ])
+        .set("updated", now())
+        .returning(["push_subscription_id"]);
+    let result = pool().first(insert).await.map(|row| row.map(|row| row.text("push_subscription_id")));
     absorbed("Failed to store push subscription", None, result)
 }
 
 pub async fn delete_subscription(push_subscription_id: &str) -> bool {
-    let result = pool()
-        .query(
-            "DELETE FROM push_subscriptions WHERE push_subscription_id = $1 RETURNING push_subscription_id",
-            &params![push_subscription_id],
-        )
-        .await
-        .map(|result| result.any());
+    let subscriptions = schema::table("push_subscriptions");
+    let delete = Delete::from("push_subscriptions").key(subscriptions.key([push_subscription_id]));
+    let result = pool().delete(delete).await.map(|result| result.any());
     absorbed("Failed to delete push subscription", false, result)
 }
 
 /// Deletes the subscription only when it belongs to `user_id`.
 pub async fn delete_subscription_for_user(push_subscription_id: &str, user_id: &str) -> bool {
-    let result = pool()
-        .query(
-            "DELETE FROM push_subscriptions WHERE push_subscription_id = $1 AND user_id = $2 RETURNING push_subscription_id",
-            &params![push_subscription_id, user_id],
-        )
-        .await
-        .map(|result| result.any());
+    let subscriptions = schema::table("push_subscriptions");
+    let delete = Delete::from("push_subscriptions")
+        .key(subscriptions.key([push_subscription_id]))
+        .filter(subscriptions.eq("user_id", user_id));
+    let result = pool().delete(delete).await.map(|result| result.any());
     absorbed("Failed to delete push subscription", false, result)
 }
 
 /// Deletes subscriptions not refreshed for a week and returns how many.
 pub async fn clean_subscriptions() -> u64 {
     let cutoff = js::iso_from_ms(js::now_ms() - 7 * 24 * 60 * 60 * 1000);
-    let result = pool()
-        .query(
-            "DELETE FROM push_subscriptions\n      WHERE updated < $1\n      RETURNING push_subscription_id",
-            &params![cutoff],
-        )
-        .await
-        .map(|result| result.row_count.unwrap_or(0));
+    let subscriptions = schema::table("push_subscriptions");
+    // No index serves `updated`: the sweep reads the whole table, as it did.
+    let stale = Query::table("push_subscriptions").whole().filter(col("updated").lt(subscriptions.val("updated", cutoff)));
+    let result = pool().delete(Delete::rows(stale)).await.map(|result| result.row_count.unwrap_or(0));
     absorbed("Failed to clean push subscriptions", 0, result)
 }
 
@@ -81,13 +79,19 @@ pub async fn get_subscriptions(users: &[SignedUser]) -> Vec<ComputedPushSubscrip
     if users.is_empty() {
         return Vec::new();
     }
-    let placeholders: Vec<String> = (1..=users.len()).map(|i| format!("${i}")).collect();
-    let sql = format!("SELECT * FROM push_subscriptions WHERE user_id IN ({})", placeholders.join(", "));
-    let values: Vec<Param> = users.iter().map(|user| Param::from(&user.id)).collect();
-    let result = pool().query(&sql, &values).await.map(|result| {
-        result
-            .rows
-            .iter()
+    let subscriptions = schema::table("push_subscriptions");
+    // One range per distinct user: a range given twice reads its rows twice.
+    let mut user_ids = Vec::new();
+    for user in users {
+        let user_id = subscriptions.value("user_id", &user.id);
+        if !user_ids.contains(&user_id) {
+            user_ids.push(user_id);
+        }
+    }
+    let query = Query::table("push_subscriptions")
+        .index_ranges(INDEX_PUSH_SUBSCRIPTIONS_USER, user_ids.into_iter().map(|user_id| KeyRange::eq([user_id])));
+    let result = pool().rows(query).await.map(|rows| {
+        rows.iter()
             .filter_map(|row| {
                 let user = users.iter().find(|user| user.id == row.text("user_id"))?;
                 Some(ComputedPushSubscription {
@@ -109,23 +113,23 @@ pub async fn get_subscriptions(users: &[SignedUser]) -> Vec<ComputedPushSubscrip
 /// column the weekly sweep reads, to now. `false` for an unknown id or one
 /// that belongs to someone else.
 pub async fn refresh_subscription(push_subscription_id: &str, user_id: &str) -> bool {
-    let result = pool()
-        .query(
-            "UPDATE push_subscriptions SET updated = CURRENT_TIMESTAMP WHERE push_subscription_id = $1 AND user_id = $2 RETURNING push_subscription_id",
-            &params![push_subscription_id, user_id],
-        )
-        .await
-        .map(|result| result.any());
+    let subscriptions = schema::table("push_subscriptions");
+    let update = Update::table("push_subscriptions")
+        .key(subscriptions.key([push_subscription_id]))
+        .filter(subscriptions.eq("user_id", user_id))
+        .set("updated", now());
+    let result = pool().update(update).await.map(|result| result.any());
     absorbed("Failed to refresh push subscription", false, result)
 }
 
 pub async fn update_last_notified(push_subscription_id: &str) -> bool {
-    let result = pool()
-        .query(
-            "UPDATE push_subscriptions SET updated = CURRENT_TIMESTAMP, last_notified = $1 WHERE push_subscription_id = $2 RETURNING push_subscription_id",
-            &params![js::now_iso(), push_subscription_id],
+    let subscriptions = schema::table("push_subscriptions");
+    let update = subscriptions
+        .assign(
+            Update::table("push_subscriptions").key(subscriptions.key([push_subscription_id])),
+            &[("last_notified", Param::from(js::now_iso()))],
         )
-        .await
-        .map(|result| !result.rows.is_empty());
+        .set("updated", now());
+    let result = pool().update(update).await.map(|result| result.any());
     absorbed("Failed to update last notified", false, result)
 }

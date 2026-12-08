@@ -8,72 +8,66 @@
 //!   recipients. The `To`/`Cc`/`Bcc` headers stand in only for a row stored
 //!   before envelopes were recorded.
 //! - a sent mail belongs to the domain of its `From` address.
+//!
+//! An address's domain is what follows its last `@`, without case (the
+//! whole address when it has none). The database has no regular
+//! expressions, so "the domain is `d`" is said as "the address ends with
+//! `@d`, or is `d`", without case: the same test for a domain name, which
+//! holds no `@`.
 
-use serde_json::Value;
+use hoie_database_client::{any, call, col, concat, exists, like_escape, val, when, Expr, Func, KeyRange, Query};
 
-use crate::params;
-use crate::postgres::{pool, DbResult, Param};
+use crate::postgres::schema::{self, INDEX_DOMAINS_USER, INDEX_DOMAIN_ROLES_USER, INDEX_MAILS_USER_DATE};
+use crate::postgres::{pool, DbResult, Executor};
 
-fn array_or_empty(column: &str) -> String {
-    format!("CASE WHEN jsonb_typeof({column}) = 'array' THEN {column} ELSE '[]'::jsonb END")
+/// The addresses of one party list of the mail being read: the `address` of
+/// each entry, none when the column is NULL or not a list.
+fn addresses(column: &str) -> Expr {
+    col(column).json_pluck("address")
 }
 
-fn address_domain_in(elements: &str, names: &str) -> String {
-    format!(
-        "EXISTS (SELECT 1 FROM jsonb_array_elements({elements}) AS party
-     WHERE lower(regexp_replace(party->>'address', '^.*@', '')) = ANY({names}))"
-    )
+/// Whether some address of `parties` is on a domain `on_domain` accepts.
+/// `on_domain` is given the address, as the column `party`.
+fn some_party(parties: Expr, on_domain: impl Fn(Expr) -> Expr) -> Expr {
+    exists(Query::row().each("party", parties).filter(on_domain(col("party"))))
 }
 
-/// The predicate as SQL, over the domain names `names` (a `text[]`
-/// expression) and the `mails` columns under `prefix`.
-pub fn mail_in_domains_expression(names: &str, prefix: &str) -> String {
-    let p = prefix;
-    let received = format!(
-        "CASE WHEN {p}envelope_to IS NOT NULL THEN {}
-    ELSE {} || {} || {} END",
-        array_or_empty(&format!("{p}envelope_to")),
-        array_or_empty(&format!("{p}to_address")),
-        array_or_empty(&format!("{p}cc_address")),
-        array_or_empty(&format!("{p}bcc_address")),
+/// Whether the mail being read belongs to a domain `on_domain` accepts: a
+/// sent mail by its sender, a received one by its envelope recipients, or by
+/// its header recipients where it has no envelope.
+fn mail_on_domain(on_domain: impl Fn(Expr) -> Expr) -> Expr {
+    let received = when(
+        col("envelope_to").is_not_null(),
+        addresses("envelope_to"),
+        addresses("to_address").list_concat(addresses("cc_address")).list_concat(addresses("bcc_address")),
     );
-    format!(
-        "(CASE WHEN {p}sent THEN {}
-    ELSE {} END)",
-        address_domain_in(&array_or_empty(&format!("{p}from_address")), names),
-        address_domain_in(&received, names),
-    )
+    when(col("sent"), some_party(addresses("from_address"), &on_domain), some_party(received, &on_domain))
 }
 
-/// `domains` as an SQL `text[]` literal. Domain names are lower-case letters,
-/// digits, dots and hyphens; anything else is refused rather than quoted.
-pub fn domains_array_literal(domains: &[String]) -> String {
-    for domain in domains {
-        let valid = !domain.is_empty()
-            && domain.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-');
-        assert!(valid, "Not a domain name: {domain:?}");
-    }
-    if domains.is_empty() {
-        "ARRAY[]::text[]".to_string()
-    } else {
-        let quoted: Vec<String> = domains.iter().map(|domain| format!("'{domain}'")).collect();
-        format!("ARRAY[{}]::text[]", quoted.join(", "))
-    }
+/// Whether `address` is on the domain `name` (a lower-case domain name).
+pub(super) fn address_on(address: Expr, name: &str) -> Expr {
+    address.clone().ilike(format!("%@{}", like_escape(name))).or(address.lower().eq(val(name)))
 }
 
-/// [`mail_in_domains_expression`] with the names bound at `$<param_index>`.
-pub fn mail_in_domains_condition(param_index: usize, prefix: &str) -> String {
-    mail_in_domains_expression(&format!("${param_index}::text[]"), prefix)
+/// `text` made literal for a `like` pattern, as `like_escape` makes a
+/// constant: for a domain name read from a row.
+fn escaped(text: Expr) -> Expr {
+    let replace = |text: Expr, from: &str, to: &str| call(Func::Replace, [text, val(from), val(to)]);
+    replace(replace(replace(text, "\\", "\\\\"), "%", "\\%"), "_", "\\_")
 }
 
-/// Appends the predicate to a query's `WHERE` when `domains` scopes it,
-/// binding the names as the next parameter. Unscoped, the query is returned
-/// unchanged.
-pub fn scope_to_domains(sql: String, mut values: Vec<Param>, domains: Option<&[String]>, prefix: &str) -> (String, Vec<Param>) {
-    let Some(domains) = domains else { return (sql, values) };
-    let sql = format!("{sql} AND {}", mail_in_domains_condition(values.len() + 1, prefix));
-    values.push(Param::array(domains));
-    (sql, values)
+/// Whether `address` is on the domain whose name is `name`, an expression.
+fn address_on_named(address: Expr, name: Expr) -> Expr {
+    address.clone().ilike(concat([val("%@"), escaped(name.clone())])).or(address.lower().eq(name))
+}
+
+/// Whether a `mails` row belongs to one of `domains` (lower-case domain
+/// names). Its columns are unqualified (`sent`, `from_address`, …): in a
+/// query that joins `mails` with a table of none of those columns they still
+/// name the mail's.
+pub fn mail_in_domains(domains: &[String]) -> Expr {
+    let domains = domains.to_vec();
+    mail_on_domain(move |address| any(domains.iter().map(|name| address_on(address.clone(), name))))
 }
 
 /// Where a mail a person may read is stored, and which of its domains let them.
@@ -84,96 +78,197 @@ pub struct ViewableMail {
     pub domains: Vec<String>,
 }
 
-pub fn build_find_viewable_mail_query(viewer_id: &str, mail_id: &str) -> (String, Vec<Param>) {
-    (
-        format!(
-            "
-    SELECT m.user_id, array_agg(d.name ORDER BY d.name) AS domains
-    FROM mails m
-    JOIN domains d ON d.user_id = m.user_id
-    JOIN domain_roles r ON r.domain_id = d.domain_id AND r.user_id = $1
-    WHERE m.mail_id = $2
-      AND m.expunged = FALSE
-      AND {}
-    GROUP BY m.user_id",
-            mail_in_domains_expression("ARRAY[d.name]::text[]", "m.")
-        ),
-        params![viewer_id, mail_id],
-    )
+/// The mail with this id that is not expunged, with each domain of its
+/// owner's that `viewer_id` has a role on and the mail belongs to: one row
+/// per such domain, `user_id` and `name`.
+pub fn build_find_viewable_mail_query(viewer_id: &str, mail_id: &str) -> Query {
+    let roles = schema::table("domain_roles");
+    Query::table("mails")
+        .alias("m")
+        .key(schema::table("mails").key([mail_id]))
+        .filter(col("m.expunged").eq(false))
+        .join(
+            Query::table("domains")
+                .alias("d")
+                .index(INDEX_DOMAINS_USER, KeyRange::eq([col("m.user_id")]))
+                .filter(mail_on_domain(|address| address_on_named(address, col("d.name")))),
+        )
+        .join(Query::table("domain_roles").alias("r").key([col("d.domain_id"), val(roles.value("user_id", viewer_id))]))
+        .select("user_id", col("m.user_id"))
+        .select("name", col("d.name"))
 }
 
 /// The owner a viewer reads `mail_id` from, or `None` when it belongs to no
 /// domain they view.
 pub async fn find_viewable_mail(viewer_id: &str, mail_id: &str) -> DbResult<Option<ViewableMail>> {
-    let (sql, values) = build_find_viewable_mail_query(viewer_id, mail_id);
-    let result = pool().query(&sql, &values).await?;
-    Ok(result.rows.first().map(|row| ViewableMail {
-        owner_id: row.text("user_id"),
-        domains: match row.get("domains") {
-            Value::Array(items) => items.iter().filter_map(|item| item.as_str().map(str::to_string)).collect(),
-            _ => Vec::new(),
-        },
-    }))
+    let rows = pool().rows(build_find_viewable_mail_query(viewer_id, mail_id)).await?;
+    let Some(first) = rows.first() else {
+        return Ok(None);
+    };
+    let mut domains: Vec<String> = rows.iter().filter_map(|row| row.opt_text("name")).collect();
+    domains.sort();
+    Ok(Some(ViewableMail { owner_id: first.text("user_id"), domains }))
 }
 
-pub fn build_find_viewable_attachment_query(viewer_id: &str, attachment_id: &str) -> (String, Vec<Param>) {
-    let attachments = serde_json::json!([{ "content": { "data": attachment_id } }]).to_string();
-    (
-        format!(
-            "
-    SELECT m.mail_id
-    FROM mails m
-    JOIN domains d ON d.user_id = m.user_id
-    JOIN domain_roles r ON r.domain_id = d.domain_id AND r.user_id = $1
-    WHERE m.attachments @> $2::jsonb
-      AND m.expunged = FALSE
-      AND {}
-    LIMIT 1",
-            mail_in_domains_expression("ARRAY[d.name]::text[]", "m.")
-        ),
-        params![viewer_id, attachments],
-    )
+/// A mail carrying `attachment_id`, of a domain `viewer_id` has a role on:
+/// from the viewer's roles, through each domain to its owner's mails.
+pub fn build_find_viewable_attachment_query(viewer_id: &str, attachment_id: &str) -> Query {
+    let roles = schema::table("domain_roles");
+    let attachments = serde_json::json!([{ "content": { "data": attachment_id } }]);
+    Query::table("domain_roles")
+        .alias("r")
+        .index(INDEX_DOMAIN_ROLES_USER, KeyRange::eq([roles.val("user_id", viewer_id)]))
+        .join(Query::table("domains").alias("d").key([col("r.domain_id")]))
+        .join(
+            // No index finds a mail by its attachments: the owner's mails
+            // are read and filtered, the first match ending the read.
+            Query::table("mails")
+                .alias("m")
+                .index(INDEX_MAILS_USER_DATE, KeyRange::eq([col("d.user_id")]))
+                .filter(col("m.attachments").json_contains(val(attachments)))
+                .filter(col("m.expunged").eq(false))
+                .filter(mail_on_domain(|address| address_on_named(address, col("d.name"))))
+                .limit(1),
+        )
+        .select("mail_id", col("m.mail_id"))
+        .limit(1)
 }
 
 /// Whether a viewer may download `attachment_id`: a mail of a domain they view carries it.
 pub async fn can_view_attachment(viewer_id: &str, attachment_id: &str) -> DbResult<bool> {
-    let (sql, values) = build_find_viewable_attachment_query(viewer_id, attachment_id);
-    Ok(pool().query(&sql, &values).await?.any())
+    Ok(pool().query(build_find_viewable_attachment_query(viewer_id, attachment_id)).await?.any())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use serde_json::{json, Value};
 
-    fn squash(sql: &str) -> String {
-        sql.split_whitespace().collect::<Vec<_>>().join(" ")
+    use hoie_database_client::Update;
+
+    use super::*;
+    use crate::postgres::pool::test_database;
+    use crate::postgres::Param;
+
+    async fn new_user(username: &str) -> String {
+        let users = schema::table("users");
+        let row = pool().first(users.insert(&[("username", username.into())]).returning(["user_id"])).await.unwrap();
+        row.unwrap().text("user_id")
     }
 
+    async fn new_domain(owner: &str, name: &str) -> String {
+        let insert = schema::table("domains").insert(&[("name", name.into()), ("user_id", owner.into())]);
+        pool().first(insert.returning(["domain_id"])).await.unwrap().unwrap().text("domain_id")
+    }
+
+    async fn grant(domain: &str, viewer: &str) {
+        let role = [("domain_id", domain.into()), ("user_id", viewer.into()), ("role", "viewer".into())];
+        pool().insert(schema::table("domain_roles").insert(&role)).await.unwrap();
+    }
+
+    /// A party list as stored: SQL NULL for none.
+    fn parties(list: Value) -> Param {
+        if list.is_null() {
+            Param::Null
+        } else {
+            Param::json(&list)
+        }
+    }
+
+    /// What the predicate and the viewer reads say of rows in a real database.
     #[test]
     fn received_mail_belongs_to_its_envelope_and_headers_only_stand_in() {
-        let sql = squash(&mail_in_domains_condition(2, "m."));
-        assert!(sql.starts_with("(CASE WHEN m.sent THEN EXISTS"));
-        assert!(sql.contains("CASE WHEN m.envelope_to IS NOT NULL THEN CASE WHEN jsonb_typeof(m.envelope_to) = 'array' THEN m.envelope_to ELSE '[]'::jsonb END ELSE"));
-        assert!(sql.contains("= ANY($2::text[])"));
-    }
+        test_database::run(async {
+            if !test_database::ready().await {
+                return;
+            }
+            let mails = schema::table("mails");
+            let owner = new_user("domain-scope-owner").await;
+            let viewer = new_user("domain-scope-viewer").await;
+            let rows = [
+                // (Message-ID, sent, from, to, envelope_to)
+                ("<1>", false, json!(null), json!([{ "address": "ann@Example.ORG" }]), json!(null)),
+                ("<2>", false, json!(null), json!([{ "address": "ann@sub.example.org" }]), json!(null)),
+                ("<3>", true, json!([{ "address": "me@a@example.org" }]), json!([{ "address": "b@other.test" }]), json!(null)),
+                // The envelope decides: the header recipient does not stand in.
+                ("<4>", false, json!(null), json!([{ "address": "ann@example.org" }]), json!([{ "address": "x@other.test" }])),
+                (
+                    "<5>",
+                    false,
+                    json!([{ "address": "x@example.org" }]),
+                    json!([{ "address": "a@other.test" }]),
+                    json!([{ "address": "a@other.test" }, { "address": "b@EXAMPLE.org" }]),
+                ),
+                // A recipient list that is not a list holds no address.
+                ("<6>", false, json!(null), json!({ "address": "ann@example.org" }), json!(null)),
+                // A domain name's `_` is no wildcard.
+                ("<7>", false, json!(null), json!([{ "address": "u@axb.test" }]), json!(null)),
+                ("<8>", false, json!(null), json!([{ "address": "u@A_B.test" }]), json!(null)),
+            ];
+            let mut ids = Vec::new();
+            for (message_id, sent, from, to, envelope) in rows {
+                let attachments = json!([{ "content": { "data": format!("file{message_id}") } }]);
+                let insert = mails
+                    .insert(&[
+                        ("user_id", owner.as_str().into()),
+                        ("message_id", message_id.into()),
+                        ("sent", sent.into()),
+                        ("from_address", parties(from)),
+                        ("to_address", parties(to)),
+                        ("envelope_to", parties(envelope)),
+                        ("attachments", Param::json(&attachments)),
+                        // The key of its empty subject, as a writer stores it.
+                        ("thread_subject_key", schema::thread_subject_key("").into()),
+                    ])
+                    .returning(["mail_id"]);
+                ids.push(pool().first(insert).await.unwrap().unwrap().text("mail_id"));
+            }
+            let in_domains = |domains: &[&str]| {
+                let domains: Vec<String> = domains.iter().map(|d| d.to_string()).collect();
+                let query = Query::table("mails")
+                    .index(INDEX_MAILS_USER_DATE, KeyRange::eq([mails.val("user_id", owner.as_str())]))
+                    .filter(mail_in_domains(&domains))
+                    .columns(["message_id"]);
+                async move {
+                    let rows = pool().rows(query).await.unwrap();
+                    let mut found: Vec<String> = rows.iter().map(|row| row.text("message_id")).collect();
+                    found.sort();
+                    found
+                }
+            };
+            assert_eq!(in_domains(&["example.org"]).await, ["<1>", "<3>", "<5>"]);
+            assert_eq!(in_domains(&["other.test", "sub.example.org"]).await, ["<2>", "<4>", "<5>"]);
+            assert_eq!(in_domains(&["a_b.test"]).await, ["<8>"]);
+            assert!(in_domains(&["ample.org"]).await.is_empty());
+            assert!(in_domains(&[]).await.is_empty());
 
-    #[test]
-    fn literals_refuse_what_is_no_domain_name() {
-        assert_eq!(domains_array_literal(&[]), "ARRAY[]::text[]");
-        assert_eq!(
-            domains_array_literal(&["a.example".to_string(), "b-c.example".to_string()]),
-            "ARRAY['a.example', 'b-c.example']::text[]"
-        );
-        assert!(std::panic::catch_unwind(|| domains_array_literal(&["a'b".to_string()])).is_err());
-    }
+            // A viewer reads the mail of the domains they have a role on,
+            // through its owner.
+            let example = new_domain(&owner, "example.org").await;
+            grant(&new_domain(&owner, "a_b.test").await, &viewer).await;
+            grant(&new_domain(&owner, "other.test").await, &viewer).await;
+            let viewable = |domains: &[&str]| {
+                Some(ViewableMail { owner_id: owner.clone(), domains: domains.iter().map(|d| d.to_string()).collect() })
+            };
+            assert_eq!(find_viewable_mail(&viewer, &ids[0]).await.unwrap(), None);
+            assert_eq!(find_viewable_mail(&viewer, &ids[3]).await.unwrap(), viewable(&["other.test"]));
+            assert_eq!(find_viewable_mail(&viewer, &ids[6]).await.unwrap(), None);
+            assert_eq!(find_viewable_mail(&viewer, &ids[7]).await.unwrap(), viewable(&["a_b.test"]));
+            assert_eq!(find_viewable_mail(&owner, &ids[3]).await.unwrap(), None);
+            // A mail of two of the viewer's domains names both, in order.
+            grant(&example, &viewer).await;
+            assert_eq!(find_viewable_mail(&viewer, &ids[4]).await.unwrap(), viewable(&["example.org", "other.test"]));
 
-    #[test]
-    fn unscoped_queries_are_unchanged() {
-        let (sql, values) = scope_to_domains("SELECT 1 WHERE x".into(), params!["a"], None, "");
-        assert_eq!((sql.as_str(), values.len()), ("SELECT 1 WHERE x", 1));
-        let domains = vec!["d.example".to_string()];
-        let (sql, values) = scope_to_domains("SELECT 1 WHERE x".into(), params!["a"], Some(&domains), "");
-        assert!(sql.contains("ANY($2::text[])"));
-        assert_eq!(values[1], Param::Text("{\"d.example\"}".into()));
+            assert!(can_view_attachment(&viewer, "file<4>").await.unwrap());
+            assert!(can_view_attachment(&viewer, "file<8>").await.unwrap());
+            assert!(!can_view_attachment(&viewer, "file<2>").await.unwrap());
+            assert!(!can_view_attachment(&viewer, "file<7>").await.unwrap());
+            assert!(!can_view_attachment(&owner, "file<4>").await.unwrap());
+
+            // An expunged mail is no one's to view.
+            let expunge = mails.assign(Update::rows(Query::table("mails").key(mails.key([ids[3].as_str()]))), &[("expunged", true.into())]);
+            pool().update(expunge).await.unwrap();
+            assert_eq!(find_viewable_mail(&viewer, &ids[3]).await.unwrap(), None);
+            assert!(!can_view_attachment(&viewer, "file<4>").await.unwrap());
+        })
     }
 }

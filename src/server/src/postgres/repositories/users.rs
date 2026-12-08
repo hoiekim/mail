@@ -1,9 +1,10 @@
 //! The `users` table.
 
 use anyhow::{anyhow, Result};
+use hoie_database_client::{col, now, Delete, KeyRange, Query, Update, PRIMARY};
 
-use crate::params;
-use crate::postgres::{pool, DbError, Param, Row, SOFT_DELETE_CONDITION};
+use crate::postgres::schema::{self, INDEX_USERS_AUTH_SUB, INDEX_USERS_EMAIL_LOWER, INDEX_USERS_USERNAME};
+use crate::postgres::{not_deleted, pool, DbError, Executor, Param, Row};
 use crate::verify_password::hash_password;
 
 /// A row of `users`, registered or not.
@@ -78,23 +79,30 @@ pub struct UserFilter {
     pub email: Option<String>,
 }
 
-/// One live row matching every given column, read as a model.
+/// One live row matching every given column, read as a model. The way in
+/// is the most selective key a column gives: the primary key, then the
+/// username, the subject, and the address without case; every column is
+/// then a filter, the address compared exactly.
 async fn query_one(filters: &[(&str, &str)]) -> Result<Option<UserModel>, DbError> {
-    let mut conditions = Vec::new();
-    let mut values: Vec<Param> = Vec::new();
-    for (column, value) in filters {
-        values.push(Param::from(*value));
-        conditions.push(format!("{column} = ${}", values.len()));
-    }
-    conditions.push(SOFT_DELETE_CONDITION.to_string());
-    values.push(Param::from(1));
-    let sql = format!(
-        "SELECT * FROM users WHERE {} LIMIT ${}",
-        conditions.join(" AND "),
-        values.len()
-    );
-    let result = pool().query(&sql, &values).await?;
-    Ok(result.rows.first().map(UserModel::from_row))
+    let users = schema::table("users");
+    let given = |column: &str| filters.iter().find(|(name, _)| *name == column).map(|(_, value)| *value);
+    let query = if let Some(user_id) = given("user_id") {
+        Query::table("users").key(users.key([user_id]))
+    } else if let Some(username) = given("username") {
+        Query::table("users").index(INDEX_USERS_USERNAME, KeyRange::eq([users.val("username", username)]))
+    } else if let Some(sub) = given("auth_sub") {
+        Query::table("users").index(INDEX_USERS_AUTH_SUB, KeyRange::eq([users.val("auth_sub", sub)]))
+    } else if let Some(email) = given("email") {
+        Query::table("users").index(INDEX_USERS_EMAIL_LOWER, KeyRange::eq([email.to_lowercase()]))
+    } else {
+        Query::table("users").whole()
+    };
+    let query = filters
+        .iter()
+        .fold(query, |query, (column, value)| query.filter(users.eq(column, *value)))
+        .filter(not_deleted())
+        .limit(1);
+    Ok(pool().first(query).await?.as_ref().map(UserModel::from_row))
 }
 
 /// The account matching `filter`, an unfinished sign-up included, or `None`.
@@ -153,40 +161,33 @@ pub async fn write_user(user: WriteUser) -> Result<Option<String>> {
         None => None,
     };
 
-    let mut columns = vec!["username".to_string()];
-    let mut values: Vec<Param> = vec![Param::from(&user.username)];
-    let mut add = |column: &str, value: Param, columns: &mut Vec<String>| {
-        columns.push(column.to_string());
-        values.push(value);
-    };
+    let mut data: Vec<(&str, Param)> = vec![("username", Param::from(&user.username))];
     if let Some(hashed) = hashed {
-        add("password", Param::from(hashed), &mut columns);
+        data.push(("password", Param::from(hashed)));
     }
     if let Some(user_id) = user.user_id.filter(|v| !v.is_empty()) {
-        add("user_id", Param::from(user_id), &mut columns);
+        data.push(("user_id", Param::from(user_id)));
     }
     if let Some(email) = user.email.filter(|v| !v.is_empty()) {
-        add("email", Param::from(email), &mut columns);
+        data.push(("email", Param::from(email)));
     }
     if let Some(version) = user.password_version {
-        add("password_version", Param::from(version), &mut columns);
+        data.push(("password_version", Param::from(version)));
     }
 
-    let placeholders: Vec<String> = (1..=columns.len()).map(|i| format!("${i}")).collect();
-    let mut updates: Vec<String> = columns
-        .iter()
-        .filter(|column| *column != "user_id")
-        .map(|column| format!("{column} = EXCLUDED.{column}"))
-        .collect();
-    updates.push("updated = CURRENT_TIMESTAMP".to_string());
-    let sql = format!(
-        "INSERT INTO users (updated, {}) VALUES (CURRENT_TIMESTAMP, {}) ON CONFLICT (user_id) DO UPDATE SET {} RETURNING *",
-        columns.join(", "),
-        placeholders.join(", "),
-        updates.join(", ")
-    );
-    let result = pool().query(&sql, &values).await?;
-    Ok(result.rows.first().map(|row| row.text("user_id")))
+    let updates: Vec<&str> = data.iter().map(|(column, _)| *column).filter(|column| *column != "user_id").collect();
+    let row = pool()
+        .first(
+            schema::table("users")
+                .insert(&data)
+                .set("updated", now())
+                .on_conflict_update(PRIMARY)
+                .update_excluded(updates)
+                .update("updated", now())
+                .returning_all(),
+        )
+        .await?;
+    Ok(row.map(|row| row.text("user_id")))
 }
 
 /// Rotates a credential and bumps its generation in one UPDATE, so two
@@ -199,13 +200,21 @@ pub async fn rotate_user_password(
     token: Option<&str>,
     expiry: Option<&str>,
 ) -> Result<Option<i64>, DbError> {
-    let result = pool()
-        .query(
-            "UPDATE users SET password = $2, password_version = COALESCE(password_version, 1) + 1, username = $3, token = $4, expiry = $5, updated = CURRENT_TIMESTAMP WHERE user_id = $1 RETURNING password_version",
-            &params![user_id, password_hash, username, token, expiry],
+    let users = schema::table("users");
+    let update = users
+        .assign(
+            Update::table("users").key(users.key([user_id])),
+            &[
+                ("password", password_hash.into()),
+                ("username", username.into()),
+                ("token", token.into()),
+                ("expiry", expiry.into()),
+            ],
         )
-        .await?;
-    Ok(result.rows.first().and_then(|row| row.opt_i64("password_version")))
+        .set("password_version", col("password_version").or_else(1).add(1))
+        .set("updated", now())
+        .returning(["password_version"]);
+    Ok(pool().first(update).await?.and_then(|row| row.opt_i64("password_version")))
 }
 
 /// Sets columns on one row by primary key, stamping `updated`. Returns
@@ -214,19 +223,12 @@ pub async fn update_user_columns(user_id: &str, columns: &[(&str, Param)]) -> Re
     if columns.is_empty() {
         return Ok(false);
     }
-    let mut sets = vec!["updated = CURRENT_TIMESTAMP".to_string()];
-    let mut values: Vec<Param> = Vec::new();
-    for (column, value) in columns {
-        values.push(value.clone());
-        sets.push(format!("{column} = ${}", values.len()));
-    }
-    values.push(Param::from(user_id));
-    let sql = format!(
-        "UPDATE users SET {} WHERE user_id = ${} RETURNING user_id",
-        sets.join(", "),
-        values.len()
-    );
-    Ok(!pool().query(&sql, &values).await?.rows.is_empty())
+    let users = schema::table("users");
+    let update = users
+        .assign(Update::table("users").key(users.key([user_id])), columns)
+        .set("updated", now())
+        .returning(["user_id"]);
+    Ok(pool().update(update).await?.any())
 }
 
 /// Creates the placeholder row a sign-up token is issued against.
@@ -237,21 +239,23 @@ pub async fn insert_pending_user(
     token: &str,
     expiry: &str,
 ) -> Result<(), DbError> {
-    pool()
-        .query(
-            "INSERT INTO users (updated, user_id, username, email, token, expiry) VALUES (CURRENT_TIMESTAMP, $1, $2, $3, $4, $5) RETURNING user_id",
-            &params![user_id, username, email, token, expiry],
-        )
-        .await?;
+    let insert = schema::table("users")
+        .insert(&[
+            ("user_id", user_id.into()),
+            ("username", username.into()),
+            ("email", email.into()),
+            ("token", token.into()),
+            ("expiry", expiry.into()),
+        ])
+        .set("updated", now());
+    pool().insert(insert).await?;
     Ok(())
 }
 
 /// Removes the row outright. Returns whether one was removed.
 pub async fn hard_delete_user(user_id: &str) -> Result<bool, DbError> {
-    let result = pool()
-        .query("DELETE FROM users WHERE user_id = $1 RETURNING user_id", &params![user_id])
-        .await?;
-    Ok(result.any())
+    let users = schema::table("users");
+    Ok(pool().delete(Delete::from("users").key(users.key([user_id]))).await?.any())
 }
 
 /// The IMAP UIDVALIDITY for a user, initialized to the current Unix time on
@@ -272,24 +276,36 @@ pub async fn get_imap_uid_validity(user_id: &str) -> Result<i64> {
 /// sign-on subject and not deleted. At most two: enough to tell "exactly one"
 /// from "more than one".
 pub async fn find_unlinked_users_by_email(email: &str) -> Result<Vec<UserModel>, DbError> {
-    let sql = format!(
-        "SELECT * FROM users WHERE LOWER(email) = LOWER($1) AND auth_sub IS NULL AND password IS NOT NULL AND {SOFT_DELETE_CONDITION} LIMIT 2"
-    );
-    let result = pool().query(&sql, &params![email]).await?;
-    Ok(result.rows.iter().map(UserModel::from_row).collect())
+    let rows = pool()
+        .rows(
+            Query::table("users")
+                .index(INDEX_USERS_EMAIL_LOWER, KeyRange::eq([email.to_lowercase()]))
+                .filter(col("auth_sub").is_null())
+                .filter(col("password").is_not_null())
+                .filter(not_deleted())
+                .limit(2),
+        )
+        .await?;
+    Ok(rows.iter().map(UserModel::from_row).collect())
 }
 
 /// Links an account that is not linked yet. `None` when another sign-in
 /// linked the account, or this subject, first.
 pub async fn link_user_auth_sub(user_id: &str, sub: &str) -> Result<Option<UserModel>, DbError> {
+    let users = schema::table("users");
     let result = pool()
-        .query(
-            "UPDATE users SET auth_sub = $1, updated = CURRENT_TIMESTAMP WHERE user_id = $2 AND auth_sub IS NULL AND is_deleted IS NOT TRUE RETURNING *",
-            &params![sub, user_id],
+        .first(
+            Update::table("users")
+                .key(users.key([user_id]))
+                .filter(col("auth_sub").is_null())
+                .filter(not_deleted())
+                .set("auth_sub", users.val("auth_sub", sub))
+                .set("updated", now())
+                .returning_all(),
         )
         .await;
     match result {
-        Ok(result) => Ok(result.rows.first().map(UserModel::from_row)),
+        Ok(row) => Ok(row.as_ref().map(UserModel::from_row)),
         Err(error) if error.is_unique_violation() => Ok(None),
         Err(error) => Err(error),
     }
@@ -301,13 +317,21 @@ pub async fn link_user_auth_sub(user_id: &str, sub: &str) -> Result<Option<UserM
 pub async fn insert_sso_user(username: &str, email: &str, sub: &str) -> Result<Option<UserModel>, DbError> {
     let secret: [u8; 32] = rand::random();
     let password_hash = hash_password(&hex::encode(secret)).await;
-    let result = pool()
-        .query(
-            "INSERT INTO users (updated, username, password, email, auth_sub) VALUES (CURRENT_TIMESTAMP, $1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING *",
-            &params![username, password_hash, email, sub],
+    let row = pool()
+        .first(
+            schema::table("users")
+                .insert(&[
+                    ("username", username.into()),
+                    ("password", password_hash.into()),
+                    ("email", email.into()),
+                    ("auth_sub", sub.into()),
+                ])
+                .set("updated", now())
+                .on_conflict_do_nothing()
+                .returning_all(),
         )
         .await?;
-    Ok(result.rows.first().map(UserModel::from_row))
+    Ok(row.as_ref().map(UserModel::from_row))
 }
 
 pub async fn update_user_email(user_id: &str, email: &str) -> Result<(), DbError> {
@@ -319,13 +343,13 @@ pub async fn update_user_email(user_id: &str, email: &str) -> Result<(), DbError
 /// mail connection stamped with an older one fails its next check. Returns
 /// `(user_id, username)`, or `None` when no account is linked.
 pub async fn bump_password_version_by_auth_sub(sub: &str) -> Result<Option<(String, String)>, DbError> {
-    let result = pool()
-        .query(
-            "UPDATE users SET password_version = COALESCE(password_version, 1) + 1, updated = CURRENT_TIMESTAMP WHERE auth_sub = $1 RETURNING user_id, username, password_version",
-            &params![sub],
-        )
-        .await?;
-    Ok(result.rows.first().map(|row| (row.text("user_id"), row.text("username"))))
+    let users = schema::table("users");
+    let update = Update::table("users")
+        .index(INDEX_USERS_AUTH_SUB, KeyRange::eq([users.val("auth_sub", sub)]))
+        .set("password_version", col("password_version").or_else(1).add(1))
+        .set("updated", now())
+        .returning(["user_id", "username", "password_version"]);
+    Ok(pool().first(update).await?.map(|row| (row.text("user_id"), row.text("username"))))
 }
 
 #[cfg(test)]

@@ -3,11 +3,13 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
+use hoie_database_client::{col, count, max, val, KeyRange, Query};
 use serde_json::json;
 
 use crate::logger;
 use crate::models::SignedUser;
-use crate::postgres::{pool, Param};
+use crate::postgres::schema::{self, INDEX_MAILS_USER_SENT_UID};
+use crate::postgres::{pool, Executor};
 
 /// How many unread mails a user has, and when the newest mail arrived.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -22,23 +24,28 @@ pub async fn get_unread_notifications(user_ids: &[String]) -> HashMap<String, Ba
     if user_ids.is_empty() {
         return HashMap::new();
     }
-    let placeholders: Vec<String> = (1..=user_ids.len()).map(|i| format!("${i}")).collect();
-    let sql = format!(
-        "
-      SELECT 
-        user_id,
-        COUNT(*) FILTER (WHERE read = FALSE) as unread_count,
-        MAX(date) as latest
-      FROM mails
-      WHERE user_id IN ({}) AND sent = FALSE AND is_spam = FALSE AND expunged = FALSE AND draft = FALSE
-      GROUP BY user_id
-    ",
-        placeholders.join(", ")
-    );
-    let values: Vec<Param> = user_ids.iter().map(Param::from).collect();
-    match pool().query(&sql, &values).await {
-        Ok(result) => result
-            .rows
+    let mails = schema::table("mails");
+    // Each user's mail that is not sent, one range per distinct user: a range
+    // given twice would count its mails twice.
+    let mut users = Vec::new();
+    for user_id in user_ids {
+        let user = mails.value("user_id", user_id);
+        if !users.contains(&user) {
+            users.push(user);
+        }
+    }
+    let ranges = users.into_iter().map(|user| KeyRange::eq([val(user), val(false)]));
+    let query = Query::table("mails")
+        .index_ranges(INDEX_MAILS_USER_SENT_UID, ranges)
+        .filter(col("is_spam").eq(false))
+        .filter(col("expunged").eq(false))
+        .filter(col("draft").eq(false))
+        .group_by([col("user_id")])
+        .select("user_id", col("user_id"))
+        .select("unread_count", count().filter(col("read").eq(false)))
+        .select("latest", max(col("date")));
+    match pool().rows(query).await {
+        Ok(rows) => rows
             .iter()
             .map(|row| {
                 (row.text("user_id"), BadgeCount { count: row.i64("unread_count"), latest: row.opt_time("latest") })

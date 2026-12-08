@@ -1,9 +1,14 @@
-//! Golden tests: what the repositories build, issue and return, against the
-//! fixtures in `tests/golden/storage/`, which are edited by hand.
+//! Golden tests: what the pure functions compute and what the repositories
+//! return, against the fixtures in `tests/golden/storage/`, which are edited
+//! by hand.
 //!
-//! `builders.json` holds the output of the pure functions; `traces.json`
-//! holds, for each repository function and branch, the statements it issues
-//! in order and what it returns when the pool answers from a script.
+//! `builders.json` holds the output of the pure functions (views, mapping and
+//! pivot decisions, models, sizes). `traces.json` holds, for each repository
+//! function and branch, the answers a scripted pool gives the statements the
+//! function issues in turn, and what the function returns. Only the outcome
+//! is compared: which statements a function issues is the port's own
+//! business, and the real database checks what they do
+//! (`tests/storage_differential.rs`).
 
 use std::collections::BTreeSet;
 
@@ -13,15 +18,13 @@ use super::core::{
     delete_mail, get_mail_by_id, get_mail_by_message_id, mark_mail_read, mark_mail_saved, mark_mail_spam,
     record_mappings, save_mail, sync_mapped_pivots_for_row, update_rfc822_size, Placement, SaveMailInput,
 };
-use super::core_query::{build_mail_exists_query, build_mark_mail_spam_query};
 use super::counters::*;
 use super::mapping_decisions::{decide_mapping_writes, MappingScope, MappingWrite, MappingWriteInput};
 use super::model::*;
 use super::pivot_decisions::{decide_mapped_pivots, STARRED_MAILBOX, TRASH_MAILBOX};
 use super::rfc822_size::{compute_full_message_size, MailForSize, ATTACHMENT_FOLDER_OVERRIDE};
-use super::set_flags_query::build_set_mail_flags_queries;
 use super::table::script::with_script;
-use super::table::{CompareOp, Filter, PreparedQuery, Record, Rows, SelectFilter, SetValue, Table};
+use super::table::{CompareOp, Filter, Record, Rows, SelectFilter, SetValue, Table};
 use super::views::*;
 use crate::js;
 use crate::postgres::repositories::mailboxes::*;
@@ -76,10 +79,6 @@ fn param(value: &Value) -> Param {
     }
 }
 
-fn params_of(values: &Value) -> Vec<Param> {
-    values.as_array().expect("values is a list").iter().map(param).collect()
-}
-
 fn is_uuid(text: &str) -> bool {
     let bytes = text.as_bytes();
     bytes.len() == 36
@@ -110,13 +109,6 @@ impl Normalizer {
         }
     }
 
-    fn param(&self, value: &Param) -> Param {
-        match value {
-            Param::Text(text) => Param::Text(self.text(text)),
-            other => other.clone(),
-        }
-    }
-
     fn json(&self, value: &Value) -> Value {
         match value {
             Value::String(text) => Value::String(self.text(text)),
@@ -129,89 +121,24 @@ impl Normalizer {
     }
 }
 
-fn assert_query(label: &str, actual: &PreparedQuery, expected: &Value) {
-    assert_eq!(actual.sql, expected["sql"].as_str().unwrap(), "{label}: sql");
-    assert_eq!(actual.values, params_of(&expected["values"]), "{label}: values");
-}
-
 // ---------------------------------------------------------------------------
 // builders.json
 // ---------------------------------------------------------------------------
 
 #[test]
-fn statement_builders_emit_the_same_sql_and_values() {
-    let fixture = builders();
-    let cases = list(&fixture, "statements");
-    assert!(cases.len() >= 30);
-    for case in cases {
-        let args = &case["args"];
-        let user_id = text(args, "user_id");
-        let name = case["fn"].as_str().unwrap();
-        let query = match name {
-            "buildDomainUidQuery" => build_domain_uid_query(user_id, flag(args, "sent")),
-            "buildDomainUidNextQuery" => build_domain_uid_next_query(user_id, flag(args, "sent")),
-            "buildAccountUidQuery" => build_account_uid_query(user_id, text(args, "account"), flag(args, "sent")),
-            "buildAccountUidNextQuery" => {
-                build_account_uid_next_query(user_id, text(args, "account"), flag(args, "sent"))
-            }
-            "buildMailboxUidQuery" => build_mailbox_uid_query(user_id, text(args, "mailbox")),
-            "buildMailboxUidNextQuery" => build_mailbox_uid_next_query(user_id, text(args, "mailbox")),
-            "buildWriteMailboxUidQuery" => {
-                build_write_mailbox_uid_query(user_id, text(args, "mailbox"), text(args, "mail_id"), integer(args, "uid"))
-            }
-            "buildModseqQuery" => build_modseq_query(user_id),
-            "buildMarkMailSpamQuery" => {
-                build_mark_mail_spam_query(user_id, text(args, "mail_id"), flag(args, "is_spam"), integer(args, "modseq"))
-            }
-            "buildMailExistsQuery" => build_mail_exists_query(user_id, text(args, "mail_id")),
-            other => panic!("no Rust builder for {other}"),
-        };
-        assert_query(&format!("{name} {args}"), &query, case);
-    }
-}
-
-#[test]
-fn set_flags_queries_match_for_every_branch() {
-    let fixture = builders();
-    let cases = list(&fixture, "setFlags");
-    assert_eq!(cases.len(), 64);
-    for case in cases {
-        let args = &case["args"];
-        let queries = build_set_mail_flags_queries(
-            text(args, "user_id"),
-            opt_text(args, "mailbox"),
-            flag(args, "sent"),
-            integer(args, "start"),
-            integer(args, "end"),
-            flag(args, "useUid"),
-            text(args, "setClause"),
-            flag(args, "conditional"),
-            None,
-        );
-        assert_eq!(queries.select_sql, case["selectSql"].as_str().unwrap(), "selectSql {args}");
-        assert_eq!(queries.matched_uid_sql, case["matchedUidSql"].as_str().unwrap(), "matchedUidSql {args}");
-        assert_eq!(queries.update_sql, case["updateSql"].as_str().unwrap(), "updateSql {args}");
-        assert_eq!(queries.base_values, params_of(&case["baseValues"]), "baseValues {args}");
-    }
-}
-
-#[test]
 fn view_rules_match_for_every_mailbox_name() {
     let fixture = builders();
     let cases = list(&fixture, "views");
-    assert!(cases.len() >= 80);
+    assert_eq!(cases.len(), 42);
     for case in cases {
         let mailbox = opt_text(case, "mailbox");
         let sent = flag(case, "sent");
-        let prefix = text(case, "prefix");
         assert_eq!(is_utility_view(mailbox), flag(case, "isUtilityView"), "isUtilityView {case}");
         assert_eq!(uses_domain_uid_space(mailbox), flag(case, "usesDomainUidSpace"), "usesDomainUidSpace {case}");
         assert_eq!(is_inbox_tree(mailbox, sent), flag(case, "isInboxTree"), "isInboxTree {case}");
         let filter: Vec<Value> =
             membership_filter(mailbox, sent).into_iter().map(|(column, value)| json!([column, value])).collect();
         assert_eq!(Value::Array(filter), case["filter"], "membershipFilter {case}");
-        assert_eq!(membership_expression(mailbox, sent, prefix, None), text(case, "expression"), "expression {case}");
-        assert_eq!(membership_condition(mailbox, sent, prefix, None), text(case, "condition"), "condition {case}");
     }
     for case in list(&fixture, "destinations") {
         assert_eq!(
@@ -439,6 +366,7 @@ impl From<ModelValidationError> for Thrown {
 
 type Outcome = Result<Value, Thrown>;
 
+#[allow(clippy::result_large_err)] // Scripted answers: `DbError` is as large as it is.
 fn scripted(responses: &Value) -> Vec<DbResult<Rows>> {
     responses
         .as_array()
@@ -808,7 +736,7 @@ async fn call(name: &str, args: &Value) -> Outcome {
 }
 
 #[tokio::test]
-async fn repository_functions_issue_the_same_statements_and_return_the_same_results() {
+async fn repository_functions_answer_a_scripted_pool_as_recorded() {
     let fixture: Value = serde_json::from_str(TRACES).expect("traces.json is JSON");
     let _attachments = AttachmentsOnDisk::new(&fixture);
     let normalizer = Normalizer {
@@ -821,37 +749,7 @@ async fn repository_functions_issue_the_same_statements_and_return_the_same_resu
     let mut failures: Vec<String> = Vec::new();
     for case in cases {
         let name = text(case, "name");
-        let (outcome, trace) = with_script(scripted(&case["responses"]), call(text(case, "fn"), &case["args"])).await;
-
-        let expected_trace = list(case, "trace");
-        if trace.len() != expected_trace.len() {
-            failures.push(format!(
-                "{name}: issued {} statements, expected {}:\n{:#?}",
-                trace.len(),
-                expected_trace.len(),
-                trace.iter().map(|query| &query.sql).collect::<Vec<_>>()
-            ));
-            continue;
-        }
-        for (at, (actual, expected)) in trace.iter().zip(expected_trace).enumerate() {
-            if actual.sql != text(expected, "sql") {
-                failures.push(format!(
-                    "{name}: statement {} sql\n  actual:   {:?}\n  expected: {:?}",
-                    at + 1,
-                    actual.sql,
-                    text(expected, "sql")
-                ));
-            }
-            let values: Vec<Param> = actual.values.iter().map(|value| normalizer.param(value)).collect();
-            if values != params_of(&expected["values"]) {
-                failures.push(format!(
-                    "{name}: statement {} values\n  actual:   {:?}\n  expected: {:?}",
-                    at + 1,
-                    values,
-                    params_of(&expected["values"])
-                ));
-            }
-        }
+        let (outcome, _) = with_script(scripted(&case["responses"]), call(text(case, "fn"), &case["args"])).await;
 
         let expected = &case["result"];
         match (&outcome, expected.get("ok"), expected.get("threw")) {

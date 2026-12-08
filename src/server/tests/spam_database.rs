@@ -1,19 +1,18 @@
-//! The spam tables against a real PostgreSQL: training upserts, word counts,
+//! The spam tables against a real database: training upserts, word counts,
 //! the allowlist with its wildcard, case and ceiling rules, and the stages
 //! recorded in `tests/golden/spam/crosscheck.json`, which is edited by hand.
 //!
-//! These run when `MAIL_TEST_POSTGRES=1` and report themselves skipped
-//! otherwise:
+//! These run when `TEST_DATABASE_URL` names the database server's
+//! administrator, and report themselves skipped otherwise:
 //!
 //! ```bash
-//! MAIL_TEST_POSTGRES=1 cargo test --manifest-path src/server/Cargo.toml --test spam_database
+//! TEST_DATABASE_URL='database://:admin@127.0.0.1:5454' cargo test --manifest-path src/server/Cargo.toml --test spam_database
 //! ```
 //!
-//! The server is `MAIL_TEST_POSTGRES_HOST`, `_PORT`, `_USER`, `_PASSWORD`
-//! (default `postgres:postgres@127.0.0.1:5432`). A database named
-//! `mail_spam_rs_<pid>_<time>` is created with the tables from `schema.json`
-//! and dropped when the test process exits. `MAIL_TEST_POSTGRES_DATABASE`
-//! names an existing database to use instead; that one is left in place.
+//! A database named `mail_spam_<pid>_<random>` is created with the server's
+//! schema and dropped when the test process exits.
+
+mod common;
 
 use std::future::Future;
 use std::sync::{LazyLock, OnceLock};
@@ -22,7 +21,8 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::runtime::Runtime;
 
-use mail_server::params;
+use common::database::{TestDatabase, SKIPPED};
+use hoie_database_client::{val, Insert, KeyRange, Query};
 use mail_server::postgres::repositories::spam_allowlists::{
     add_allowlist_entry, get_allowlist_for_user, is_allowlisted, remove_allowlist_entry,
     remove_allowlist_entry_by_id, AddAllowlistEntryResult, ALLOWLIST_COUNT_MAX, ALLOWLIST_PATTERN_MAX_BYTES,
@@ -31,8 +31,8 @@ use mail_server::postgres::repositories::spam_training::{
     clear_classifier_data, get_all_training_for_user, get_classifier_doc_counts, get_word_counts,
     train_classifier, DocCounts, WordCounts,
 };
-use mail_server::postgres::schema::schema;
-use mail_server::postgres::{pool, Pool, PoolOptions};
+use mail_server::postgres::schema::{self, INDEX_SPAM_TRAINING_USER_WORD};
+use mail_server::postgres::{pool, Executor};
 use mail_server::spam::classifier::{classify_email, extract_tokens, train_with_email};
 use mail_server::spam::service::check_spam;
 use mail_server::spam::types::{EmailContext, FlaggedBy};
@@ -43,97 +43,20 @@ static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
     tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("a runtime")
 });
 
-fn setting(name: &str, default: &str) -> String {
-    std::env::var(format!("MAIL_TEST_POSTGRES_{name}")).unwrap_or_else(|_| default.to_string())
-}
-
-fn pool_for(database: &str) -> Pool {
-    Pool::new(PoolOptions {
-        host: setting("HOST", "127.0.0.1"),
-        port: setting("PORT", "5432").parse().expect("a port"),
-        user: setting("USER", "postgres"),
-        password: Some(setting("PASSWORD", "postgres")),
-        database: database.to_string(),
-        max: 1,
-        connection_timeout: Duration::from_secs(5),
-        statement_timeout: Duration::from_secs(30),
-        query_timeout: Duration::from_secs(30),
-    })
-}
-
-/// The database this process created, for the exit handler to drop.
-static CREATED: OnceLock<String> = OnceLock::new();
-
-extern "C" {
-    fn atexit(callback: extern "C" fn()) -> std::os::raw::c_int;
-}
-
-/// Drops the database this process created. It runs as the process exits,
-/// on a thread and runtime of its own: the test runtime's are winding down.
-extern "C" fn drop_created_database() {
-    let Some(name) = CREATED.get() else { return };
-    let dropped = std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
-        runtime.block_on(async {
-            let admin = pool_for("postgres");
-            let result = admin.query(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"), &[]).await;
-            admin.end();
-            result.map(|_| ())
-        })
-    })
-    .join();
-    if !matches!(dropped, Ok(Ok(()))) {
-        eprintln!("could not drop the test database {name}; drop it by hand");
-    }
-}
-
 /// The database the tests run on, set up once; `None` when they are not enabled.
 fn database() -> Option<&'static str> {
     static DATABASE: OnceLock<Option<String>> = OnceLock::new();
     DATABASE
         .get_or_init(|| {
-            if std::env::var("MAIL_TEST_POSTGRES").as_deref() != Ok("1") {
-                return None;
-            }
-            let name = match std::env::var("MAIL_TEST_POSTGRES_DATABASE") {
-                Ok(existing) => existing,
-                Err(_) => {
-                    let name = format!("mail_spam_rs_{}_{}", std::process::id(), mail_server::js::now_ms());
-                    RUNTIME.block_on(async {
-                        let admin = pool_for("postgres");
-                        admin
-                            .query(&format!("CREATE DATABASE {name}"), &[])
-                            .await
-                            .expect("the database is created");
-                        admin.end();
-                    });
-                    CREATED.set(name.clone()).expect("set once");
-                    // SAFETY: registers a plain function with the C runtime.
-                    unsafe { atexit(drop_created_database) };
-                    name
-                }
-            };
-
-            // The process-wide pool reads these on first use, which is below.
-            std::env::set_var("POSTGRES_HOST", setting("HOST", "127.0.0.1"));
-            std::env::set_var("POSTGRES_PORT", setting("PORT", "5432"));
-            std::env::set_var("POSTGRES_USER", setting("USER", "postgres"));
-            std::env::set_var("POSTGRES_PASSWORD", setting("PASSWORD", "postgres"));
-            std::env::set_var("POSTGRES_DATABASE", &name);
-            // One test trains a word the column cannot hold; its error log is expected.
-            std::env::set_var("LOG_LEVEL", "error");
-
             RUNTIME.block_on(async {
-                for table in ["users", "spam_allowlist", "spam_training"] {
-                    let spec = schema()
-                        .tables
-                        .iter()
-                        .find(|spec| spec.name == table)
-                        .expect("the table is in schema.json");
-                    pool().query(&spec.create_sql, &[]).await.expect("the table is created");
-                }
-            });
-            Some(name)
+                let database = TestDatabase::create("mail_spam").await?;
+                database.drop_at_exit();
+                database.install();
+                // One test trains a word the column cannot hold; its error log is expected.
+                std::env::set_var("LOG_LEVEL", "error");
+                common::database::migrate().await;
+                Some(database.name)
+            })
         })
         .as_deref()
 }
@@ -141,7 +64,7 @@ fn database() -> Option<&'static str> {
 /// Runs a test against the database, or reports it skipped.
 fn with_database<F: Future<Output = ()>>(test: impl FnOnce() -> F) {
     if database().is_none() {
-        eprintln!("skipped: set MAIL_TEST_POSTGRES=1 to run against PostgreSQL");
+        eprintln!("{SKIPPED}");
         return;
     }
     RUNTIME.block_on(test());
@@ -150,27 +73,30 @@ fn with_database<F: Future<Output = ()>>(test: impl FnOnce() -> F) {
 /// A new row in `users`; every test works on users of its own.
 async fn new_user() -> String {
     let username = format!("spam-test-{}", uuid::Uuid::new_v4());
-    let result = pool()
-        .query("INSERT INTO users (username) VALUES ($1) RETURNING user_id", &params![username])
+    let row = pool()
+        .first(schema::table("users").insert(&[("username", username.into())]).returning(["user_id"]))
         .await
         .expect("the user is created");
-    result.rows[0].text("user_id")
+    row.expect("the new row").text("user_id")
 }
 
 fn words(list: &[&str]) -> Vec<String> {
     list.iter().map(|word| word.to_string()).collect()
 }
 
-/// `(word, spam_count, ham_count)` of every training row, by word.
+/// `(word, spam_count, ham_count)` of every training row, by word: the
+/// index's order, which compares bytes as `COLLATE "C"` did.
 async fn training_rows(user_id: &str) -> Vec<(String, i64, i64)> {
-    let result = pool()
-        .query(
-            "SELECT word, spam_count, ham_count FROM spam_training WHERE user_id = $1 ORDER BY word COLLATE \"C\"",
-            &params![user_id],
+    let training = schema::table("spam_training");
+    let rows = pool()
+        .rows(
+            Query::table("spam_training")
+                .index(INDEX_SPAM_TRAINING_USER_WORD, KeyRange::eq([training.val("user_id", user_id)]))
+                .columns(["word", "spam_count", "ham_count"]),
         )
         .await
         .expect("the rows are read");
-    result.rows.iter().map(|row| (row.text("word"), row.i64("spam_count"), row.i64("ham_count"))).collect()
+    rows.iter().map(|row| (row.text("word"), row.i64("spam_count"), row.i64("ham_count"))).collect()
 }
 
 fn row(word: &str, spam_count: i64, ham_count: i64) -> (String, i64, i64) {
@@ -179,7 +105,7 @@ fn row(word: &str, spam_count: i64, ham_count: i64) -> (String, i64, i64) {
 
 async fn insert_pattern(user_id: &str, pattern: &str) {
     pool()
-        .query("INSERT INTO spam_allowlist (user_id, pattern) VALUES ($1, $2)", &params![user_id, pattern])
+        .insert(schema::table("spam_allowlist").insert(&[("user_id", user_id.into()), ("pattern", pattern.into())]))
         .await
         .expect("the pattern is inserted");
 }
@@ -482,13 +408,12 @@ fn add_refuses_a_pattern_over_the_byte_ceiling() {
 fn add_stops_at_the_row_ceiling_and_still_reports_an_existing_entry() {
     with_database(|| async {
         let user = new_user().await;
-        pool()
-            .query(
-                "INSERT INTO spam_allowlist (user_id, pattern) SELECT $1::uuid, 'bulk' || n || '@example.com' FROM generate_series(1, $2::int) AS n",
-                &params![user.as_str(), ALLOWLIST_COUNT_MAX - 1],
-            )
-            .await
-            .unwrap();
+        let owner = schema::table("spam_allowlist").val("user_id", user.as_str());
+        let bulk = (1..ALLOWLIST_COUNT_MAX).fold(
+            Insert::into("spam_allowlist").columns(["user_id", "pattern"]),
+            |insert, n| insert.values([owner.clone(), val(format!("bulk{n}@example.com"))]),
+        );
+        pool().insert(bulk).await.unwrap();
 
         // The last free row is granted, the next one refused.
         created(add_allowlist_entry(&user, "last@example.com").await.unwrap());

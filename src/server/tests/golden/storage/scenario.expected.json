@@ -625,7 +625,7 @@
    "threw": {
     "code": "23505",
     "constraint": "mail_mailbox_uid_user_id_mailbox_uid_key",
-    "message": "duplicate key value violates unique constraint \"mail_mailbox_uid_user_id_mailbox_uid_key\""
+    "message": "a row of \"mail_mailbox_uid\" with this key already exists"
    }
   },
   {
@@ -633,9 +633,9 @@
    "op": "saveMail",
    "as": "m.baddate",
    "threw": {
-    "code": "22007",
+    "code": "22P02",
     "constraint": null,
-    "message": "invalid input syntax for type timestamp with time zone: \"not a date\""
+    "message": "column \"date\" of \"mails\": not a timestamp: \"not a date\""
    }
   },
   {
@@ -645,7 +645,7 @@
    "threw": {
     "code": "22P02",
     "constraint": null,
-    "message": "invalid input syntax for type uuid: \"not-a-uuid\""
+    "message": "not a uuid: \"not-a-uuid\""
    }
   },
   {
@@ -655,7 +655,7 @@
    "threw": {
     "code": "23503",
     "constraint": "mails_user_id_fkey",
-    "message": "insert or update on table \"mails\" violates foreign key constraint \"mails_user_id_fkey\""
+    "message": "a row of \"mails\" points at a row of \"users\" that does not exist"
    }
   },
   {
@@ -665,7 +665,7 @@
    "threw": {
     "code": "22P02",
     "constraint": null,
-    "message": "invalid input syntax for type integer: \"2.5\""
+    "message": "column \"spam_score\" of \"mails\": expected int, got float"
    }
   },
   {
@@ -947,7 +947,7 @@
    "threw": {
     "code": "22P02",
     "constraint": null,
-    "message": "invalid input syntax for type uuid: \"not-a-uuid\""
+    "message": "not a uuid: \"not-a-uuid\""
    }
   },
   {
@@ -1349,7 +1349,7 @@
    "threw": {
     "code": "22P02",
     "constraint": null,
-    "message": "invalid input syntax for type uuid: \"not-a-uuid\""
+    "message": "not a uuid: \"not-a-uuid\""
    }
   },
   {
@@ -1470,7 +1470,7 @@
    "threw": {
     "code": "22P02",
     "constraint": null,
-    "message": "invalid input syntax for type uuid: \"not-a-uuid\""
+    "message": "not a uuid: \"not-a-uuid\""
    }
   },
   {
@@ -2085,7 +2085,7 @@
    "threw": {
     "code": "23503",
     "constraint": "mail_mailbox_uid_mail_id_fkey",
-    "message": "insert or update on table \"mail_mailbox_uid\" violates foreign key constraint \"mail_mailbox_uid_mail_id_fkey\""
+    "message": "a row of \"mail_mailbox_uid\" points at a row of \"mails\" that does not exist"
    }
   },
   {
@@ -2107,7 +2107,7 @@
    "threw": {
     "code": "23505",
     "constraint": "mail_mailbox_uid_user_id_mailbox_uid_key",
-    "message": "duplicate key value violates unique constraint \"mail_mailbox_uid_user_id_mailbox_uid_key\""
+    "message": "a row of \"mail_mailbox_uid\" with this key already exists"
    }
   },
   {
@@ -2117,7 +2117,7 @@
    "threw": {
     "code": "23503",
     "constraint": "mail_mailbox_uid_mail_id_fkey",
-    "message": "insert or update on table \"mail_mailbox_uid\" violates foreign key constraint \"mail_mailbox_uid_mail_id_fkey\""
+    "message": "a row of \"mail_mailbox_uid\" points at a row of \"mails\" that does not exist"
    }
   },
   {
@@ -2145,7 +2145,7 @@
    "threw": {
     "code": "23505",
     "constraint": "mail_mailbox_uid_user_id_mailbox_uid_key",
-    "message": "duplicate key value violates unique constraint \"mail_mailbox_uid_user_id_mailbox_uid_key\""
+    "message": "a row of \"mail_mailbox_uid\" with this key already exists"
    }
   },
   {
@@ -2191,7 +2191,7 @@
    "threw": {
     "code": "22P02",
     "constraint": null,
-    "message": "invalid input syntax for type uuid: \"not-a-uuid\""
+    "message": "not a uuid: \"not-a-uuid\""
    }
   },
   {
@@ -2947,7 +2947,7 @@
    "threw": {
     "code": "23503",
     "constraint": "mailboxes_parent_id_fkey",
-    "message": "insert or update on table \"mailboxes\" violates foreign key constraint \"mailboxes_parent_id_fkey\""
+    "message": "a row of \"mailboxes\" points at a row of \"mailboxes\" that does not exist"
    }
   },
   {
@@ -2976,7 +2976,7 @@
    "threw": {
     "code": "23503",
     "constraint": "mailboxes_user_id_fkey",
-    "message": "insert or update on table \"mailboxes\" violates foreign key constraint \"mailboxes_user_id_fkey\""
+    "message": "a row of \"mailboxes\" points at a row of \"users\" that does not exist"
    }
   },
   {
@@ -3733,8 +3733,7 @@
     "text_line_count": null,
     "html_line_count": null,
     "in_reply_to": null,
-    "reference_ids": null,
-    "search_vector": "'admin@example.com':6 'hello':4 'other@example.org':8 'quarter':1 'report':2 'world':5 'ünïcode':3"
+    "reference_ids": null
    },
    {
     "mail_id": "mail(a0000000-0000-4000-8000-000000000001 <appended-drafts@example.com>)",
@@ -3774,8 +3773,7 @@
     "text_line_count": null,
     "html_line_count": null,
     "in_reply_to": null,
-    "reference_ids": null,
-    "search_vector": "'draft':1 'unfinish':2"
+    "reference_ids": null
    },
    {
     "mail_id": "mail(a0000000-0000-4000-8000-000000000001 <appended-inbox@example.com>)",
@@ -3815,8 +3813,7 @@
     "text_line_count": null,
     "html_line_count": null,
     "in_reply_to": null,
-    "reference_ids": null,
-    "search_vector": "'append':1 'bodi':2"
+    "reference_ids": null
    },
    {
     "mail_id": "mail(a0000000-0000-4000-8000-000000000001 <appended-junk@example.com>)",
@@ -3856,8 +3853,7 @@
     "text_line_count": null,
     "html_line_count": null,
     "in_reply_to": null,
-    "reference_ids": null,
-    "search_vector": "'junk':1 'spam':2"
+    "reference_ids": null
    },
    {
     "mail_id": "mail(a0000000-0000-4000-8000-000000000001 <dup-domain-uid@example.com>)",
@@ -3897,8 +3893,7 @@
     "text_line_count": null,
     "html_line_count": null,
     "in_reply_to": null,
-    "reference_ids": null,
-    "search_vector": ""
+    "reference_ids": null
    },
    {
     "mail_id": "mail(a0000000-0000-4000-8000-000000000001 <dup-mailbox-uid@example.com>)",
@@ -3942,8 +3937,7 @@
     "text_line_count": null,
     "html_line_count": null,
     "in_reply_to": null,
-    "reference_ids": null,
-    "search_vector": ""
+    "reference_ids": null
    },
    {
     "mail_id": "mail(a0000000-0000-4000-8000-000000000001 <fanout@example.com>)",
@@ -4005,8 +3999,7 @@
     "text_line_count": null,
     "html_line_count": null,
     "in_reply_to": null,
-    "reference_ids": null,
-    "search_vector": "'account':3 'list@example.org':6,7 'messag':5 'two':2"
+    "reference_ids": null
    },
    {
     "mail_id": "mail(a0000000-0000-4000-8000-000000000001 <full@example.com>)",
@@ -4108,8 +4101,7 @@
     "reference_ids": [
      "<root@example.com>",
      "<parent@example.com>"
-    ],
-    "search_vector": "'admin@example.com':9 'hello':4 'name':7 'other@example.org':11 'quarter':1 'report':2 'sender':6 'sender@example.com':8 'world':5 'ünïcode':3"
+    ]
    },
    {
     "mail_id": "mail(a0000000-0000-4000-8000-000000000001 <minimal@example.com>)",
@@ -4149,8 +4141,7 @@
     "text_line_count": null,
     "html_line_count": null,
     "in_reply_to": null,
-    "reference_ids": null,
-    "search_vector": ""
+    "reference_ids": null
    },
    {
     "mail_id": "mail(a0000000-0000-4000-8000-000000000001 <no-envelope@example.com>)",
@@ -4190,8 +4181,7 @@
     "text_line_count": null,
     "html_line_count": null,
     "in_reply_to": null,
-    "reference_ids": null,
-    "search_vector": ""
+    "reference_ids": null
    },
    {
     "mail_id": "mail(a0000000-0000-4000-8000-000000000001 <self@example.com>)",
@@ -4250,8 +4240,7 @@
     "text_line_count": null,
     "html_line_count": null,
     "in_reply_to": null,
-    "reference_ids": null,
-    "search_vector": "'admin@example.com':5,6 'note':1 'rememb':4 'self':3"
+    "reference_ids": null
    },
    {
     "mail_id": "mail(a0000000-0000-4000-8000-000000000001 <sent-1@example.com>)",
@@ -4318,8 +4307,7 @@
      "<root@example.com>",
      "<parent@example.com>",
      "<full@example.com>"
-    ],
-    "search_vector": "'admin':5 'admin@example.com':6 'quarter':2 're':1 'report':3 'sender@example.com':7 'thank':4"
+    ]
    },
    {
     "mail_id": "mail(a0000000-0000-4000-8000-000000000001 <spam@example.com>)",
@@ -4374,8 +4362,7 @@
     "text_line_count": null,
     "html_line_count": null,
     "in_reply_to": null,
-    "reference_ids": null,
-    "search_vector": "'admin@example.com':4 'winner@spam.example':3 'won':2"
+    "reference_ids": null
    },
    {
     "mail_id": "mail(a0000000-0000-4000-8000-000000000001 <text-only@example.com>)",
@@ -4428,8 +4415,7 @@
     "text_line_count": null,
     "html_line_count": null,
     "in_reply_to": null,
-    "reference_ids": null,
-    "search_vector": "'a@example.com':8 'admin@example.com':9 'line':6 'plain':1 'text':3 'two':5"
+    "reference_ids": null
    },
    {
     "mail_id": "mail(a0000000-0000-4000-8000-000000000001 fedcba9876543210.copy@server)",
@@ -4469,8 +4455,7 @@
     "text_line_count": null,
     "html_line_count": null,
     "in_reply_to": null,
-    "reference_ids": null,
-    "search_vector": "'copi':2 'star':1 'x':3"
+    "reference_ids": null
    },
    {
     "mail_id": "mail(a0000000-0000-4000-8000-000000000002 <conc-0@example.com>)",
@@ -4514,8 +4499,7 @@
     "text_line_count": null,
     "html_line_count": null,
     "in_reply_to": null,
-    "reference_ids": null,
-    "search_vector": "'concurr':1 'deliveri':2 'one':3 'sever':5"
+    "reference_ids": null
    },
    {
     "mail_id": "mail(a0000000-0000-4000-8000-000000000002 <conc-1@example.com>)",
@@ -4559,8 +4543,7 @@
     "text_line_count": null,
     "html_line_count": null,
     "in_reply_to": null,
-    "reference_ids": null,
-    "search_vector": "'concurr':1 'deliveri':2 'one':3 'sever':5"
+    "reference_ids": null
    },
    {
     "mail_id": "mail(a0000000-0000-4000-8000-000000000002 <conc-2@example.com>)",
@@ -4604,8 +4587,7 @@
     "text_line_count": null,
     "html_line_count": null,
     "in_reply_to": null,
-    "reference_ids": null,
-    "search_vector": "'concurr':1 'deliveri':2 'one':3 'sever':5"
+    "reference_ids": null
    },
    {
     "mail_id": "mail(a0000000-0000-4000-8000-000000000002 <conc-3@example.com>)",
@@ -4649,8 +4631,7 @@
     "text_line_count": null,
     "html_line_count": null,
     "in_reply_to": null,
-    "reference_ids": null,
-    "search_vector": "'concurr':1 'deliveri':2 'one':3 'sever':5"
+    "reference_ids": null
    },
    {
     "mail_id": "mail(a0000000-0000-4000-8000-000000000002 <conc-4@example.com>)",
@@ -4694,8 +4675,7 @@
     "text_line_count": null,
     "html_line_count": null,
     "in_reply_to": null,
-    "reference_ids": null,
-    "search_vector": "'concurr':1 'deliveri':2 'one':3 'sever':5"
+    "reference_ids": null
    },
    {
     "mail_id": "mail(a0000000-0000-4000-8000-000000000002 <conc-5@example.com>)",
@@ -4739,8 +4719,7 @@
     "text_line_count": null,
     "html_line_count": null,
     "in_reply_to": null,
-    "reference_ids": null,
-    "search_vector": "'concurr':1 'deliveri':2 'one':3 'sever':5"
+    "reference_ids": null
    },
    {
     "mail_id": "mail(a0000000-0000-4000-8000-000000000002 <conc-6@example.com>)",
@@ -4784,8 +4763,7 @@
     "text_line_count": null,
     "html_line_count": null,
     "in_reply_to": null,
-    "reference_ids": null,
-    "search_vector": "'concurr':1 'deliveri':2 'one':3 'sever':5"
+    "reference_ids": null
    },
    {
     "mail_id": "mail(a0000000-0000-4000-8000-000000000002 <conc-7@example.com>)",
@@ -4829,8 +4807,7 @@
     "text_line_count": null,
     "html_line_count": null,
     "in_reply_to": null,
-    "reference_ids": null,
-    "search_vector": "'concurr':1 'deliveri':2 'one':3 'sever':5"
+    "reference_ids": null
    },
    {
     "mail_id": "mail(a0000000-0000-4000-8000-000000000002 <fanout@example.com>)",
@@ -4882,8 +4859,7 @@
     "text_line_count": null,
     "html_line_count": null,
     "in_reply_to": null,
-    "reference_ids": null,
-    "search_vector": "'account':3 'list@example.org':6,7 'messag':5 'two':2"
+    "reference_ids": null
    },
    {
     "mail_id": "mail(a0000000-0000-4000-8000-000000000002 <race-1@example.com>)",
@@ -4923,8 +4899,7 @@
     "text_line_count": null,
     "html_line_count": null,
     "in_reply_to": null,
-    "reference_ids": null,
-    "search_vector": "'deliveri':2 'messag':5 'race':1"
+    "reference_ids": null
    },
    {
     "mail_id": "mail(a0000000-0000-4000-8000-000000000003 <legacy-1@old>)",
@@ -4964,8 +4939,7 @@
     "text_line_count": null,
     "html_line_count": null,
     "in_reply_to": null,
-    "reference_ids": null,
-    "search_vector": ""
+    "reference_ids": null
    },
    {
     "mail_id": "mail(a0000000-0000-4000-8000-000000000003 <legacy-2@old>)",
@@ -5005,8 +4979,7 @@
     "text_line_count": null,
     "html_line_count": null,
     "in_reply_to": null,
-    "reference_ids": null,
-    "search_vector": ""
+    "reference_ids": null
    },
    {
     "mail_id": "mail(a0000000-0000-4000-8000-000000000003 <legacy-sent@old>)",
@@ -5046,8 +5019,7 @@
     "text_line_count": null,
     "html_line_count": null,
     "in_reply_to": null,
-    "reference_ids": null,
-    "search_vector": ""
+    "reference_ids": null
    },
    {
     "mail_id": "mail(a0000000-0000-4000-8000-000000000004 <nul@example.com>)",
@@ -5130,8 +5102,7 @@
     "reference_ids": [
      "<root@example.com>",
      "<parent@example.com>"
-    ],
-    "search_vector": "'ab':2 'admin@example.com':5 'joe':3 'nul':1 'sender@example.com':4"
+    ]
    }
   ],
   "mail_mailbox_uid": [

@@ -18,22 +18,26 @@
 //! while let Some(chunk) = chunks.try_next().await? { /* … */ }
 //! ```
 
+// `DbError`, the crate's error type, is 152 bytes; the helpers here return it
+// as the repositories do. Boxing it is `error.rs`'s call.
+#![allow(clippy::result_large_err)]
+
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::Arc;
 
 use futures_util::future::{BoxFuture, FutureExt};
 use futures_util::stream::{self, Stream};
+use hoie_database_client::{col, val, Expr, Query};
 use serde_json::{json, Value};
 
 use super::counters::get_next_modseq;
 use super::imap_query::{
     build_all_uids_query, build_count_messages_query, build_expunge_deleted_filters,
     build_expunge_deleted_inbox_query, build_expunge_deleted_select_query, build_expunge_uids_filters,
-    build_expunge_uids_select_query, build_scoped_expunge_deleted_select_query,
-    build_scoped_expunge_uids_select_query,
-    build_first_unseen_uid_query, build_mail_flag_updates_query, build_mails_by_range_query,
-    build_search_mails_by_uid_query, SimplifiedCriterion,
+    build_expunge_uids_select_query, build_first_unseen_uid_query, build_mail_flag_updates_query,
+    build_mails_by_range_query, build_scoped_expunge_deleted_select_query, build_scoped_expunge_uids_select_query,
+    build_search_mails_by_uid_query, mail_is, mails, mapped_box, whole_number, SimplifiedCriterion, Window,
 };
 use super::inflight::single_flight;
 use super::model::{
@@ -41,12 +45,12 @@ use super::model::{
     UPDATED, USER_ID,
 };
 use super::set_flags_query::build_set_mail_flags_queries;
-use super::table::{run, run_query, Filter, Record, SetValue};
+use super::table::{run, Filter, Record, SetValue};
 use super::views::uses_domain_uid_space;
 use crate::imap::session_format::BodySource;
 use crate::imap::types::{json_number, json_string, StoreOperation};
-use crate::postgres::{DbError, DbResult, Param};
-use crate::{logger, params};
+use crate::logger;
+use crate::postgres::{DbError, DbResult};
 
 // Part of this module's surface; the definitions live beside the queries
 // that consume them.
@@ -58,8 +62,8 @@ pub use super::imap_query::{build_criterion_clause, MATCH_NONE};
 
 /// How many characters one round trip of [`pg_text_chunks`] reads. A
 /// character is at most 4 bytes of UTF-8, so a chunk is at most 48 000 bytes
-/// and fits the 48 KiB slices the base64 emitter works in. `SUBSTRING` on
-/// text counts characters, so this is in characters, not bytes.
+/// and fits the 48 KiB slices the base64 emitter works in. `substr` on text
+/// counts characters, so this is in characters, not bytes.
 pub const PG_TEXT_CHUNK_CHARS: usize = 12_000;
 
 /// How many bytes one round trip of [`pg_byte_chunks`] reads: 48 KiB, the
@@ -68,7 +72,7 @@ pub const PG_TEXT_CHUNK_CHARS: usize = 12_000;
 pub const PG_TEXT_CHUNK_BYTES: usize = 48 * 1024;
 
 const _: () = assert!(
-    PG_TEXT_CHUNK_BYTES % 3 == 0,
+    PG_TEXT_CHUNK_BYTES.is_multiple_of(3),
     "PG_TEXT_CHUNK_BYTES must be divisible by 3 so per-chunk base64 encoding needs no cross-chunk carry"
 );
 
@@ -80,11 +84,19 @@ pub enum TextColumn {
 }
 
 impl TextColumn {
-    /// The column's name, the only text these readers splice into SQL.
+    /// The column's name.
     pub fn as_str(self) -> &'static str {
         match self {
             TextColumn::Text => "text",
             TextColumn::Html => "html",
+        }
+    }
+
+    /// The column, of the mail aliased `m`.
+    fn column(self) -> Expr {
+        match self {
+            TextColumn::Text => col("m.text"),
+            TextColumn::Html => col("m.html"),
         }
     }
 }
@@ -98,15 +110,32 @@ impl From<BodySource> for TextColumn {
     }
 }
 
+/// The one-row read a chunk reader pages with: `chunk`, a slice of the
+/// mail's body, if the mail is the user's; no row otherwise.
+fn chunk_query(mail_id: &str, user_id: &str, chunk: Expr) -> Query {
+    Query::table("mails").alias("m").key(mails().key([mail_id])).filter(mail_is(USER_ID, user_id)).select("chunk", chunk)
+}
+
+/// The `take` characters of the column from the 1-based character `offset`.
+fn text_chunk_query(mail_id: &str, user_id: &str, source_column: TextColumn, offset: usize, take: usize) -> Query {
+    chunk_query(mail_id, user_id, source_column.column().substr(val(offset as i64), val(take as i64)))
+}
+
+/// The `take` bytes of the column's UTF-8 from the 1-based byte `offset`.
+fn byte_chunk_query(mail_id: &str, user_id: &str, source_column: TextColumn, offset: usize, take: usize) -> Query {
+    chunk_query(mail_id, user_id, source_column.column().substr_bytes(val(offset as i64), val(take as i64)))
+}
+
 /// Streams one mail's `text` or `html` column in chunks of at most
 /// `chunk_chars` characters ([`PG_TEXT_CHUNK_CHARS`] in production), one
-/// `SUBSTRING(<column> FROM $offset FOR $take)` round trip per chunk, so the
-/// whole column is never in memory. It pairs with the `text_octets` /
-/// `html_octets` projections of [`get_mails_by_range`]: the caller sizes the
-/// literal from the octet count, then streams the body from here.
+/// `substr(<column>, offset, take)` round trip per chunk, so the whole column
+/// is never in memory, here or in the database's answer. It pairs with the
+/// `text_octets` / `html_octets` projections of [`get_mails_by_range`]: the
+/// caller sizes the literal from the octet count, then streams the body from
+/// here.
 ///
 /// The stream ends after a chunk shorter than `chunk_chars`, or an empty one,
-/// which is what PostgreSQL answers for an offset past the end of the column.
+/// which is what `substr` answers for an offset past the end of the column.
 /// A failed read is yielded and ends it.
 pub fn pg_text_chunks(
     mail_id: &str,
@@ -114,20 +143,12 @@ pub fn pg_text_chunks(
     source_column: TextColumn,
     chunk_chars: usize,
 ) -> impl Stream<Item = DbResult<String>> + Send + 'static {
-    // The `::int` casts are load-bearing. Every parameter is bound as untyped
-    // text, and without them PostgreSQL resolves `substring(text, unknown,
-    // unknown)` to the SIMILAR TO overload, reads the chunk size as an escape
-    // character and fails with "invalid escape string".
-    let sql = format!(
-        "SELECT SUBSTRING({} FROM $3::int FOR $4::int) AS chunk\n                 FROM mails WHERE mail_id = $1 AND user_id = $2",
-        source_column.as_str()
-    );
     let (mail_id, user_id) = (mail_id.to_string(), user_id.to_string());
     page_by_code_points(
         move |offset, take| {
-            let (sql, values) = (sql.clone(), params![mail_id.as_str(), user_id.as_str(), offset, take]);
+            let query = text_chunk_query(&mail_id, &user_id, source_column, offset, take);
             async move {
-                let result = run(&sql, &values).await?;
+                let result = run(query).await?;
                 let chunk = result.rows.first().and_then(|row| row.get("chunk")).and_then(Value::as_str);
                 Ok(chunk.unwrap_or_default().to_string())
             }
@@ -162,7 +183,7 @@ where
     })
 }
 
-/// A BYTEA value as the pool returns it, in hexadecimal; nothing for NULL.
+/// A bytes value as the pool returns it, in hexadecimal; nothing for NULL.
 fn bytea(value: Option<&Value>) -> DbResult<Vec<u8>> {
     match value.and_then(Value::as_str) {
         Some(encoded) => hex::decode(encoded).map_err(|error| DbError::new(format!("unreadable bytea chunk: {error}"))),
@@ -174,11 +195,12 @@ fn bytea(value: Option<&Value>) -> DbResult<Vec<u8>> {
 /// of at most `chunk_bytes` ([`PG_TEXT_CHUNK_BYTES`] in production) starting
 /// at the 1-based byte `start_byte` (1 for the whole column).
 ///
-/// `SUBSTRING` on the `convert_to(<column>, 'UTF8')` bytes is byte-indexed,
-/// which is what a consumer that base64-encodes wants: a partial fetch seeks
-/// straight to a 3-byte boundary instead of draining from the start. A chunk
-/// may end inside a multi-byte character; the bytes concatenate correctly.
-/// Use [`pg_text_chunks`] when the consumer needs text.
+/// `substr_bytes` is byte-indexed and reads only the part of the value the
+/// range covers, which is what a consumer that base64-encodes wants: a
+/// partial fetch seeks straight to a 3-byte boundary instead of draining
+/// from the start. A chunk may end inside a multi-byte character; the bytes
+/// concatenate correctly. Use [`pg_text_chunks`] when the consumer needs
+/// text.
 pub fn pg_byte_chunks(
     mail_id: &str,
     user_id: &str,
@@ -186,20 +208,14 @@ pub fn pg_byte_chunks(
     start_byte: usize,
     chunk_bytes: usize,
 ) -> impl Stream<Item = DbResult<Vec<u8>>> + Send + 'static {
-    // `convert_to` rather than a `::bytea` cast, which would run the text
-    // through the bytea escape parser and fail on a body holding a backslash.
-    let sql = format!(
-        "SELECT SUBSTRING(convert_to({}, 'UTF8') FROM $3::int FOR $4::int) AS chunk\n                 FROM mails WHERE mail_id = $1 AND user_id = $2",
-        source_column.as_str()
-    );
     let (mail_id, user_id) = (mail_id.to_string(), user_id.to_string());
     stream::try_unfold(Some(start_byte), move |offset| {
-        let (sql, mail_id, user_id) = (sql.clone(), mail_id.clone(), user_id.clone());
+        let query = offset.map(|offset| byte_chunk_query(&mail_id, &user_id, source_column, offset, chunk_bytes));
         async move {
-            let Some(offset) = offset else {
+            let (Some(offset), Some(query)) = (offset, query) else {
                 return Ok(None);
             };
-            let result = run(&sql, &params![mail_id, user_id, offset, chunk_bytes]).await?;
+            let result = run(query).await?;
             let chunk = bytea(result.rows.first().and_then(|row| row.get("chunk")))?;
             if chunk.is_empty() {
                 return Ok(None);
@@ -268,7 +284,7 @@ pub struct MessageCounts {
 /// Counts the messages of a mailbox. A database fault reads as an empty
 /// mailbox.
 pub async fn count_messages(user_id: &str, mailbox: Option<&str>, sent: bool, domains: Option<&[String]>) -> MessageCounts {
-    match run_query(&build_count_messages_query(user_id, mailbox, sent, domains)).await {
+    match run(build_count_messages_query(user_id, mailbox, sent, domains)).await {
         Ok(result) => {
             let row = result.rows.first();
             MessageCounts { total: count(row, "total"), unread: count(row, "unread") }
@@ -323,7 +339,8 @@ fn inflight_key(
 /// The IMAP range read over `mails`: the messages `start..=end` of a mailbox,
 /// by UID when `use_uid` and by 1-based sequence number otherwise, each with
 /// the `fields` asked for (see [`build_mails_by_range_query`]). A database
-/// fault, or a row that fails validation, reads as no messages.
+/// fault, a range or mod-sequence that is not a whole number, or a row that
+/// fails validation, reads as no messages.
 ///
 /// Concurrent identical calls (same user, mailbox, range and field set) share
 /// one read and receive the same rows: a client that pipelines duplicate
@@ -385,8 +402,8 @@ async fn get_mails_by_range_uncoalesced(
 ) -> Vec<(String, PartialMailModel)> {
     let read = async {
         let query =
-            build_mails_by_range_query(user_id, mailbox, sent, start, end, use_uid, fields, changed_since, domains);
-        let result = run(&query.sql, &query.values).await?;
+            build_mails_by_range_query(user_id, mailbox, sent, start, end, use_uid, fields, changed_since, domains)?;
+        let result = run(query.query).await?;
         let mut mails: Vec<(String, PartialMailModel)> = Vec::with_capacity(result.rows.len());
         // A repeated id keeps its first place and takes the later row.
         let mut places: HashMap<String, usize> = HashMap::with_capacity(result.rows.len());
@@ -479,7 +496,7 @@ impl From<StoreOperation> for StoreOperationType {
 }
 
 /// The five flags the server stores, with the column each lives in.
-const FLAG_COLUMNS: [(&str, &str); 5] = [
+const STORED_FLAGS: [(&str, &str); 5] = [
     ("\\Seen", READ),
     ("\\Flagged", SAVED),
     ("\\Deleted", DELETED),
@@ -487,32 +504,21 @@ const FLAG_COLUMNS: [(&str, &str); 5] = [
     ("\\Answered", ANSWERED),
 ];
 
-/// The `SET` assignments of a flag update. Empty when the operation touches
-/// no flag the server stores (an empty `+FLAGS ()`, or only keywords), which
-/// is a legal no-op that `set_mail_flags` serves without an UPDATE. `FLAGS`
-/// always assigns all five, so it is never empty. Flag names are matched as
-/// written: `\seen` is not `\Seen`.
-pub fn build_flag_set_clause<S: AsRef<str>>(operation: StoreOperationType, flags: &[S]) -> String {
+/// The flag columns a STORE assigns and the value each takes, in column
+/// order. Empty when the operation touches no flag the server stores (an
+/// empty `+FLAGS ()`, or only keywords), which is a legal no-op that
+/// `set_mail_flags` serves without an UPDATE. `FLAGS` always assigns all
+/// five, so it is never empty. Flag names are matched as written: `\seen` is
+/// not `\Seen`.
+pub fn build_flag_set_clause<S: AsRef<str>>(operation: StoreOperationType, flags: &[S]) -> Vec<(&'static str, bool)> {
     let has_flag = |flag: &str| flags.iter().any(|named| named.as_ref() == flag);
-    let assign_named = |value: &str| {
-        FLAG_COLUMNS
-            .iter()
-            .filter(|(flag, _)| has_flag(flag))
-            .map(|(_, column)| format!("{column} = {value}"))
-            .collect::<Vec<_>>()
-            .join(", ")
+    let assign_named = |value: bool| {
+        STORED_FLAGS.iter().filter(|(flag, _)| has_flag(flag)).map(|(_, column)| (*column, value)).collect()
     };
     match operation {
-        StoreOperationType::Add => assign_named("TRUE"),
-        StoreOperationType::Remove => assign_named("FALSE"),
-        StoreOperationType::Flags => format!(
-            "\n        read = {},\n        saved = {},\n        deleted = {},\n        draft = {},\n        answered = {}\n      ",
-            has_flag("\\Seen"),
-            has_flag("\\Flagged"),
-            has_flag("\\Deleted"),
-            has_flag("\\Draft"),
-            has_flag("\\Answered"),
-        ),
+        StoreOperationType::Add => assign_named(true),
+        StoreOperationType::Remove => assign_named(false),
+        StoreOperationType::Flags => STORED_FLAGS.iter().map(|(flag, column)| (*column, has_flag(flag))).collect(),
     }
 }
 
@@ -529,14 +535,16 @@ fn to_updated_mail_flags(row: &Record) -> UpdatedMailFlags {
     }
 }
 
-/// The two range parameters of a STORE. `build_set_mail_flags_queries` takes
-/// integers; a wire number outside their range reaches PostgreSQL the way
-/// JavaScript prints it, and the STORE fails there. Kept as is on purpose.
-fn store_range_params(start: f64, end: f64, use_uid: bool) -> [Param; 2] {
-    if use_uid {
-        [Param::from(start), Param::from(end)]
-    } else {
-        [Param::from(start - 1.0), Param::from(end - start + 1.0)]
+/// The ends `build_set_mail_flags_queries` takes for a window it rebuilds
+/// as `window`. Positions this far out address nothing, so an end past the
+/// largest integer is cut to it.
+fn store_ends(window: Window) -> (i64, i64) {
+    match window {
+        Window::Uids { low, high } => (low, high),
+        Window::Positions { offset, limit } => {
+            let offset = offset as i64;
+            (offset + 1, offset.saturating_add(limit as i64))
+        }
     }
 }
 
@@ -551,8 +559,16 @@ fn store_range_params(start: f64, end: f64, use_uid: bool) -> [Param; 2] {
 ///
 /// One mod-sequence is reserved per STORE and stamped on every row it
 /// changes. A STORE that names no stored flag changes nothing and reserves
-/// nothing: it answers with the rows' current flags. A database fault reads
-/// as a STORE that addressed no message.
+/// nothing: it answers with the rows' current flags. A database fault, a
+/// range or UNCHANGEDSINCE that is not a whole number, or a domain box's UID
+/// past the INTEGER range ([`domain_uid`](super::imap_query::domain_uid)),
+/// reads as a STORE that addressed no message; the numbers are checked after
+/// the reservation, as the statement that refused them ran after it.
+///
+/// A domain view with no UNCHANGEDSINCE is one UPDATE. Otherwise the rows
+/// the range addresses are read first and the UPDATE takes them by id (see
+/// `set_flags_query`); it re-checks the box, the range and the guard, so a
+/// row that changed in between is left alone.
 #[allow(clippy::too_many_arguments)]
 pub fn set_mail_flags<S: AsRef<str>>(
     user_id: &str,
@@ -567,29 +583,22 @@ pub fn set_mail_flags<S: AsRef<str>>(
     domains: Option<&[String]>,
 ) -> BoxFuture<'static, SetMailFlagsResult> {
     let set_clause = build_flag_set_clause(operation, flags);
-    let conditional = unchanged_since.is_some();
-    let mut queries = build_set_mail_flags_queries(
-        user_id,
-        mailbox,
-        sent,
-        start as i64,
-        end as i64,
-        use_uid,
-        &set_clause,
-        conditional,
-        domains,
-    );
-    // The range is always the last two values the builder binds.
-    let [range_start, range_end] = store_range_params(start, end, use_uid);
-    let bound = queries.base_values.len();
-    queries.base_values[bound - 2] = range_start;
-    queries.base_values[bound - 1] = range_end;
-    let user_id = user_id.to_string();
+    let (user_id, mailbox) = (user_id.to_string(), mailbox.map(str::to_string));
+    let domains: Option<Vec<String>> = domains.map(<[String]>::to_vec);
 
     async move {
         let store = async {
+            let queries = || {
+                let mailbox = mailbox.as_deref();
+                let window = Window::of(start, end, use_uid)?;
+                let window = if mapped_box(mailbox).is_none() { window.on_domain_uids()? } else { window };
+                let (start, end) = store_ends(window);
+                let domains = domains.as_deref();
+                Ok::<_, DbError>(build_set_mail_flags_queries(&user_id, mailbox, sent, start, end, use_uid, &set_clause, domains))
+            };
+
             if set_clause.is_empty() {
-                let result = run(&queries.select_sql, &queries.base_values).await?;
+                let result = run(queries()?.select).await?;
                 let rows: Vec<UpdatedMailFlags> = result.rows.iter().map(to_updated_mail_flags).collect();
                 let Some(ceiling) = unchanged_since else {
                     return Ok(SetMailFlagsResult { updated: rows, failed: Vec::new() });
@@ -603,23 +612,33 @@ pub fn set_mail_flags<S: AsRef<str>>(
             }
 
             let modseq = get_next_modseq(&user_id).await?;
-            let mut values = queries.base_values.clone();
-            values.push(Param::from(modseq));
+            let queries = queries()?;
 
-            let Some(ceiling) = unchanged_since else {
-                let result = run(&queries.update_sql, &values).await?;
-                return Ok(SetMailFlagsResult {
-                    updated: result.rows.iter().map(to_updated_mail_flags).collect(),
-                    failed: Vec::new(),
-                });
-            };
+            if unchanged_since.is_none() {
+                if let Some(update) = queries.update(modseq) {
+                    let result = run(update).await?;
+                    return Ok(SetMailFlagsResult {
+                        updated: result.rows.iter().map(to_updated_mail_flags).collect(),
+                        failed: Vec::new(),
+                    });
+                }
+            }
 
             // MODIFIED names what the range matched and the guarded UPDATE
-            // left alone, so the matched UIDs are read first.
-            let matched = run(&queries.matched_uid_sql, &queries.base_values).await?;
-            values.push(Param::from(ceiling));
-            let result = run(&queries.update_sql, &values).await?;
+            // left alone, so the matched rows are read first.
+            let matched = run(queries.matched_uid.clone()).await?;
+            let ceiling = unchanged_since.map(whole_number).transpose()?;
+            if matched.rows.is_empty() {
+                return Ok(SetMailFlagsResult::default());
+            }
+            let mail_ids: Vec<String> = matched.rows.iter().map(|row| text(row, MAIL_ID)).collect();
+            let result = run(queries.update_matched(&mail_ids, modseq, ceiling)).await?;
             let updated: Vec<UpdatedMailFlags> = result.rows.iter().map(to_updated_mail_flags).collect();
+            if ceiling.is_none() {
+                // A row that left the box in between is not the guard's to
+                // report.
+                return Ok(SetMailFlagsResult { updated, failed: Vec::new() });
+            }
             let updated_uids: HashSet<i64> = updated.iter().map(|row| row.uid).collect();
             let failed = matched
                 .rows
@@ -642,8 +661,8 @@ pub fn set_mail_flags<S: AsRef<str>>(
 // ---------------------------------------------------------------------------
 
 /// The UIDs of the mailbox's messages that match every criterion, ascending.
-/// A database fault, or a criterion PostgreSQL cannot be asked, reads as no
-/// match.
+/// A database fault, or a criterion the database cannot be asked, reads as
+/// no match.
 pub async fn search_mails_by_uid(
     user_id: &str,
     mailbox: Option<&str>,
@@ -653,7 +672,7 @@ pub async fn search_mails_by_uid(
 ) -> Vec<i64> {
     let search = async {
         let query = build_search_mails_by_uid_query(user_id, mailbox, sent, criteria, domains)?;
-        let result = run_query(&query).await?;
+        let result = run(query).await?;
         anyhow::Ok(result.rows.iter().filter_map(|row| integer(row, "uid")).filter(|uid| *uid > 0).collect())
     };
     search.await.unwrap_or_else(|error| {
@@ -665,7 +684,7 @@ pub async fn search_mails_by_uid(
 /// Every UID the mailbox shows, ascending: the sequence-number map of an
 /// IMAP session. A database fault reads as an empty mailbox.
 pub async fn get_all_uids(user_id: &str, mailbox: Option<&str>, sent: bool, domains: Option<&[String]>) -> Vec<i64> {
-    match run_query(&build_all_uids_query(user_id, mailbox, sent, domains)).await {
+    match run(build_all_uids_query(user_id, mailbox, sent, domains)).await {
         Ok(result) => result.rows.iter().map(|row| integer(row, "uid").unwrap_or(0)).collect(),
         Err(error) => {
             logger::error_with("Failed to get all UIDs", json!({}), &error);
@@ -700,7 +719,7 @@ pub async fn get_mail_flag_updates<S: AsRef<str>>(
         return Vec::new();
     }
     let query = build_mail_flag_updates_query(user_id, mailbox, sent, mail_ids, domains);
-    match run_query(&query).await {
+    match run(query).await {
         Ok(result) => result
             .rows
             .iter()
@@ -726,7 +745,7 @@ pub async fn get_mail_flag_updates<S: AsRef<str>>(
 /// message's sequence number, never the unread count. A database fault reads
 /// as `None`.
 pub async fn get_first_unseen_uid(user_id: &str, mailbox: Option<&str>, sent: bool, domains: Option<&[String]>) -> Option<i64> {
-    match run_query(&build_first_unseen_uid_query(user_id, mailbox, sent, domains)).await {
+    match run(build_first_unseen_uid_query(user_id, mailbox, sent, domains)).await {
         Ok(result) => result.rows.first().and_then(|row| integer(row, "uid")),
         Err(error) => {
             logger::error_with("Failed to get first unseen UID", json!({}), &error);
@@ -764,12 +783,8 @@ enum ExpungeGuard {
 
 /// Marks the mails `lookup` finds expunged, and returns the UID each held in
 /// the box. Nothing is reserved or written when it finds none.
-async fn expunge_mapped(
-    user_id: &str,
-    lookup: &super::table::PreparedQuery,
-    guard: ExpungeGuard,
-) -> DbResult<Vec<i64>> {
-    let selected = run_query(lookup).await?;
+async fn expunge_mapped(user_id: &str, lookup: Query, guard: ExpungeGuard) -> DbResult<Vec<i64>> {
+    let selected = run(lookup).await?;
     if selected.rows.is_empty() {
         return Ok(Vec::new());
     }
@@ -801,9 +816,8 @@ async fn expunge_mapped(
 }
 
 async fn expunge_domain(user_id: &str, filters: &[(&str, Filter)]) -> DbResult<Vec<i64>> {
-    let returning = format!("{UID_DOMAIN} as uid");
-    let rows = mails_table().update_where(filters, &expunged_data(user_id).await?, &[returning.as_str()]).await?;
-    Ok(rows.iter().map(|row| integer(row, "uid").unwrap_or(0)).collect())
+    let rows = mails_table().update_where(filters, &expunged_data(user_id).await?, &[UID_DOMAIN]).await?;
+    Ok(rows.iter().map(|row| integer(row, UID_DOMAIN).unwrap_or(0)).collect())
 }
 
 /// EXPUNGE: marks the mailbox's `\Deleted` messages expunged (the rows stay)
@@ -821,19 +835,19 @@ pub async fn expunge_deleted_mails(user_id: &str, mailbox: Option<&str>, sent: b
     let expunged = if !uses_domain_uid_space(mailbox) {
         expunge_mapped(
             user_id,
-            &build_expunge_deleted_select_query(user_id, mailbox, sent, domains),
+            build_expunge_deleted_select_query(user_id, mailbox, sent, domains),
             ExpungeGuard::StillDeleted,
         )
         .await
     } else if let (true, Some(domains)) = (sent, domains) {
         let scoped = build_scoped_expunge_deleted_select_query(user_id, mailbox, sent, domains);
-        expunge_mapped(user_id, &scoped, ExpungeGuard::NotExpunged).await
+        expunge_mapped(user_id, scoped, ExpungeGuard::NotExpunged).await
     } else if sent {
         expunge_domain(user_id, &build_expunge_deleted_filters(user_id, mailbox, sent)).await
     } else {
         expunge_mapped(
             user_id,
-            &build_expunge_deleted_inbox_query(user_id, mailbox, sent, domains),
+            build_expunge_deleted_inbox_query(user_id, mailbox, sent, domains),
             ExpungeGuard::StillDeleted,
         )
         .await
@@ -864,14 +878,14 @@ pub async fn expunge_mails_by_uid(
     let expunged = match domains {
         Some(domains) if uses_domain_uid_space(mailbox) => {
             let scoped = build_scoped_expunge_uids_select_query(user_id, mailbox, sent, uids, domains);
-            expunge_mapped(user_id, &scoped, ExpungeGuard::NotExpunged).await
+            expunge_mapped(user_id, scoped, ExpungeGuard::NotExpunged).await
         }
         _ if uses_domain_uid_space(mailbox) => {
             expunge_domain(user_id, &build_expunge_uids_filters(user_id, mailbox, sent, uids)).await
         }
         _ => {
             let lookup = build_expunge_uids_select_query(user_id, mailbox, sent, uids, domains);
-            expunge_mapped(user_id, &lookup, ExpungeGuard::Found).await
+            expunge_mapped(user_id, lookup, ExpungeGuard::Found).await
         }
     };
     if let Err(error) = &expunged {
@@ -907,16 +921,24 @@ mod tests {
 
     use futures_util::TryStreamExt;
 
+    use super::super::counters::{build_modseq_query, write_mailbox_uid};
     use super::super::table::script::{fault, rows, with_script};
     use super::testing::with_inline_reads;
     use super::*;
     use crate::imap::types::SequenceRange;
     use crate::imap::util::JsDate;
+    use crate::postgres::pool::test_database;
     use crate::postgres::repositories::mails::imap_query::{DateKey, TextKey};
+    use crate::postgres::{pool, schema, Executor, Param, Statement};
 
     const USER: &str = "11111111-1111-4111-8111-111111111111";
     const MAIL: &str = "22222222-2222-4222-8222-222222222222";
     const OTHER_MAIL: &str = "33333333-3333-4333-8333-333333333333";
+
+    /// Whether `statement` is the one `expected` is.
+    fn is(statement: &Statement, expected: impl Into<Statement>) -> bool {
+        format!("{statement:?}") == format!("{:?}", expected.into())
+    }
 
     // STORE operation types
     //
@@ -937,9 +959,7 @@ mod tests {
 
     fn apply(operation: StoreOperationType, named: &[&str], current: Flags) -> Flags {
         let mut result = current;
-        for assignment in build_flag_set_clause(operation, named).split(',').map(str::trim).filter(|a| !a.is_empty()) {
-            let (column, value) = assignment.split_once(" = ").expect("an assignment");
-            let value = value.eq_ignore_ascii_case("true");
+        for (column, value) in build_flag_set_clause(operation, named) {
             match column {
                 "read" => result.read = value,
                 "saved" => result.saved = value,
@@ -1033,43 +1053,51 @@ mod tests {
 
     #[test]
     fn returns_nothing_for_add_or_remove_with_an_empty_flag_list() {
-        assert_eq!(build_flag_set_clause::<&str>(StoreOperationType::Add, &[]), "");
-        assert_eq!(build_flag_set_clause::<&str>(StoreOperationType::Remove, &[]), "");
+        assert!(build_flag_set_clause::<&str>(StoreOperationType::Add, &[]).is_empty());
+        assert!(build_flag_set_clause::<&str>(StoreOperationType::Remove, &[]).is_empty());
     }
 
     #[test]
     fn returns_nothing_for_add_with_only_unknown_or_custom_keywords() {
-        assert_eq!(build_flag_set_clause(StoreOperationType::Add, &["\\CustomKeyword", "Foo"]), "");
+        assert!(build_flag_set_clause(StoreOperationType::Add, &["\\CustomKeyword", "Foo"]).is_empty());
         // Flag names are matched as written.
-        assert_eq!(build_flag_set_clause(StoreOperationType::Add, &["\\seen", "\\SEEN"]), "");
+        assert!(build_flag_set_clause(StoreOperationType::Add, &["\\seen", "\\SEEN"]).is_empty());
     }
 
     #[test]
-    fn never_emits_the_updated_double_assignment_sentinel() {
-        for operation in [StoreOperationType::Add, StoreOperationType::Remove] {
+    fn never_assigns_the_updated_stamp_itself() {
+        for operation in [StoreOperationType::Add, StoreOperationType::Remove, StoreOperationType::Flags] {
             for named in [vec![], vec!["Foo"], vec!["\\Seen"]] {
-                assert!(!build_flag_set_clause(operation, &named).contains("updated"));
+                assert!(!build_flag_set_clause(operation, &named).iter().any(|(column, _)| *column == UPDATED));
             }
         }
     }
 
     #[test]
-    fn still_emits_real_column_assignments_when_a_flag_is_recognized() {
-        assert_eq!(build_flag_set_clause(StoreOperationType::Add, &["\\Seen"]), "read = TRUE");
-        assert_eq!(build_flag_set_clause(StoreOperationType::Add, &["\\Seen", "\\Deleted"]), "read = TRUE, deleted = TRUE");
-        assert_eq!(build_flag_set_clause(StoreOperationType::Remove, &["\\Flagged"]), "saved = FALSE");
+    fn still_assigns_real_columns_when_a_flag_is_recognized() {
+        assert_eq!(build_flag_set_clause(StoreOperationType::Add, &["\\Seen"]), vec![("read", true)]);
+        assert_eq!(
+            build_flag_set_clause(StoreOperationType::Add, &["\\Seen", "\\Deleted"]),
+            vec![("read", true), ("deleted", true)]
+        );
+        assert_eq!(build_flag_set_clause(StoreOperationType::Remove, &["\\Flagged"]), vec![("saved", false)]);
         // The assignments come in column order, not in the order named.
         assert_eq!(
             build_flag_set_clause(StoreOperationType::Add, &["\\Answered", "\\Draft", "\\Seen"]),
-            "read = TRUE, draft = TRUE, answered = TRUE"
+            vec![("read", true), ("draft", true), ("answered", true)]
         );
     }
 
     #[test]
     fn flags_replace_mode_is_always_a_full_assignment() {
-        let clause = build_flag_set_clause::<&str>(StoreOperationType::Flags, &[]);
-        assert!(clause.contains("read = false"));
-        assert!(clause.contains("answered = false"));
+        assert_eq!(
+            build_flag_set_clause::<&str>(StoreOperationType::Flags, &[]),
+            vec![("read", false), ("saved", false), ("deleted", false), ("draft", false), ("answered", false)]
+        );
+        assert_eq!(
+            build_flag_set_clause(StoreOperationType::Flags, &["\\Draft"]),
+            vec![("read", false), ("saved", false), ("deleted", false), ("draft", true), ("answered", false)]
+        );
     }
 
     #[test]
@@ -1082,10 +1110,14 @@ mod tests {
         assert_eq!(StoreOperationType::parse("FLAGS.SILENT"), None);
     }
 
-    // set_mail_flags — no-op STORE skips the UPDATE
+    // set_mail_flags over a scripted pool
 
     fn flag_row(uid: i64, modseq: i64) -> Value {
         json!({ "mail_id": MAIL, "uid": uid, "read": true, "saved": false, "deleted": false, "draft": false, "answered": true, "modseq": modseq })
+    }
+
+    fn matched_row(mail_id: &str, uid: i64) -> Value {
+        json!({ "mail_id": mail_id, "uid": uid })
     }
 
     #[tokio::test]
@@ -1096,10 +1128,7 @@ mod tests {
         )
         .await;
         assert_eq!(trace.len(), 1);
-        assert!(trace[0].sql.starts_with("SELECT mail_id, uid_domain as uid"));
-        assert!(!trace[0].sql.contains("UPDATE"));
-        assert!(!trace[0].sql.contains("mail_uid_counters"));
-        assert_eq!(trace[0].values, params![USER, false, 1, 9]);
+        assert!(is(&trace[0], build_set_mail_flags_queries(USER, None, false, 1, 9, true, &[], None).select));
         assert_eq!(
             result.updated,
             vec![UpdatedMailFlags {
@@ -1136,10 +1165,30 @@ mod tests {
         )
         .await;
         assert_eq!(trace.len(), 2);
-        assert!(trace[0].sql.contains("INSERT INTO mail_uid_counters"));
-        assert!(trace[1].sql.starts_with("UPDATE mails\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $5"));
-        assert_eq!(trace[1].values, params![USER, false, 3, 9, 12]);
+        assert!(is(&trace[0], build_modseq_query(USER)));
+        let queries = build_set_mail_flags_queries(USER, None, false, 3, 9, true, &[("read", true)], None);
+        assert!(is(&trace[1], queries.update(12).unwrap()));
         assert_eq!(result.updated.len(), 2);
+        assert!(result.failed.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_mapped_store_reads_what_it_addresses_then_updates_it_by_id() {
+        let (result, trace) = with_script(
+            vec![
+                rows(json!([{ "next_uid": 12 }])),
+                rows(json!([matched_row(MAIL, 4), matched_row(OTHER_MAIL, 5)])),
+                rows(json!([flag_row(4, 12)])),
+            ],
+            set_mail_flags(USER, Some("Archive"), false, 1.0, 2.0, &["\\Seen"], false, StoreOperationType::Add, None, None),
+        )
+        .await;
+        assert_eq!(trace.len(), 3);
+        let queries = build_set_mail_flags_queries(USER, Some("Archive"), false, 1, 2, false, &[("read", true)], None);
+        assert!(is(&trace[1], queries.matched_uid.clone()));
+        assert!(is(&trace[2], queries.update_matched(&[MAIL, OTHER_MAIL], 12, None)));
+        // A row that left the box in between is neither updated nor failed.
+        assert_eq!(result.updated.iter().map(|row| row.uid).collect::<Vec<_>>(), vec![4]);
         assert!(result.failed.is_empty());
     }
 
@@ -1148,7 +1197,7 @@ mod tests {
         let (result, trace) = with_script(
             vec![
                 rows(json!([{ "next_uid": 20 }])),
-                rows(json!([{ "uid": 4 }, { "uid": 5 }, { "uid": 6 }])),
+                rows(json!([matched_row(MAIL, 4), matched_row(OTHER_MAIL, 5), matched_row(USER, 6)])),
                 rows(json!([flag_row(5, 20)])),
             ],
             set_mail_flags(
@@ -1166,34 +1215,90 @@ mod tests {
         )
         .await;
         assert_eq!(trace.len(), 3);
-        assert!(trace[1].sql.starts_with("SELECT x.uid as uid FROM"));
-        assert_eq!(trace[1].values, params![USER, false, "Archive", 4, 6]);
-        assert!(trace[2].sql.contains("AND m.modseq <= $7"));
-        assert_eq!(trace[2].values, params![USER, false, "Archive", 4, 6, 20, 15]);
+        let queries = build_set_mail_flags_queries(USER, Some("Archive"), false, 4, 6, true, &[("deleted", true)], None);
+        assert!(is(&trace[1], queries.matched_uid.clone()));
+        assert!(is(&trace[2], queries.update_matched(&[MAIL, OTHER_MAIL, USER], 20, Some(15))));
         assert_eq!(result.updated.iter().map(|row| row.uid).collect::<Vec<_>>(), vec![5]);
         assert_eq!(result.failed, vec![4, 6]);
     }
 
     #[tokio::test]
-    async fn a_sequence_store_binds_an_offset_and_a_count() {
+    async fn a_guarded_store_on_a_domain_view_takes_the_matched_rows_by_id() {
+        let (result, trace) = with_script(
+            vec![rows(json!([{ "next_uid": 20 }])), rows(json!([matched_row(MAIL, 4)])), rows(json!([]))],
+            set_mail_flags(USER, None, true, 2.0, 2.0, &["\\Seen"], false, StoreOperationType::Add, Some(3.0), None),
+        )
+        .await;
+        let queries = build_set_mail_flags_queries(USER, None, true, 2, 2, false, &[("read", true)], None);
+        assert!(is(&trace[1], queries.matched_uid.clone()));
+        assert!(is(&trace[2], queries.update_matched(&[MAIL], 20, Some(3))));
+        assert_eq!(result, SetMailFlagsResult { updated: Vec::new(), failed: vec![4] });
+    }
+
+    #[tokio::test]
+    async fn a_store_that_addresses_nothing_writes_nothing_after_its_reservation() {
+        let (result, trace) = with_script(
+            vec![rows(json!([{ "next_uid": 20 }])), rows(json!([]))],
+            set_mail_flags(USER, Some("Archive"), false, 50.0, 60.0, &["\\Seen"], true, StoreOperationType::Add, Some(9.0), None),
+        )
+        .await;
+        assert_eq!(trace.len(), 2);
+        assert_eq!(result, SetMailFlagsResult::default());
+    }
+
+    #[tokio::test]
+    async fn a_sequence_store_addresses_an_offset_and_a_count() {
         let (_, trace) = with_script(
             vec![rows(json!([]))],
             set_mail_flags::<&str>(USER, None, true, 3.0, 9.0, &[], false, StoreOperationType::Add, None, None),
         )
         .await;
-        assert_eq!(trace[0].values, params![USER, true, 2, 7]);
+        assert!(is(&trace[0], build_set_mail_flags_queries(USER, None, true, 3, 9, false, &[], None).select));
     }
 
     #[tokio::test]
-    async fn a_store_binds_a_number_postgres_cannot_read_as_javascript_prints_it() {
+    async fn a_store_on_numbers_the_database_cannot_take_fails_after_its_reservation() {
+        for (start, end, use_uid) in [(1e21, f64::INFINITY, true), (1.5, 2.0, true), (0.0, 2.0, false), (3.0, 1.0, false)] {
+            let (result, trace) = with_script(
+                vec![rows(json!([{ "next_uid": 3 }]))],
+                set_mail_flags(USER, None, false, start, end, &["\\Seen"], use_uid, StoreOperationType::Add, None, None),
+            )
+            .await;
+            // The mod-sequence is reserved before the numbers are refused.
+            assert_eq!(trace.len(), 1);
+            assert_eq!(result, SetMailFlagsResult::default());
+        }
+        // A domain box's UIDs were an INTEGER column, and a UID range past it
+        // is refused the same way; a mapped box's were a BIGINT, and take it.
+        let star = 9_007_199_254_740_991.0;
         let (result, trace) = with_script(
-            vec![rows(json!([{ "next_uid": 3 }])), fault("22P02")],
-            set_mail_flags(USER, None, false, 1e21, f64::INFINITY, &["\\Seen"], true, StoreOperationType::Add, None, None),
+            vec![rows(json!([{ "next_uid": 3 }]))],
+            set_mail_flags(USER, None, false, 1.0, star, &["\\Seen"], true, StoreOperationType::Add, None, None),
         )
         .await;
-        // The mod-sequence is reserved before the UPDATE fails.
+        assert_eq!((trace.len(), result), (1, SetMailFlagsResult::default()));
+        let (_, trace) = with_script(
+            vec![rows(json!([{ "next_uid": 3 }])), rows(json!([]))],
+            set_mail_flags(USER, Some("Archive"), false, 1.0, star, &["\\Seen"], true, StoreOperationType::Add, None, None),
+        )
+        .await;
         assert_eq!(trace.len(), 2);
-        assert_eq!(trace[1].values, params![USER, false, "1e+21", "Infinity", 3]);
+        // A no-op reserves nothing, and asks nothing either.
+        let (result, trace) = with_script(
+            vec![],
+            set_mail_flags::<&str>(USER, None, false, 1.5, 2.0, &[], true, StoreOperationType::Add, None, None),
+        )
+        .await;
+        assert!(trace.is_empty());
+        assert_eq!(result, SetMailFlagsResult::default());
+        // An UNCHANGEDSINCE that is not a whole number fails the guarded
+        // UPDATE, after the matched rows are read.
+        let (result, trace) = with_script(
+            vec![rows(json!([{ "next_uid": 3 }])), rows(json!([matched_row(MAIL, 4)]))],
+            set_mail_flags(USER, None, false, 1.0, 9.0, &["\\Seen"], true, StoreOperationType::Add, Some(2.5), None),
+        )
+        .await;
+        assert_eq!(trace.len(), 2);
         assert_eq!(result, SetMailFlagsResult::default());
     }
 
@@ -1205,12 +1310,30 @@ mod tests {
         )
         .await;
         assert_eq!(result, SetMailFlagsResult::default());
+        let (result, _) = with_script(
+            vec![rows(json!([{ "next_uid": 3 }])), rows(json!([matched_row(MAIL, 4)])), fault("57014")],
+            set_mail_flags(USER, Some("Archive"), false, 1.0, 2.0, &["\\Seen"], true, StoreOperationType::Flags, None, None),
+        )
+        .await;
+        assert_eq!(result, SetMailFlagsResult::default());
+    }
+
+    #[test]
+    fn a_store_window_round_trips_through_its_ends() {
+        for (start, end, use_uid) in [(3.0, 9.0, true), (3.0, 9.0, false), (1.0, 1.0, false), (4.0, 3.0, false), (9e18, 9.2e18, false)] {
+            let window = Window::of(start, end, use_uid).unwrap();
+            let (start, end) = store_ends(window);
+            assert_eq!(Window::of_store(start, end, use_uid), window);
+        }
+        // An end past the largest integer is cut to it: nothing is out there.
+        let window = Window::Positions { offset: i64::MAX as u64 - 1, limit: 5 };
+        assert_eq!(store_ends(window), (i64::MAX, i64::MAX));
     }
 
     // page_by_code_points reassembles the column exactly
 
-    /// `SUBSTRING(col FROM offset FOR take)` over a string: 1-indexed,
-    /// counting characters, empty once the offset is past the end.
+    /// `substr(col, offset, take)` over a string: 1-indexed, counting
+    /// characters, empty once the offset is past the end.
     async fn drain(stored: &str, chunk_chars: usize) -> (String, Vec<usize>) {
         let offsets = Mutex::new(Vec::new());
         let chunks: Vec<String> = page_by_code_points(
@@ -1324,22 +1447,18 @@ mod tests {
         assert_eq!(*calls.lock().unwrap(), 2);
     }
 
-    // The readers over the pool.
+    // The readers over a scripted pool.
 
     #[tokio::test]
-    async fn the_text_reader_pages_with_typed_offsets() {
+    async fn the_text_reader_pages_by_characters() {
         let (chunks, trace) = with_script(
             vec![rows(json!([{ "chunk": "ab🙂" }])), rows(json!([{ "chunk": "c" }]))],
             pg_text_chunks(MAIL, USER, TextColumn::Html, 3).try_collect::<Vec<String>>(),
         )
         .await;
         assert_eq!(chunks.unwrap(), vec!["ab🙂", "c"]);
-        assert_eq!(
-            trace[0].sql,
-            "SELECT SUBSTRING(html FROM $3::int FOR $4::int) AS chunk\n                 FROM mails WHERE mail_id = $1 AND user_id = $2"
-        );
-        assert_eq!(trace[0].values, params![MAIL, USER, 1, 3]);
-        assert_eq!(trace[1].values, params![MAIL, USER, 4, 3]);
+        assert!(is(&trace[0], text_chunk_query(MAIL, USER, TextColumn::Html, 1, 3)));
+        assert!(is(&trace[1], text_chunk_query(MAIL, USER, TextColumn::Html, 4, 3)));
     }
 
     #[tokio::test]
@@ -1350,7 +1469,7 @@ mod tests {
         )
         .await;
         assert!(chunks.unwrap().is_empty());
-        assert_eq!(trace[0].values, params![MAIL, USER, 1, 12000]);
+        assert!(is(&trace[0], text_chunk_query(MAIL, USER, TextColumn::Text, 1, 12000)));
     }
 
     #[tokio::test]
@@ -1361,12 +1480,8 @@ mod tests {
         )
         .await;
         assert_eq!(chunks.unwrap(), vec![b"abc".to_vec(), vec![0xf0, 0x9f]]);
-        assert_eq!(
-            trace[0].sql,
-            "SELECT SUBSTRING(convert_to(text, 'UTF8') FROM $3::int FOR $4::int) AS chunk\n                 FROM mails WHERE mail_id = $1 AND user_id = $2"
-        );
-        assert_eq!(trace[0].values, params![MAIL, USER, 7, 3]);
-        assert_eq!(trace[1].values, params![MAIL, USER, 10, 3]);
+        assert!(is(&trace[0], byte_chunk_query(MAIL, USER, TextColumn::Text, 7, 3)));
+        assert!(is(&trace[1], byte_chunk_query(MAIL, USER, TextColumn::Text, 10, 3)));
     }
 
     #[tokio::test]
@@ -1377,7 +1492,7 @@ mod tests {
         )
         .await;
         assert!(chunks.unwrap().is_empty());
-        assert_eq!(trace[0].values, params![MAIL, USER, 1, 49152]);
+        assert!(is(&trace[0], byte_chunk_query(MAIL, USER, TextColumn::Html, 1, 49152)));
 
         let (chunks, _) = with_script(
             vec![rows(json!([{ "chunk": null }]))],
@@ -1400,14 +1515,14 @@ mod tests {
         assert_eq!(TextColumn::from(BodySource::Html).as_str(), "html");
     }
 
-    // Counts, UID lists and flag pushes over the pool.
+    // Counts, UID lists and flag pushes over a scripted pool.
 
     #[tokio::test]
     async fn counts_read_numbers_and_absorb_a_fault() {
         let (counts, trace) =
             with_script(vec![rows(json!([{ "total": 7, "unread": 2 }]))], count_messages(USER, None, false, None)).await;
         assert_eq!(counts, MessageCounts { total: 7, unread: 2 });
-        assert_eq!(trace[0], build_count_messages_query(USER, None, false, None));
+        assert!(is(&trace[0], build_count_messages_query(USER, None, false, None)));
 
         let (counts, _) = with_script(vec![rows(json!([{ "total": "12", "unread": null }]))], count_messages(USER, None, false, None)).await;
         assert_eq!(counts, MessageCounts { total: 12, unread: 0 });
@@ -1425,7 +1540,7 @@ mod tests {
         )
         .await;
         assert_eq!(uids, vec![4, 8, 15]);
-        assert_eq!(trace[0], build_all_uids_query(USER, Some("Archive"), false, None));
+        assert!(is(&trace[0], build_all_uids_query(USER, Some("Archive"), false, None)));
         let (uids, _) = with_script(vec![fault("08006")], get_all_uids(USER, None, false, None)).await;
         assert!(uids.is_empty());
     }
@@ -1434,7 +1549,7 @@ mod tests {
     async fn the_first_unseen_uid_is_none_when_all_are_read_or_the_read_fails() {
         let (uid, trace) = with_script(vec![rows(json!([{ "uid": 42 }]))], get_first_unseen_uid(USER, None, false, None)).await;
         assert_eq!(uid, Some(42));
-        assert_eq!(trace[0], build_first_unseen_uid_query(USER, None, false, None));
+        assert!(is(&trace[0], build_first_unseen_uid_query(USER, None, false, None)));
         let (uid, _) = with_script(vec![rows(json!([]))], get_first_unseen_uid(USER, None, false, None)).await;
         assert_eq!(uid, None);
         let (uid, _) = with_script(vec![fault("08006")], get_first_unseen_uid(USER, None, false, None)).await;
@@ -1464,12 +1579,12 @@ mod tests {
                 answered: true,
             }]
         );
-        assert_eq!(trace[0], build_mail_flag_updates_query(USER, Some("Archive"), false, &[MAIL, OTHER_MAIL], None));
+        assert!(is(&trace[0], build_mail_flag_updates_query(USER, Some("Archive"), false, &[MAIL, OTHER_MAIL], None)));
         let (updates, _) = with_script(vec![fault("08006")], get_mail_flag_updates(USER, None, false, &[MAIL], None)).await;
         assert!(updates.is_empty());
     }
 
-    // SEARCH over the pool.
+    // SEARCH over a scripted pool.
 
     #[tokio::test]
     async fn search_returns_the_positive_uids_and_absorbs_a_fault() {
@@ -1480,7 +1595,7 @@ mod tests {
         )
         .await;
         assert_eq!(uids, vec![3, 5]);
-        assert_eq!(trace[0], build_search_mails_by_uid_query(USER, None, false, &criteria, None).unwrap());
+        assert!(is(&trace[0], build_search_mails_by_uid_query(USER, None, false, &criteria, None).unwrap()));
         let (uids, _) = with_script(vec![fault("08006")], search_mails_by_uid(USER, None, false, &criteria, None)).await;
         assert!(uids.is_empty());
     }
@@ -1493,16 +1608,7 @@ mod tests {
         assert!(trace.is_empty());
     }
 
-    #[tokio::test]
-    async fn a_search_binds_its_uid_set_after_the_mailbox() {
-        let criteria = [SimplifiedCriterion::UidSet(vec![SequenceRange::range(2.0, 4.0), SequenceRange::single(9.0)])];
-        let (_, trace) =
-            with_script(vec![rows(json!([]))], search_mails_by_uid(USER, Some("Archive"), false, &criteria, None)).await;
-        assert!(trace[0].sql.contains("((x.uid >= $4 AND x.uid <= $5) OR x.uid = $6)"));
-        assert_eq!(trace[0].values, params![USER, false, "Archive", 2, 4, 9]);
-    }
-
-    // Range reads over the pool.
+    // Range reads over a scripted pool.
 
     #[tokio::test]
     async fn a_range_read_keys_validated_rows_by_mail_id_in_row_order() {
@@ -1521,7 +1627,7 @@ mod tests {
         assert_eq!(mails[1].1.uid_domain(), Some(5));
         assert_eq!(mails[1].1.subject(), None);
         let expected = build_mails_by_range_query(USER, None, false, 1.0, 9.0, true, &["read", "uid_domain"], None, None);
-        assert_eq!((trace[0].sql.as_str(), &trace[0].values), (expected.sql.as_str(), &expected.values));
+        assert!(is(&trace[0], expected.unwrap().query));
     }
 
     #[tokio::test]
@@ -1538,6 +1644,20 @@ mod tests {
         ))
         .await;
         assert!(mails.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_range_read_on_numbers_the_database_cannot_take_asks_nothing() {
+        for (start, end, use_uid, changed_since) in
+            [(1.5, 9.0, true, None), (0.0, 9.0, false, None), (1.0, f64::NAN, true, None), (1.0, 9.0, true, Some(0.5))]
+        {
+            let (mails, trace) = with_inline_reads(with_script(vec![], async {
+                get_mails_by_range(USER, None, false, start, end, use_uid, &["read"], changed_since, None).await
+            }))
+            .await;
+            assert!(mails.is_empty());
+            assert!(trace.is_empty());
+        }
     }
 
     #[test]
@@ -1564,30 +1684,37 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_identical_range_reads_share_their_rows() {
-        // No pool is configured for unit tests, so the read fails and is
-        // absorbed; what matters is that both callers hold the same result.
-        let first = get_mails_by_range(USER, Some("coalesced"), false, 1.0, 2.0, true, &["read"], None, None);
-        let second = get_mails_by_range(USER, Some("coalesced"), false, 1.0, 2.0, true, &["read"], None, None);
+        // The range is one the database cannot take, so the read is refused
+        // and absorbed without a statement, and needs no pool: what matters
+        // is that both callers hold the same result. On this test's one
+        // thread the shared run starts only once both callers have joined it.
+        let first = get_mails_by_range(USER, Some("coalesced"), false, 1.5, 2.0, true, &["read"], None, None);
+        let second = get_mails_by_range(USER, Some("coalesced"), false, 1.5, 2.0, true, &["read"], None, None);
         let (first, second) = tokio::join!(first, second);
         assert!(Arc::ptr_eq(&first, &second));
+        assert!(first.is_empty());
     }
 
-    // EXPUNGE over the pool.
+    // EXPUNGE over a scripted pool.
 
     #[tokio::test]
     async fn a_unified_sent_expunge_reserves_a_mod_sequence_then_marks_the_deleted_rows() {
         let (uids, trace) = with_script(
-            vec![rows(json!([{ "next_uid": 31 }])), rows(json!([{ "uid": 2 }, { "uid": 7 }]))],
+            vec![rows(json!([{ "next_uid": 31 }])), rows(json!([{ "uid_domain": 2 }, { "uid_domain": 7 }]))],
             expunge_deleted_mails(USER, None, true, None),
         )
         .await;
         assert_eq!(uids, vec![2, 7]);
-        assert!(trace[0].sql.contains("INSERT INTO mail_uid_counters"));
-        assert_eq!(
-            trace[1].sql,
-            "UPDATE mails SET expunged = $1, updated = CURRENT_TIMESTAMP, modseq = $2 WHERE user_id = $3 AND sent = $4 AND deleted = $5 AND expunged = $6 RETURNING uid_domain as uid"
-        );
-        assert_eq!(trace[1].values, params![true, 31, USER, true, true, false]);
+        assert!(is(&trace[0], build_modseq_query(USER)));
+        let update = mails_table()
+            .prepare_update_where(
+                &build_expunge_deleted_filters(USER, None, true),
+                &[(EXPUNGED, SetValue::from(true)), (UPDATED, SetValue::DbNow), (MODSEQ, SetValue::from(31))],
+                &[UID_DOMAIN],
+            )
+            .unwrap()
+            .unwrap();
+        assert!(is(&trace[1], update));
     }
 
     #[tokio::test]
@@ -1605,8 +1732,8 @@ mod tests {
             )
             .await;
             assert_eq!(uids, vec![2]);
-            assert_eq!(trace[0], build_expunge_deleted_inbox_query(USER, mailbox, false, None));
-            assert_eq!(trace[2].values, params![true, 31, USER, MAIL, true, false]);
+            assert!(is(&trace[0], build_expunge_deleted_inbox_query(USER, mailbox, false, None)));
+            assert_eq!(trace.len(), 3);
         }
     }
 
@@ -1615,7 +1742,7 @@ mod tests {
         let (uids, trace) = with_script(vec![rows(json!([]))], expunge_deleted_mails(USER, Some("Archive"), false, None)).await;
         assert!(uids.is_empty());
         assert_eq!(trace.len(), 1);
-        assert_eq!(trace[0], build_expunge_deleted_select_query(USER, Some("Archive"), false, None));
+        assert!(is(&trace[0], build_expunge_deleted_select_query(USER, Some("Archive"), false, None)));
     }
 
     // Another client can clear \Deleted between the lookup and the UPDATE, so
@@ -1632,11 +1759,20 @@ mod tests {
         )
         .await;
         assert_eq!(uids, vec![9]);
-        assert_eq!(
-            trace[2].sql,
-            "UPDATE mails SET expunged = $1, updated = CURRENT_TIMESTAMP, modseq = $2 WHERE user_id = $3 AND mail_id IN ($4, $5) AND deleted = $6 AND expunged = $7 RETURNING mail_id"
-        );
-        assert_eq!(trace[2].values, params![true, 31, USER, MAIL, OTHER_MAIL, true, false]);
+        let update = mails_table()
+            .prepare_update_where(
+                &[
+                    (USER_ID, Filter::from(USER)),
+                    (MAIL_ID, Filter::any_of(&[MAIL, OTHER_MAIL])),
+                    (DELETED, Filter::from(true)),
+                    (EXPUNGED, Filter::from(false)),
+                ],
+                &[(EXPUNGED, SetValue::from(true)), (UPDATED, SetValue::DbNow), (MODSEQ, SetValue::from(31))],
+                &[MAIL_ID],
+            )
+            .unwrap()
+            .unwrap();
+        assert!(is(&trace[2], update));
     }
 
     #[tokio::test]
@@ -1647,10 +1783,15 @@ mod tests {
         )
         .await;
         assert_eq!(uids.unwrap(), vec![4]);
-        assert_eq!(
-            trace[2].sql,
-            "UPDATE mails SET expunged = $1, updated = CURRENT_TIMESTAMP, modseq = $2 WHERE mail_id IN ($3) RETURNING mail_id"
-        );
+        let update = mails_table()
+            .prepare_update_where(
+                &[(MAIL_ID, Filter::any_of(&[MAIL]))],
+                &[(EXPUNGED, SetValue::from(true)), (UPDATED, SetValue::DbNow), (MODSEQ, SetValue::from(31))],
+                &[MAIL_ID],
+            )
+            .unwrap()
+            .unwrap();
+        assert!(is(&trace[2], update));
     }
 
     #[tokio::test]
@@ -1672,16 +1813,20 @@ mod tests {
         assert!(trace.is_empty());
 
         let (uids, trace) = with_script(
-            vec![rows(json!([{ "next_uid": 40 }])), rows(json!([{ "uid": 4 }]))],
+            vec![rows(json!([{ "next_uid": 40 }])), rows(json!([{ "uid_domain": 4 }]))],
             expunge_mails_by_uid(USER, None, true, &[4, 9], None),
         )
         .await;
         assert_eq!(uids.unwrap(), vec![4]);
-        assert_eq!(
-            trace[1].sql,
-            "UPDATE mails SET expunged = $1, updated = CURRENT_TIMESTAMP, modseq = $2 WHERE user_id = $3 AND sent = $4 AND expunged = $5 AND uid_domain IN ($6, $7) RETURNING uid_domain as uid"
-        );
-        assert_eq!(trace[1].values, params![true, 40, USER, true, false, 4, 9]);
+        let update = mails_table()
+            .prepare_update_where(
+                &build_expunge_uids_filters(USER, None, true, &[4, 9]),
+                &[(EXPUNGED, SetValue::from(true)), (UPDATED, SetValue::DbNow), (MODSEQ, SetValue::from(40))],
+                &[UID_DOMAIN],
+            )
+            .unwrap()
+            .unwrap();
+        assert!(is(&trace[1], update));
 
         let (uids, trace) = with_script(
             vec![
@@ -1693,7 +1838,7 @@ mod tests {
         )
         .await;
         assert_eq!(uids.unwrap(), vec![4, 9]);
-        assert_eq!(trace[0], build_expunge_uids_select_query(USER, Some("Archive"), false, &[4, 9], None));
+        assert!(is(&trace[0], build_expunge_uids_select_query(USER, Some("Archive"), false, &[4, 9], None)));
 
         let (uids, _) = with_script(vec![fault("08006")], expunge_mails_by_uid(USER, None, false, &[4], None)).await;
         assert_eq!(uids.unwrap_err().code.as_deref(), Some("08006"));
@@ -1718,5 +1863,303 @@ mod tests {
         sendable(expunge_mails_by_uid(USER, None, false, &[], None));
         sendable(pg_text_chunks(MAIL, USER, TextColumn::Text, PG_TEXT_CHUNK_CHARS));
         sendable(pg_byte_chunks(MAIL, USER, TextColumn::Text, 1, PG_TEXT_CHUNK_BYTES));
+    }
+
+    // Against a real database.
+
+    async fn new_user(username: &str) -> String {
+        let insert = schema::table("users").insert(&[("username", username.into())]).returning(["user_id"]);
+        pool().first(insert).await.unwrap().unwrap().text("user_id")
+    }
+
+    /// A mail of `user_id` with this message id and these columns, its
+    /// subject keyed as a writer keys it.
+    async fn new_mail(user_id: &str, message_id: &str, columns: &[(&str, Param)]) -> String {
+        let subject = columns
+            .iter()
+            .find_map(|(name, value)| match value {
+                Param::Text(text) if *name == "subject" => Some(text.as_str()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let mut data: Vec<(&str, Param)> = vec![
+            ("user_id", user_id.into()),
+            ("message_id", message_id.into()),
+            ("thread_subject_key", schema::thread_subject_key(subject).into()),
+        ];
+        data.extend(columns.iter().cloned());
+        let insert = schema::table("mails").insert(&data).returning(["mail_id"]);
+        pool().first(insert).await.unwrap().unwrap().text("mail_id")
+    }
+
+    fn addressed(address: &str) -> Param {
+        Param::json(&json!([{ "address": address }]))
+    }
+
+    /// `(read, saved, deleted, modseq, expunged)` of a stored mail.
+    async fn stored(mail_id: &str) -> (bool, bool, bool, i64, bool) {
+        let query = Query::table("mails")
+            .key(mails().key([mail_id]))
+            .columns(["read", "saved", "deleted", "modseq", "expunged"]);
+        let row = pool().first(query).await.unwrap().unwrap();
+        (row.bool("read"), row.bool("saved"), row.bool("deleted"), row.i64("modseq"), row.bool("expunged"))
+    }
+
+    /// The UIDs of the rows a STORE changed, ascending: an UPDATE returns
+    /// its rows in no promised order.
+    fn uids(rows: &[UpdatedMailFlags]) -> Vec<i64> {
+        let mut uids: Vec<i64> = rows.iter().map(|row| row.uid).collect();
+        uids.sort_unstable();
+        uids
+    }
+
+    fn sorted(mut uids: Vec<i64>) -> Vec<i64> {
+        uids.sort_unstable();
+        uids
+    }
+
+    #[test]
+    fn the_chunk_readers_page_a_stored_body() {
+        test_database::run(async {
+            if !test_database::ready().await {
+                return;
+            }
+            let user = new_user("imap-chunks").await;
+            let other = new_user("imap-chunks-other").await;
+            // A backslash, multi-byte and astral characters.
+            let body = format!("{}\\x ab🙂cd ☕ {}", "a".repeat(10), "z".repeat(7));
+            let mail = new_mail(&user, "<chunks@imap.test>", &[("text", body.as_str().into()), ("html", "<p>é</p>".into())]).await;
+
+            let chunks: Vec<String> = pg_text_chunks(&mail, &user, TextColumn::Text, 5).try_collect().await.unwrap();
+            assert_eq!(chunks.concat(), body);
+            assert!(chunks.iter().all(|chunk| chunk.chars().count() <= 5));
+            assert_eq!(chunks[0], "aaaaa");
+            let html: Vec<String> = pg_text_chunks(&mail, &user, TextColumn::Html, PG_TEXT_CHUNK_CHARS).try_collect().await.unwrap();
+            assert_eq!(html, vec!["<p>é</p>"]);
+
+            let bytes = |start, take| pg_byte_chunks(&mail, &user, TextColumn::Text, start, take).try_collect::<Vec<Vec<u8>>>();
+            let whole = bytes(1, 6).await.unwrap();
+            assert_eq!(whole.concat(), body.as_bytes());
+            assert!(whole.iter().all(|chunk| chunk.len() <= 6));
+            assert_eq!(bytes(4, 3).await.unwrap().concat(), &body.as_bytes()[3..]);
+            assert_eq!(bytes(1, PG_TEXT_CHUNK_BYTES).await.unwrap(), vec![body.as_bytes().to_vec()]);
+            assert!(bytes(body.len() + 1, 3).await.unwrap().is_empty());
+
+            // Another user's mail, or no mail, reads as an empty column.
+            let foreign: Vec<String> = pg_text_chunks(&mail, &other, TextColumn::Text, 5).try_collect().await.unwrap();
+            assert!(foreign.is_empty());
+            let missing = "44444444-4444-4444-8444-444444444444";
+            let none: Vec<Vec<u8>> = pg_byte_chunks(missing, &user, TextColumn::Text, 1, 3).try_collect().await.unwrap();
+            assert!(none.is_empty());
+        })
+    }
+
+    #[test]
+    fn the_reads_list_what_each_box_shows() {
+        test_database::run(async {
+            if !test_database::ready().await {
+                return;
+            }
+            let user = new_user("imap-reads").await;
+            let mail = |number: u32, uid: i64, columns: Vec<(&'static str, Param)>| {
+                let user = user.clone();
+                async move {
+                    let mut all: Vec<(&str, Param)> = vec![("uid_domain", uid.into())];
+                    all.extend(columns);
+                    new_mail(&user, &format!("<{number}@reads.imap.test>"), &all).await
+                }
+            };
+            let report = mail(1, 1, vec![("read", true.into()), ("modseq", 3.into()), ("subject", "Quarterly report".into()), ("to_address", addressed("a@one.test"))]).await;
+            let lunch = mail(2, 2, vec![("modseq", 5.into()), ("subject", "Lunch".into()), ("to_address", addressed("b@two.test"))]).await;
+            let spam = mail(3, 3, vec![("modseq", 6.into()), ("is_spam", true.into()), ("subject", "Win".into())]).await;
+            let gone = mail(4, 4, vec![("expunged", true.into()), ("subject", "Old report".into())]).await;
+            let draft = mail(5, 5, vec![("modseq", 9.into()), ("subject", "Report draft".into()), ("text", "hello".into()), ("to_address", addressed("a@one.test"))]).await;
+            let sent = mail(6, 1, vec![("sent", true.into()), ("read", true.into())]).await;
+            for (mail_id, uid) in [(&lunch, 10), (&draft, 11), (&spam, 12), (&gone, 13)] {
+                write_mailbox_uid(&user, "Archive", mail_id, uid).await.unwrap();
+            }
+            let archive = Some("Archive");
+            let one = vec!["one.test".to_string()];
+
+            assert_eq!(count_messages(&user, None, false, None).await, MessageCounts { total: 3, unread: 2 });
+            assert_eq!(count_messages(&user, archive, false, None).await, MessageCounts { total: 3, unread: 3 });
+            assert_eq!(count_messages(&user, None, false, Some(&one)).await, MessageCounts { total: 2, unread: 1 });
+            assert_eq!(count_messages(&user, Some("Junk"), false, None).await, MessageCounts { total: 1, unread: 1 });
+
+            assert_eq!(get_all_uids(&user, None, false, None).await, vec![1, 2, 5]);
+            assert_eq!(get_all_uids(&user, archive, false, None).await, vec![10, 11, 12]);
+            assert_eq!(get_all_uids(&user, None, true, None).await, vec![1]);
+            assert_eq!(get_first_unseen_uid(&user, None, false, None).await, Some(2));
+            assert_eq!(get_first_unseen_uid(&user, archive, false, None).await, Some(10));
+            assert_eq!(get_first_unseen_uid(&user, None, true, None).await, None);
+
+            let search = |mailbox, criteria: Vec<SimplifiedCriterion>| {
+                let user = user.clone();
+                async move { search_mails_by_uid(&user, mailbox, false, &criteria, None).await }
+            };
+            let subject = |text| SimplifiedCriterion::text(TextKey::Subject, text);
+            assert_eq!(search(None, vec![subject("REPORT")]).await, vec![1, 5]);
+            assert_eq!(search(None, vec![SimplifiedCriterion::not(subject("report"))]).await, vec![2]);
+            assert_eq!(
+                search(None, vec![SimplifiedCriterion::or(subject("lunch"), SimplifiedCriterion::UidSet(vec![SequenceRange::single(5.0)]))]).await,
+                vec![2, 5]
+            );
+            assert_eq!(search(None, vec![SimplifiedCriterion::UidSet(vec![SequenceRange::range(2.0, 9.0)])]).await, vec![2, 5]);
+            assert_eq!(search(None, vec![SimplifiedCriterion::text(TextKey::Text, "hello")]).await, vec![5]);
+            assert_eq!(search(None, vec![SimplifiedCriterion::bare("UNSEEN"), subject("report")]).await, vec![5]);
+            assert_eq!(search(archive, vec![SimplifiedCriterion::UidSet(vec![SequenceRange::range(11.0, 12.0)])]).await, vec![11, 12]);
+            assert_eq!(search(archive, vec![subject("report")]).await, vec![11]);
+            assert!(search(None, vec![SimplifiedCriterion::bare("KEYWORD")]).await.is_empty());
+
+            let mut updates = get_mail_flag_updates(&user, None, false, &[&report, &spam, &gone, &draft], None).await;
+            updates.sort_by_key(|update| update.uid);
+            assert_eq!(updates.iter().map(|update| update.uid).collect::<Vec<_>>(), vec![1, 3, 5]);
+            assert!(updates[0].read && !updates[1].read);
+            let updates = get_mail_flag_updates(&user, archive, false, &[&lunch, &gone, &sent], None).await;
+            assert_eq!(updates.iter().map(|update| (update.mail_id.as_str(), update.uid)).collect::<Vec<_>>(), vec![(lunch.as_str(), 10)]);
+
+            let range = |mailbox, start, end, use_uid, changed_since| {
+                let user = user.clone();
+                async move {
+                    let fields = ["read", "uid_mailbox", "text_octets"];
+                    let mails = get_mails_by_range(&user, mailbox, false, start, end, use_uid, &fields, changed_since, None).await;
+                    mails.iter().map(|(_, mail)| (mail.uid_mailbox().unwrap_or(0), mail.read().unwrap_or(false))).collect::<Vec<_>>()
+                }
+            };
+            assert_eq!(range(None, 1.0, f64::INFINITY, true, None).await, vec![(1, true), (2, false), (5, false)]);
+            assert_eq!(range(None, 2.0, 3.0, false, None).await, vec![(2, false), (5, false)]);
+            assert_eq!(range(None, 1.0, 9.0, true, Some(4.0)).await, vec![(2, false), (5, false)]);
+            assert_eq!(range(None, 2.0, 2.0, false, Some(4.0)).await, vec![(5, false)]);
+            assert_eq!(range(archive, 1.0, 9e9, true, None).await, vec![(10, false), (11, false), (12, false)]);
+            assert_eq!(range(archive, 11.0, 12.0, true, Some(4.0)).await, vec![(11, false), (12, false)]);
+            assert_eq!(range(archive, 3.0, 3.0, false, None).await, vec![(12, false)]);
+            assert!(range(None, 1.5, 3.0, true, None).await.is_empty());
+            let octets = get_mails_by_range(&user, None, false, 5.0, 5.0, true, &["text_octets", "html_octets"], None, None).await;
+            assert_eq!((octets[0].1.text_octets(), octets[0].1.html_octets()), (Some(5), Some(0)));
+        })
+    }
+
+    #[test]
+    fn a_store_changes_the_flags_the_range_addresses() {
+        test_database::run(async {
+            if !test_database::ready().await {
+                return;
+            }
+            let user = new_user("imap-store").await;
+            let mut ids = Vec::new();
+            for (uid, modseq) in [(1i64, 1i64), (2, 1), (3, 4)] {
+                let columns = [("uid_domain", Param::from(uid)), ("modseq", Param::from(modseq))];
+                ids.push(new_mail(&user, &format!("<{uid}@store.imap.test>"), &columns).await);
+            }
+            write_mailbox_uid(&user, "Archive", &ids[0], 7).await.unwrap();
+            write_mailbox_uid(&user, "Archive", &ids[1], 8).await.unwrap();
+            let store = |mailbox, start, end, use_uid, named: &'static [&'static str], operation, ceiling| {
+                let user = user.clone();
+                async move { set_mail_flags(&user, mailbox, false, start, end, named, use_uid, operation, ceiling, None).await }
+            };
+            use StoreOperationType::{Add, Flags, Remove};
+
+            // One UPDATE, one fresh mod-sequence, past the highest stored.
+            let seen = store(None, 1.0, 2.0, true, &["\\Seen"], Add, None).await;
+            assert_eq!(uids(&seen.updated), vec![1, 2]);
+            let modseq = seen.updated[0].modseq;
+            assert_eq!(modseq, 5);
+            assert!(seen.updated.iter().all(|row| row.read && row.modseq == modseq));
+            assert_eq!(stored(&ids[0]).await, (true, false, false, 5, false));
+            assert_eq!(stored(&ids[2]).await, (false, false, false, 4, false));
+
+            // A no-op answers the current flags and reserves nothing.
+            let current = store(None, 1.0, 3.0, true, &["Foo"], Add, None).await;
+            assert_eq!(current.updated.iter().map(|row| (row.uid, row.read, row.modseq)).collect::<Vec<_>>(), vec![(1, true, 5), (2, true, 5), (3, false, 4)]);
+            let guarded_no_op = store(None, 1.0, 3.0, true, &[], Add, Some(4.0)).await;
+            assert_eq!((uids(&guarded_no_op.updated), sorted(guarded_no_op.failed)), (vec![3], vec![1, 2]));
+
+            // UNCHANGEDSINCE leaves the newer rows alone and names them.
+            let guarded = store(None, 1.0, 3.0, true, &["\\Flagged"], Add, Some(4.0)).await;
+            assert_eq!((uids(&guarded.updated), sorted(guarded.failed)), (vec![3], vec![1, 2]));
+            assert_eq!(guarded.updated[0].modseq, 6);
+            assert!(guarded.updated[0].saved);
+            assert_eq!(stored(&ids[0]).await, (true, false, false, 5, false));
+            let none_pass = store(None, 1.0, 3.0, true, &["\\Flagged"], Add, Some(0.0)).await;
+            assert_eq!((uids(&none_pass.updated), sorted(none_pass.failed)), (Vec::new(), vec![1, 2, 3]));
+
+            // Sequence numbers count the box's rows.
+            let unseen = store(None, 2.0, 3.0, false, &["\\Seen"], Remove, None).await;
+            assert_eq!(uids(&unseen.updated), vec![2, 3]);
+            assert!(unseen.updated.iter().all(|row| !row.read));
+
+            // A mapped box numbers by its own UIDs.
+            let replaced = store(Some("Archive"), 7.0, 8.0, true, &["\\Deleted"], Flags, None).await;
+            assert_eq!(uids(&replaced.updated), vec![7, 8]);
+            assert!(replaced.updated.iter().all(|row| row.deleted && !row.read && !row.saved));
+            assert!(replaced.updated.iter().any(|row| row.uid == 7 && row.mail_id == ids[0]));
+            let answered = store(Some("Archive"), 2.0, 2.0, false, &["\\Answered"], Add, None).await;
+            assert_eq!(uids(&answered.updated), vec![8]);
+            assert!(answered.updated[0].answered && answered.updated[0].deleted);
+            let guarded = store(Some("Archive"), 1.0, 9.0, true, &["\\Seen"], Add, Some((answered.updated[0].modseq - 1) as f64)).await;
+            assert_eq!((uids(&guarded.updated), guarded.failed), (vec![7], vec![8]));
+
+            // Nothing addressed, or numbers the database cannot take.
+            assert_eq!(store(None, 50.0, 60.0, true, &["\\Seen"], Add, None).await, SetMailFlagsResult::default());
+            assert_eq!(store(Some("Archive"), 50.0, 60.0, true, &["\\Seen"], Add, None).await, SetMailFlagsResult::default());
+            assert_eq!(store(None, 1.5, 3.0, true, &["\\Seen"], Add, None).await, SetMailFlagsResult::default());
+            assert_eq!(store(None, 0.0, 3.0, false, &["\\Seen"], Add, None).await, SetMailFlagsResult::default());
+            assert!(!stored(&ids[1]).await.0);
+        })
+    }
+
+    #[test]
+    fn an_expunge_marks_what_the_box_may_remove() {
+        test_database::run(async {
+            if !test_database::ready().await {
+                return;
+            }
+            let user = new_user("imap-expunge").await;
+            let mail = |number: u32, uid: i64, columns: Vec<(&'static str, Param)>| {
+                let user = user.clone();
+                async move {
+                    let mut all: Vec<(&str, Param)> = vec![("uid_domain", uid.into())];
+                    all.extend(columns);
+                    new_mail(&user, &format!("<{number}@expunge.imap.test>"), &all).await
+                }
+            };
+            let deleted = || ("deleted", Param::from(true));
+            let lone = mail(1, 1, vec![deleted()]).await;
+            let filed = mail(2, 2, vec![deleted()]).await;
+            let kept = mail(3, 3, vec![]).await;
+            write_mailbox_uid(&user, "Archive", &filed, 20).await.unwrap();
+            let moved = mail(4, 4, vec![]).await;
+            write_mailbox_uid(&user, "Archive", &moved, 21).await.unwrap();
+
+            // INBOX leaves the mail filed elsewhere; the box it is filed in
+            // removes it.
+            assert_eq!(expunge_deleted_mails(&user, None, false, None).await, vec![1]);
+            assert!(stored(&lone).await.4);
+            assert!(!stored(&filed).await.4);
+            assert!(stored(&lone).await.3 > 1);
+            assert_eq!(expunge_deleted_mails(&user, Some("Archive"), false, None).await, vec![20]);
+            assert!(stored(&filed).await.4);
+            assert!(expunge_deleted_mails(&user, Some("Archive"), false, None).await.is_empty());
+
+            // MOVE removes named UIDs whatever their flags.
+            assert_eq!(expunge_mails_by_uid(&user, None, false, &[3, 99], None).await.unwrap(), vec![3]);
+            assert!(stored(&kept).await.4);
+            assert_eq!(expunge_mails_by_uid(&user, Some("Archive"), false, &[21, 21], None).await.unwrap(), vec![21]);
+            assert!(stored(&moved).await.4);
+            assert!(expunge_mails_by_uid(&user, Some("Archive"), false, &[21], None).await.unwrap().is_empty());
+
+            // The unified Sent view, whole and scoped to a domain.
+            let from = |address| ("from_address", addressed(address));
+            mail(5, 1, vec![("sent", true.into()), deleted(), from("a@one.test")]).await;
+            mail(6, 2, vec![("sent", true.into()), from("a@one.test")]).await;
+            mail(7, 3, vec![("sent", true.into()), deleted(), from("a@one.test")]).await;
+            mail(8, 4, vec![("sent", true.into()), deleted(), from("b@two.test")]).await;
+            let one = vec!["one.test".to_string()];
+            assert_eq!(sorted(expunge_deleted_mails(&user, None, true, Some(&one)).await), vec![1, 3]);
+            assert_eq!(expunge_deleted_mails(&user, None, true, None).await, vec![4]);
+            assert!(expunge_deleted_mails(&user, None, true, None).await.is_empty());
+            assert_eq!(expunge_mails_by_uid(&user, None, true, &[2], Some(&one)).await.unwrap(), vec![2]);
+            assert!(expunge_mails_by_uid(&user, None, true, &[2], None).await.unwrap().is_empty());
+        })
     }
 }

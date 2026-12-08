@@ -10,7 +10,7 @@ bun install
 bun test                        # web client and scripts
 (cd src/server && cargo test)   # server
 
-# Run development server (requires PostgreSQL; loads .env.local)
+# Run development server (requires a hoie-database server; loads .env.local)
 bun --env-file=.env.local run dev
 
 # Create an account (the server's `mail-server user` commands, from source)
@@ -42,11 +42,10 @@ src/
     │   ├── imap/     # IMAP server implementation
     │   ├── smtp/     # SMTP server
     │   ├── mails/    # Mail processing utilities
-    │   ├── postgres/ # Database layer
+    │   ├── postgres/ # Database layer; schema.rs is the database schema
     │   ├── spam/     # Spam classification (rules + Naive Bayes)
     │   └── main.rs   # Server entry point
-    ├── tests/        # Integration tests and golden fixtures
-    └── schema.json   # The database schema
+    └── tests/        # Integration tests and golden fixtures
 scripts/              # The e2e runner, the coverage gate and the .env.example check
 e2e/                  # Black-box suite, run against the server
 ```
@@ -151,7 +150,7 @@ bun run test               # Web client and script tests
 bun test --watch           # Watch mode
 bun test src/path/file.test.ts  # Single file
 bun run test:coverage      # With coverage report
-cd src/server && cargo test     # Server tests; MAIL_TEST_POSTGRES=1 adds the database-backed ones
+cd src/server && cargo test     # Server tests; TEST_DATABASE_URL adds the database-backed ones
 ```
 
 ### Black-box suite (`e2e/`)
@@ -164,7 +163,9 @@ bun run test:e2e        # builds the server, then tests it
 bun scripts/e2e.ts --debug mails-   # debug build, files whose path contains "mails-"
 ```
 
-It needs a PostgreSQL it may create databases on and `openssl` on the path;
+It needs a hoie-database server it may create databases on, named by an
+administrator's URL in `MAIL_E2E_DATABASE_URL` (default
+`database://:admin@127.0.0.1:5454`), and `openssl` on the path;
 everything else (Mailgun, the alarm webhook, the identity provider, push
 services) is a fake that checks each request the server sends it as the real
 service would, and fails the test when the real one would refuse it. The
@@ -210,9 +211,9 @@ useEffect(() => {
 Deployments depend on its environment variables, ports, database schema,
 session cookies, password digests and attachment directory.
 
-- **Schema.** The server embeds `src/server/schema.json`, the DDL it issues at
-  boot. It is edited by hand; see "Schema" in `src/server/README.md` for the
-  hashes a change needs.
+- **Schema.** `src/server/src/postgres/schema.rs` declares every table,
+  column and index, and every start brings the database up to it; see
+  "Schema" in `src/server/README.md` for what a change may add.
 - **Behaviour.** A change to what a route, IMAP command or SMTP reply does
   needs a test in `e2e/`. A new route's tests assert its whole answer; a new
   call to an outside service gets rules in that service's fake; a change to
@@ -226,8 +227,10 @@ session cookies, password digests and attachment directory.
   of behaviour changes the fixture with it.
 
 `cargo test`, run in `src/server` (its `rust-toolchain.toml` pins the
-compiler), runs the unit and integration tests; set
-`MAIL_TEST_POSTGRES=1` to include the database-backed ones. Conventions for Rust code are in `src/server/README.md`.
+compiler), runs the unit and integration tests; set `TEST_DATABASE_URL` to a
+hoie-database server's administrator URL
+(`database://:<password>@<host>:5454`) to include the database-backed ones,
+which make a database of their own. Conventions for Rust code are in `src/server/README.md`.
 
 `Dockerfile` builds the image production runs; its healthcheck is
 `healthcheck.sh`. See "Docker" in `src/server/README.md`.
@@ -440,47 +443,52 @@ Closing DB before servers causes "connection terminated" errors on active reques
 
 ## Database
 
-### PostgreSQL Setup
+### hoie-database Setup
 
-Configure via environment variables:
-- `POSTGRES_HOST`
-- `POSTGRES_PORT` (default: 5432)
-- `POSTGRES_USER`
-- `POSTGRES_PASSWORD`
-- `POSTGRES_DATABASE`
+The server stores everything in one database on a hoie-database server,
+named by one environment variable:
+- `DATABASE_URL` — `database://<database>:<password>@<host>:5454`, with
+  optional settings after a `?` (`pool=10`, at least 2); `.env.example`
+  lists them.
+
+Make the database once, as the administrator (`database create
+--if-not-exists mail` in the database image; `docs/how_to_setup.md` has the
+details). The server creates its tables itself.
 
 ### Repository Pattern
 
-Database operations are in `src/server/src/postgres/repositories/`; "Database" in `src/server/README.md` describes the pool and how statements bind their parameters.
+Database operations are in `src/server/src/postgres/repositories/`; "Database" in `src/server/README.md`'s conventions describes the pool and how statements type their values.
 
 Never fetch N rows to find 1: when a lookup would read every row and filter in code (e.g., every mailbox of a user to find one by name), write a targeted query or a specialized repository function instead.
 
 ### Migrations
 
-Schema migrations run automatically on startup (`src/server/src/postgres/initialize.rs` and `migration.rs`), from `src/server/schema.json`.
+Schema migrations run automatically on startup (`src/server/src/postgres/initialize.rs` and `migration.rs`), from `src/server/src/postgres/schema.rs`. They add what is missing and never drop or change anything.
 
 ### Data Integrity Constraints
 
 **Add UNIQUE constraints for natural keys** to prevent duplicate data at the database level, not just the application level. Application-level dedup is insufficient — race conditions, retries, and concurrent connections can all create duplicates.
 
-```sql
--- Add unique constraint with conflict handling for existing data
-ALTER TABLE mails ADD CONSTRAINT mails_user_message_unique
-  UNIQUE (user_id, message_id);
+```rust
+// src/server/src/postgres/schema.rs: a unique index on the table
+.unique(INDEX_MAILS_USER_MESSAGE, ["user_id", "message_id"])
 ```
 
-When inserting data that may conflict, use `ON CONFLICT`:
+Before it builds a unique index on a table that has rows, the migration
+refuses to start while any key is duplicated; remove the duplicates first.
 
-```typescript
+When inserting data that may conflict, name the index the conflict is on:
+
+```rust
 // ✅ Good — upsert handles duplicates gracefully
-await pool.query(
-  `INSERT INTO mails (...) VALUES (...)
-   ON CONFLICT (user_id, message_id) DO UPDATE SET ...`,
-  values
-);
+Insert::into("spam_training")
+    .columns(["user_id", "word", "spam_count", "ham_count"])
+    .values([..])
+    .on_conflict_update(INDEX_SPAM_TRAINING_USER_WORD)
+    .update("spam_count", col("spam_count").add(excluded("spam_count")))
 ```
 
-For manual migration scripts (DDL changes the automatic migration system can't handle), place them in `migrations/` with a numbered prefix. See `migrations/001_unique_user_message_id.sql` for a complete example that safely deduplicates existing data before adding the constraint.
+`migrations/` holds SQL scripts from when the server ran on PostgreSQL; `migrations/001_unique_user_message_id.sql` deduplicated existing data before adding the constraint. The database has no SQL, so they do not run on it as they are.
 
 **Rule:** If a combination of columns should be unique (e.g., user + email message ID), enforce it at the database level, not just in code.
 
@@ -511,7 +519,7 @@ The `sandbox` attribute restricts:
 
 **Never add `allow-scripts` to email iframes** - this would enable XSS attacks via malicious emails.
 
-When rendering search highlights from `ts_headline`, **sanitize the output** before using `dangerouslySetInnerHTML`. PostgreSQL's `ts_headline` strips most tags by default but can pass through crafted content:
+When rendering search highlights (the database's headline of a match, `ts_headline` in PostgreSQL's day), **sanitize the output** before using `dangerouslySetInnerHTML`. A headline is cut from the stored text and can pass through crafted content:
 
 ```typescript
 // ✅ Good — sanitize ts_headline output
@@ -699,7 +707,7 @@ Rate limit counters should be shared across HTTP/IMAP/SMTP to prevent protocol-s
 
 ### Deployment
 
-Merges to `main` trigger Docker image build and deployment. The image is `Dockerfile`; its Bun stage runs `bun run typecheck` and `bun test`, and builds the web client; the final image has the server binary and the built client, and no Bun. Before the image is built, CD's `rust-test` job runs the Rust unit and integration tests against PostgreSQL (`cargo test --locked` with `MAIL_TEST_POSTGRES=1`, as `e2e.yml`'s `rust-unit` does) — the deployment fails if any of these fail. CD does not wait for a CI run; the black-box suite (`e2e/`) runs on pull requests only.
+Merges to `main` trigger Docker image build and deployment. The image is `Dockerfile`; its Bun stage runs `bun run typecheck` and `bun test`, and builds the web client; the final image has the server binary and the built client, and no Bun. Before the image is built, CD's `rust-test` job runs the Rust unit and integration tests against a hoie-database service (`cargo test --locked` with `TEST_DATABASE_URL`, as `e2e.yml`'s `rust-unit` does) — the deployment fails if any of these fail. CD does not wait for a CI run; the black-box suite (`e2e/`) runs on pull requests only.
 
 The image's Bun stage (`oven/bun:<version>`) and CI use one Bun release, 1.4.4, the minimum `package.json` names. Keep them pinned to one version.
 

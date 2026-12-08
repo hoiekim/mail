@@ -1,7 +1,7 @@
 # Mail server
 
 The Mail backend in Rust: the HTTP API, the IMAP server and the SMTP server,
-on PostgreSQL.
+on hoie-database.
 
 Deployments depend on its environment variables (`.env.example`), ports,
 database schema, session cookies, password digests and attachment directory.
@@ -48,7 +48,11 @@ mail-server user disable <username>
 
 It brings the schema to what the server expects first, as a boot does. The
 password is read without echo on a terminal and as the first line of standard
-input otherwise. From the repository root, `bun run user …` runs it through
+input otherwise.
+
+`mail-server migrate` only brings the schema up to date, prints what it
+added and then `the schema is up to date`, and exits. It needs nothing but
+`DATABASE_URL`. From the repository root, `bun run user …` runs it through
 `cargo run` (`docs/how_to_setup.md` has the details).
 
 ## Docker
@@ -105,41 +109,47 @@ See `e2e/README.md` for what the black-box suite needs.
 
 ## Schema
 
-`schema.json` is the DDL the server issues at boot: each table's
-`CREATE TABLE` and its columns (a boot adds the ones an existing table lacks),
-the search trigger, the indexes and the maintenance statements, with a hash
-for each half. It is edited by hand. This crate embeds it.
-
-A changed table (edit its `createSql` and its `columns` together) or search
-trigger needs a new 16-character `schemaHash` (`openssl rand -hex 8`): a
-database still marked with the old value takes the slow path at its next boot.
-A changed index or maintenance statement needs a new `maintenanceHash` the
-same way. `e2e/http/boot.e2e.ts` checks that a first boot creates what the file
-lists.
+`src/postgres/schema.rs` declares every table, column, key, check and index.
+Every start, and `mail-server migrate`, brings the database up to it under
+the named lock `mail.migrate`: it creates the tables, columns and indexes that
+are missing and logs each one, and never drops or changes anything. A column
+added to a table that exists needs a default or must be nullable; a foreign
+key or a check can only be declared with a new table. An index build holds
+every writer up for as long as it takes, so run `mail-server migrate` before
+rolling out a release that adds an index to a large table.
 
 ## Conventions
 
 These exist because the server has to agree byte for byte, in places, with
 what its clients, cookies and stored data expect.
 
-**Database.** Use `postgres::pool()` and the `params!` macro. Every parameter
-is bound as text and typed by the statement. Rows come back as
-`postgres::Row` with each column already in its API shape: BIGINT and NUMERIC
-as numbers, `timestamptz` as an ISO string in milliseconds, JSONB as
+**Database.** Build statements with the client's `Query`, `Insert`,
+`Update` and `Delete`, and run them through an `Executor`: `postgres::pool()`,
+or the `Tx` of an exclusive transaction. Values are typed by their column with
+`schema::table(..)` (`eq`, `val`, `insert`, `key`). Rows come back as
+`postgres::Row` with each column already in its API shape: integers as
+numbers, timestamps as ISO strings in milliseconds, json as
 `serde_json::Value`.
 
 ```rust
-let result = pool()
-    .query("SELECT mail_id, read FROM mails WHERE user_id = $1", &params![user_id])
+let mails = schema::table("mails");
+let rows = pool()
+    .rows(
+        Query::table("mails")
+            .index(schema::INDEX_MAILS_USER_DATE, KeyRange::eq([mails.val("user_id", user_id)]))
+            .columns(["mail_id", "read"]),
+    )
     .await?;
-for row in &result.rows {
+for row in &rows {
     let (id, read) = (row.text("mail_id"), row.bool("read"));
 }
 ```
 
-Bind a JSONB value with `Param::json(&value)` and a list for `= ANY($1)` with
-`Param::array(&items)`. For a transaction or an advisory lock, check out one
-connection with `pool().connect()`.
+Name the index a query reads: the `INDEX_*` constants in `schema.rs` say
+which reads each one serves. A json value is `Param::json(&value)` and a list
+for `in_list` is `Param::array(&items)`. `with_transaction` runs work as the
+database's only writer, so it takes no row locks; inside it, write through
+its `Tx` only.
 
 **JSON.** `serde_json` is built with `preserve_order`. Response fields keep
 the order they are written in: the `ETag` is a hash of the body.

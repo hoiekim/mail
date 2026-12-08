@@ -1,2002 +1,8 @@
 {
- "statements": [
-  {
-   "fn": "buildDomainUidQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "sent": false
-   },
-   "sql": "\n    INSERT INTO mail_uid_counters (user_id, uid_kind, uid_scope, sent, last_uid)\n    VALUES ($1, $2, $3, $4, (\n      SELECT COALESCE(MAX(uid_domain), 0) + 1 FROM mails\n      WHERE user_id = $1 AND sent = $4\n    ))\n    ON CONFLICT (user_id, uid_kind, uid_scope, sent)\n    DO UPDATE SET last_uid = mail_uid_counters.last_uid + 1\n    RETURNING last_uid AS next_uid\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "domain",
-    "",
-    false
-   ]
-  },
-  {
-   "fn": "buildDomainUidNextQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "sent": false
-   },
-   "sql": "\n    SELECT COALESCE(\n      (\n        SELECT last_uid + 1 FROM mail_uid_counters\n        WHERE user_id = $1 AND uid_kind = $2\n          AND uid_scope = $3 AND sent = $4\n      ),\n      (\n      SELECT COALESCE(MAX(uid_domain), 0) + 1 FROM mails\n      WHERE user_id = $1 AND sent = $4\n    )\n    ) AS uid_next\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "domain",
-    "",
-    false
-   ]
-  },
-  {
-   "fn": "buildAccountUidQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "account": "user@hoie.kim",
-    "sent": false
-   },
-   "sql": "\n    INSERT INTO mail_uid_counters (user_id, uid_kind, uid_scope, sent, last_uid)\n    VALUES ($1, $2, $3, $4, (\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1\n        AND mailbox IN ($5, $6)\n    ))\n    ON CONFLICT (user_id, uid_kind, uid_scope, sent)\n    DO UPDATE SET last_uid = mail_uid_counters.last_uid + 1\n    RETURNING last_uid AS next_uid\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "account",
-    "user@hoie.kim",
-    false,
-    "INBOX/accounts/user",
-    "user"
-   ]
-  },
-  {
-   "fn": "buildAccountUidNextQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "account": "user@hoie.kim",
-    "sent": false
-   },
-   "sql": "\n    SELECT COALESCE(\n      (\n        SELECT last_uid + 1 FROM mail_uid_counters\n        WHERE user_id = $1 AND uid_kind = $2\n          AND uid_scope = $3 AND sent = $4\n      ),\n      (\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1\n        AND mailbox IN ($5, $6)\n    )\n    ) AS uid_next\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "account",
-    "user@hoie.kim",
-    false,
-    "INBOX/accounts/user",
-    "user"
-   ]
-  },
-  {
-   "fn": "buildAccountUidQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "account": "plain",
-    "sent": false
-   },
-   "sql": "\n    INSERT INTO mail_uid_counters (user_id, uid_kind, uid_scope, sent, last_uid)\n    VALUES ($1, $2, $3, $4, (\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1\n        AND mailbox IN ($5, $6)\n    ))\n    ON CONFLICT (user_id, uid_kind, uid_scope, sent)\n    DO UPDATE SET last_uid = mail_uid_counters.last_uid + 1\n    RETURNING last_uid AS next_uid\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "account",
-    "plain",
-    false,
-    "INBOX/accounts/plain",
-    "plain"
-   ]
-  },
-  {
-   "fn": "buildAccountUidNextQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "account": "plain",
-    "sent": false
-   },
-   "sql": "\n    SELECT COALESCE(\n      (\n        SELECT last_uid + 1 FROM mail_uid_counters\n        WHERE user_id = $1 AND uid_kind = $2\n          AND uid_scope = $3 AND sent = $4\n      ),\n      (\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1\n        AND mailbox IN ($5, $6)\n    )\n    ) AS uid_next\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "account",
-    "plain",
-    false,
-    "INBOX/accounts/plain",
-    "plain"
-   ]
-  },
-  {
-   "fn": "buildAccountUidQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "account": "",
-    "sent": false
-   },
-   "sql": "\n    INSERT INTO mail_uid_counters (user_id, uid_kind, uid_scope, sent, last_uid)\n    VALUES ($1, $2, $3, $4, (\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1\n        AND mailbox IN ($5, $6)\n    ))\n    ON CONFLICT (user_id, uid_kind, uid_scope, sent)\n    DO UPDATE SET last_uid = mail_uid_counters.last_uid + 1\n    RETURNING last_uid AS next_uid\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "account",
-    "",
-    false,
-    "INBOX/accounts/",
-    ""
-   ]
-  },
-  {
-   "fn": "buildAccountUidNextQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "account": "",
-    "sent": false
-   },
-   "sql": "\n    SELECT COALESCE(\n      (\n        SELECT last_uid + 1 FROM mail_uid_counters\n        WHERE user_id = $1 AND uid_kind = $2\n          AND uid_scope = $3 AND sent = $4\n      ),\n      (\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1\n        AND mailbox IN ($5, $6)\n    )\n    ) AS uid_next\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "account",
-    "",
-    false,
-    "INBOX/accounts/",
-    ""
-   ]
-  },
-  {
-   "fn": "buildAccountUidQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "account": "a@b@c",
-    "sent": false
-   },
-   "sql": "\n    INSERT INTO mail_uid_counters (user_id, uid_kind, uid_scope, sent, last_uid)\n    VALUES ($1, $2, $3, $4, (\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1\n        AND mailbox IN ($5, $6)\n    ))\n    ON CONFLICT (user_id, uid_kind, uid_scope, sent)\n    DO UPDATE SET last_uid = mail_uid_counters.last_uid + 1\n    RETURNING last_uid AS next_uid\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "account",
-    "a@b@c",
-    false,
-    "INBOX/accounts/a",
-    "a"
-   ]
-  },
-  {
-   "fn": "buildAccountUidNextQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "account": "a@b@c",
-    "sent": false
-   },
-   "sql": "\n    SELECT COALESCE(\n      (\n        SELECT last_uid + 1 FROM mail_uid_counters\n        WHERE user_id = $1 AND uid_kind = $2\n          AND uid_scope = $3 AND sent = $4\n      ),\n      (\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1\n        AND mailbox IN ($5, $6)\n    )\n    ) AS uid_next\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "account",
-    "a@b@c",
-    false,
-    "INBOX/accounts/a",
-    "a"
-   ]
-  },
-  {
-   "fn": "buildAccountUidQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "account": "Üser@example.com",
-    "sent": false
-   },
-   "sql": "\n    INSERT INTO mail_uid_counters (user_id, uid_kind, uid_scope, sent, last_uid)\n    VALUES ($1, $2, $3, $4, (\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1\n        AND mailbox IN ($5, $6)\n    ))\n    ON CONFLICT (user_id, uid_kind, uid_scope, sent)\n    DO UPDATE SET last_uid = mail_uid_counters.last_uid + 1\n    RETURNING last_uid AS next_uid\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "account",
-    "Üser@example.com",
-    false,
-    "INBOX/accounts/Üser",
-    "Üser"
-   ]
-  },
-  {
-   "fn": "buildAccountUidNextQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "account": "Üser@example.com",
-    "sent": false
-   },
-   "sql": "\n    SELECT COALESCE(\n      (\n        SELECT last_uid + 1 FROM mail_uid_counters\n        WHERE user_id = $1 AND uid_kind = $2\n          AND uid_scope = $3 AND sent = $4\n      ),\n      (\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1\n        AND mailbox IN ($5, $6)\n    )\n    ) AS uid_next\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "account",
-    "Üser@example.com",
-    false,
-    "INBOX/accounts/Üser",
-    "Üser"
-   ]
-  },
-  {
-   "fn": "buildDomainUidQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "sent": true
-   },
-   "sql": "\n    INSERT INTO mail_uid_counters (user_id, uid_kind, uid_scope, sent, last_uid)\n    VALUES ($1, $2, $3, $4, (\n      SELECT COALESCE(MAX(uid_domain), 0) + 1 FROM mails\n      WHERE user_id = $1 AND sent = $4\n    ))\n    ON CONFLICT (user_id, uid_kind, uid_scope, sent)\n    DO UPDATE SET last_uid = mail_uid_counters.last_uid + 1\n    RETURNING last_uid AS next_uid\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "domain",
-    "",
-    true
-   ]
-  },
-  {
-   "fn": "buildDomainUidNextQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "sent": true
-   },
-   "sql": "\n    SELECT COALESCE(\n      (\n        SELECT last_uid + 1 FROM mail_uid_counters\n        WHERE user_id = $1 AND uid_kind = $2\n          AND uid_scope = $3 AND sent = $4\n      ),\n      (\n      SELECT COALESCE(MAX(uid_domain), 0) + 1 FROM mails\n      WHERE user_id = $1 AND sent = $4\n    )\n    ) AS uid_next\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "domain",
-    "",
-    true
-   ]
-  },
-  {
-   "fn": "buildAccountUidQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "account": "user@hoie.kim",
-    "sent": true
-   },
-   "sql": "\n    INSERT INTO mail_uid_counters (user_id, uid_kind, uid_scope, sent, last_uid)\n    VALUES ($1, $2, $3, $4, (\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1\n        AND mailbox IN ($5, $6)\n    ))\n    ON CONFLICT (user_id, uid_kind, uid_scope, sent)\n    DO UPDATE SET last_uid = mail_uid_counters.last_uid + 1\n    RETURNING last_uid AS next_uid\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "account",
-    "user@hoie.kim",
-    true,
-    "Sent Messages/accounts/user",
-    "user"
-   ]
-  },
-  {
-   "fn": "buildAccountUidNextQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "account": "user@hoie.kim",
-    "sent": true
-   },
-   "sql": "\n    SELECT COALESCE(\n      (\n        SELECT last_uid + 1 FROM mail_uid_counters\n        WHERE user_id = $1 AND uid_kind = $2\n          AND uid_scope = $3 AND sent = $4\n      ),\n      (\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1\n        AND mailbox IN ($5, $6)\n    )\n    ) AS uid_next\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "account",
-    "user@hoie.kim",
-    true,
-    "Sent Messages/accounts/user",
-    "user"
-   ]
-  },
-  {
-   "fn": "buildAccountUidQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "account": "plain",
-    "sent": true
-   },
-   "sql": "\n    INSERT INTO mail_uid_counters (user_id, uid_kind, uid_scope, sent, last_uid)\n    VALUES ($1, $2, $3, $4, (\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1\n        AND mailbox IN ($5, $6)\n    ))\n    ON CONFLICT (user_id, uid_kind, uid_scope, sent)\n    DO UPDATE SET last_uid = mail_uid_counters.last_uid + 1\n    RETURNING last_uid AS next_uid\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "account",
-    "plain",
-    true,
-    "Sent Messages/accounts/plain",
-    "plain"
-   ]
-  },
-  {
-   "fn": "buildAccountUidNextQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "account": "plain",
-    "sent": true
-   },
-   "sql": "\n    SELECT COALESCE(\n      (\n        SELECT last_uid + 1 FROM mail_uid_counters\n        WHERE user_id = $1 AND uid_kind = $2\n          AND uid_scope = $3 AND sent = $4\n      ),\n      (\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1\n        AND mailbox IN ($5, $6)\n    )\n    ) AS uid_next\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "account",
-    "plain",
-    true,
-    "Sent Messages/accounts/plain",
-    "plain"
-   ]
-  },
-  {
-   "fn": "buildAccountUidQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "account": "",
-    "sent": true
-   },
-   "sql": "\n    INSERT INTO mail_uid_counters (user_id, uid_kind, uid_scope, sent, last_uid)\n    VALUES ($1, $2, $3, $4, (\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1\n        AND mailbox IN ($5, $6)\n    ))\n    ON CONFLICT (user_id, uid_kind, uid_scope, sent)\n    DO UPDATE SET last_uid = mail_uid_counters.last_uid + 1\n    RETURNING last_uid AS next_uid\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "account",
-    "",
-    true,
-    "Sent Messages/accounts/",
-    ""
-   ]
-  },
-  {
-   "fn": "buildAccountUidNextQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "account": "",
-    "sent": true
-   },
-   "sql": "\n    SELECT COALESCE(\n      (\n        SELECT last_uid + 1 FROM mail_uid_counters\n        WHERE user_id = $1 AND uid_kind = $2\n          AND uid_scope = $3 AND sent = $4\n      ),\n      (\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1\n        AND mailbox IN ($5, $6)\n    )\n    ) AS uid_next\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "account",
-    "",
-    true,
-    "Sent Messages/accounts/",
-    ""
-   ]
-  },
-  {
-   "fn": "buildAccountUidQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "account": "a@b@c",
-    "sent": true
-   },
-   "sql": "\n    INSERT INTO mail_uid_counters (user_id, uid_kind, uid_scope, sent, last_uid)\n    VALUES ($1, $2, $3, $4, (\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1\n        AND mailbox IN ($5, $6)\n    ))\n    ON CONFLICT (user_id, uid_kind, uid_scope, sent)\n    DO UPDATE SET last_uid = mail_uid_counters.last_uid + 1\n    RETURNING last_uid AS next_uid\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "account",
-    "a@b@c",
-    true,
-    "Sent Messages/accounts/a",
-    "a"
-   ]
-  },
-  {
-   "fn": "buildAccountUidNextQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "account": "a@b@c",
-    "sent": true
-   },
-   "sql": "\n    SELECT COALESCE(\n      (\n        SELECT last_uid + 1 FROM mail_uid_counters\n        WHERE user_id = $1 AND uid_kind = $2\n          AND uid_scope = $3 AND sent = $4\n      ),\n      (\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1\n        AND mailbox IN ($5, $6)\n    )\n    ) AS uid_next\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "account",
-    "a@b@c",
-    true,
-    "Sent Messages/accounts/a",
-    "a"
-   ]
-  },
-  {
-   "fn": "buildAccountUidQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "account": "Üser@example.com",
-    "sent": true
-   },
-   "sql": "\n    INSERT INTO mail_uid_counters (user_id, uid_kind, uid_scope, sent, last_uid)\n    VALUES ($1, $2, $3, $4, (\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1\n        AND mailbox IN ($5, $6)\n    ))\n    ON CONFLICT (user_id, uid_kind, uid_scope, sent)\n    DO UPDATE SET last_uid = mail_uid_counters.last_uid + 1\n    RETURNING last_uid AS next_uid\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "account",
-    "Üser@example.com",
-    true,
-    "Sent Messages/accounts/Üser",
-    "Üser"
-   ]
-  },
-  {
-   "fn": "buildAccountUidNextQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "account": "Üser@example.com",
-    "sent": true
-   },
-   "sql": "\n    SELECT COALESCE(\n      (\n        SELECT last_uid + 1 FROM mail_uid_counters\n        WHERE user_id = $1 AND uid_kind = $2\n          AND uid_scope = $3 AND sent = $4\n      ),\n      (\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1\n        AND mailbox IN ($5, $6)\n    )\n    ) AS uid_next\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "account",
-    "Üser@example.com",
-    true,
-    "Sent Messages/accounts/Üser",
-    "Üser"
-   ]
-  },
-  {
-   "fn": "buildMailboxUidQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Starred"
-   },
-   "sql": "\n    INSERT INTO mail_uid_counters (user_id, uid_kind, uid_scope, sent, last_uid)\n    VALUES ($1, $2, $3, $4, (\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1 AND mailbox = $5\n    ))\n    ON CONFLICT (user_id, uid_kind, uid_scope, sent)\n    DO UPDATE SET last_uid = mail_uid_counters.last_uid + 1\n    RETURNING last_uid AS next_uid\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "mailbox",
-    "Starred",
-    false,
-    "Starred"
-   ]
-  },
-  {
-   "fn": "buildMailboxUidNextQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Starred"
-   },
-   "sql": "\n    SELECT COALESCE(\n      (\n        SELECT last_uid + 1 FROM mail_uid_counters\n        WHERE user_id = $1 AND uid_kind = $2\n          AND uid_scope = $3 AND sent = $4\n      ),\n      (\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1 AND mailbox = $5\n    )\n    ) AS uid_next\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "mailbox",
-    "Starred",
-    false,
-    "Starred"
-   ]
-  },
-  {
-   "fn": "buildMailboxUidQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Trash"
-   },
-   "sql": "\n    INSERT INTO mail_uid_counters (user_id, uid_kind, uid_scope, sent, last_uid)\n    VALUES ($1, $2, $3, $4, (\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1 AND mailbox = $5\n    ))\n    ON CONFLICT (user_id, uid_kind, uid_scope, sent)\n    DO UPDATE SET last_uid = mail_uid_counters.last_uid + 1\n    RETURNING last_uid AS next_uid\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "mailbox",
-    "Trash",
-    false,
-    "Trash"
-   ]
-  },
-  {
-   "fn": "buildMailboxUidNextQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Trash"
-   },
-   "sql": "\n    SELECT COALESCE(\n      (\n        SELECT last_uid + 1 FROM mail_uid_counters\n        WHERE user_id = $1 AND uid_kind = $2\n          AND uid_scope = $3 AND sent = $4\n      ),\n      (\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1 AND mailbox = $5\n    )\n    ) AS uid_next\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "mailbox",
-    "Trash",
-    false,
-    "Trash"
-   ]
-  },
-  {
-   "fn": "buildMailboxUidQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Archive/2024"
-   },
-   "sql": "\n    INSERT INTO mail_uid_counters (user_id, uid_kind, uid_scope, sent, last_uid)\n    VALUES ($1, $2, $3, $4, (\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1 AND mailbox = $5\n    ))\n    ON CONFLICT (user_id, uid_kind, uid_scope, sent)\n    DO UPDATE SET last_uid = mail_uid_counters.last_uid + 1\n    RETURNING last_uid AS next_uid\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "mailbox",
-    "Archive/2024",
-    false,
-    "Archive/2024"
-   ]
-  },
-  {
-   "fn": "buildMailboxUidNextQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Archive/2024"
-   },
-   "sql": "\n    SELECT COALESCE(\n      (\n        SELECT last_uid + 1 FROM mail_uid_counters\n        WHERE user_id = $1 AND uid_kind = $2\n          AND uid_scope = $3 AND sent = $4\n      ),\n      (\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1 AND mailbox = $5\n    )\n    ) AS uid_next\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "mailbox",
-    "Archive/2024",
-    false,
-    "Archive/2024"
-   ]
-  },
-  {
-   "fn": "buildMailboxUidQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": ""
-   },
-   "sql": "\n    INSERT INTO mail_uid_counters (user_id, uid_kind, uid_scope, sent, last_uid)\n    VALUES ($1, $2, $3, $4, (\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1 AND mailbox = $5\n    ))\n    ON CONFLICT (user_id, uid_kind, uid_scope, sent)\n    DO UPDATE SET last_uid = mail_uid_counters.last_uid + 1\n    RETURNING last_uid AS next_uid\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "mailbox",
-    "",
-    false,
-    ""
-   ]
-  },
-  {
-   "fn": "buildMailboxUidNextQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": ""
-   },
-   "sql": "\n    SELECT COALESCE(\n      (\n        SELECT last_uid + 1 FROM mail_uid_counters\n        WHERE user_id = $1 AND uid_kind = $2\n          AND uid_scope = $3 AND sent = $4\n      ),\n      (\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1 AND mailbox = $5\n    )\n    ) AS uid_next\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "mailbox",
-    "",
-    false,
-    ""
-   ]
-  },
-  {
-   "fn": "buildWriteMailboxUidQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Archive",
-    "mail_id": "22222222-2222-4222-8222-222222222222",
-    "uid": 7
-   },
-   "sql": "INSERT INTO mail_mailbox_uid (user_id, mailbox, mail_id, uid)\n       VALUES ($1, $2, $3, $4)\n       ON CONFLICT (user_id, mailbox, mail_id)\n         DO UPDATE SET uid = mail_mailbox_uid.uid\n       RETURNING uid",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "Archive",
-    "22222222-2222-4222-8222-222222222222",
-    7
-   ]
-  },
-  {
-   "fn": "buildWriteMailboxUidQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "INBOX",
-    "mail_id": "22222222-2222-4222-8222-222222222222",
-    "uid": 2147483648
-   },
-   "sql": "INSERT INTO mail_mailbox_uid (user_id, mailbox, mail_id, uid)\n       VALUES ($1, $2, $3, $4)\n       ON CONFLICT (user_id, mailbox, mail_id)\n         DO UPDATE SET uid = mail_mailbox_uid.uid\n       RETURNING uid",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "INBOX",
-    "22222222-2222-4222-8222-222222222222",
-    2147483648
-   ]
-  },
-  {
-   "fn": "buildModseqQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111"
-   },
-   "sql": "\n    INSERT INTO mail_uid_counters (user_id, uid_kind, uid_scope, sent, last_uid)\n    VALUES ($1, $2, $3, $4, (\n      SELECT COALESCE(MAX(modseq), 0) + 1 FROM mails\n      WHERE user_id = $1\n    ))\n    ON CONFLICT (user_id, uid_kind, uid_scope, sent)\n    DO UPDATE SET last_uid = mail_uid_counters.last_uid + 1\n    RETURNING last_uid AS next_uid\n  ",
-   "values": [
-    "11111111-1111-4111-8111-111111111111",
-    "modseq",
-    "",
-    false
-   ]
-  },
-  {
-   "fn": "buildMarkMailSpamQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mail_id": "22222222-2222-4222-8222-222222222222",
-    "is_spam": true,
-    "modseq": 41
-   },
-   "sql": "UPDATE mails SET is_spam = $1, updated = NOW(), modseq = $4\n       WHERE mail_id = $2 AND user_id = $3 AND expunged = FALSE\n         AND is_spam IS DISTINCT FROM $1\n       RETURNING mail_id",
-   "values": [
-    true,
-    "22222222-2222-4222-8222-222222222222",
-    "11111111-1111-4111-8111-111111111111",
-    41
-   ]
-  },
-  {
-   "fn": "buildMarkMailSpamQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mail_id": "22222222-2222-4222-8222-222222222222",
-    "is_spam": false,
-    "modseq": 41
-   },
-   "sql": "UPDATE mails SET is_spam = $1, updated = NOW(), modseq = $4\n       WHERE mail_id = $2 AND user_id = $3 AND expunged = FALSE\n         AND is_spam IS DISTINCT FROM $1\n       RETURNING mail_id",
-   "values": [
-    false,
-    "22222222-2222-4222-8222-222222222222",
-    "11111111-1111-4111-8111-111111111111",
-    41
-   ]
-  },
-  {
-   "fn": "buildMailExistsQuery",
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mail_id": "22222222-2222-4222-8222-222222222222"
-   },
-   "sql": "SELECT 1 FROM mails WHERE mail_id = $1 AND user_id = $2 AND expunged = FALSE LIMIT 1",
-   "values": [
-    "22222222-2222-4222-8222-222222222222",
-    "11111111-1111-4111-8111-111111111111"
-   ]
-  }
- ],
- "setFlags": [
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": null,
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq FROM mails WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND is_spam = FALSE AND draft = FALSE",
-   "matchedUidSql": "SELECT uid_domain as uid FROM mails WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND is_spam = FALSE AND draft = FALSE",
-   "updateSql": "UPDATE mails\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $5\n        WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND is_spam = FALSE AND draft = FALSE\n        RETURNING mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": null,
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq FROM mails WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND is_spam = FALSE AND draft = FALSE",
-   "matchedUidSql": "SELECT uid_domain as uid FROM mails WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND is_spam = FALSE AND draft = FALSE",
-   "updateSql": "UPDATE mails\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $5\n        WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND is_spam = FALSE AND draft = FALSE AND modseq <= $6\n        RETURNING mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": null,
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq FROM mails WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND is_spam = FALSE AND draft = FALSE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )",
-   "matchedUidSql": "SELECT uid_domain as uid FROM mails WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND is_spam = FALSE AND draft = FALSE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )",
-   "updateSql": "UPDATE mails\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $5\n        WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND is_spam = FALSE AND draft = FALSE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )\n        RETURNING mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": null,
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq FROM mails WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND is_spam = FALSE AND draft = FALSE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )",
-   "matchedUidSql": "SELECT uid_domain as uid FROM mails WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND is_spam = FALSE AND draft = FALSE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )",
-   "updateSql": "UPDATE mails\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $5\n        WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND is_spam = FALSE AND draft = FALSE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      ) AND modseq <= $6\n        RETURNING mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": null,
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq FROM mails WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE",
-   "matchedUidSql": "SELECT uid_domain as uid FROM mails WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE",
-   "updateSql": "UPDATE mails\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $5\n        WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE\n        RETURNING mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": null,
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq FROM mails WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE",
-   "matchedUidSql": "SELECT uid_domain as uid FROM mails WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE",
-   "updateSql": "UPDATE mails\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $5\n        WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND modseq <= $6\n        RETURNING mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": null,
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq FROM mails WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )",
-   "matchedUidSql": "SELECT uid_domain as uid FROM mails WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )",
-   "updateSql": "UPDATE mails\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $5\n        WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )\n        RETURNING mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": null,
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq FROM mails WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )",
-   "matchedUidSql": "SELECT uid_domain as uid FROM mails WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )",
-   "updateSql": "UPDATE mails\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $5\n        WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      ) AND modseq <= $6\n        RETURNING mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Junk",
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq FROM mails WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND is_spam = TRUE",
-   "matchedUidSql": "SELECT uid_domain as uid FROM mails WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND is_spam = TRUE",
-   "updateSql": "UPDATE mails\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $5\n        WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND is_spam = TRUE\n        RETURNING mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Junk",
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq FROM mails WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND is_spam = TRUE",
-   "matchedUidSql": "SELECT uid_domain as uid FROM mails WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND is_spam = TRUE",
-   "updateSql": "UPDATE mails\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $5\n        WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND is_spam = TRUE AND modseq <= $6\n        RETURNING mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Junk",
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq FROM mails WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND is_spam = TRUE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )",
-   "matchedUidSql": "SELECT uid_domain as uid FROM mails WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND is_spam = TRUE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )",
-   "updateSql": "UPDATE mails\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $5\n        WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND is_spam = TRUE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )\n        RETURNING mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Junk",
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq FROM mails WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND is_spam = TRUE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )",
-   "matchedUidSql": "SELECT uid_domain as uid FROM mails WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND is_spam = TRUE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )",
-   "updateSql": "UPDATE mails\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $5\n        WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND is_spam = TRUE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      ) AND modseq <= $6\n        RETURNING mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Junk",
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq FROM mails WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND is_spam = TRUE",
-   "matchedUidSql": "SELECT uid_domain as uid FROM mails WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND is_spam = TRUE",
-   "updateSql": "UPDATE mails\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $5\n        WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND is_spam = TRUE\n        RETURNING mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Junk",
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq FROM mails WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND is_spam = TRUE",
-   "matchedUidSql": "SELECT uid_domain as uid FROM mails WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND is_spam = TRUE",
-   "updateSql": "UPDATE mails\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $5\n        WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND is_spam = TRUE AND modseq <= $6\n        RETURNING mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Junk",
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq FROM mails WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND is_spam = TRUE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )",
-   "matchedUidSql": "SELECT uid_domain as uid FROM mails WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND is_spam = TRUE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )",
-   "updateSql": "UPDATE mails\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $5\n        WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND is_spam = TRUE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )\n        RETURNING mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Junk",
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq FROM mails WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND is_spam = TRUE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )",
-   "matchedUidSql": "SELECT uid_domain as uid FROM mails WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND is_spam = TRUE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )",
-   "updateSql": "UPDATE mails\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $5\n        WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND is_spam = TRUE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      ) AND modseq <= $6\n        RETURNING mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "drafts",
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq FROM mails WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND draft = TRUE",
-   "matchedUidSql": "SELECT uid_domain as uid FROM mails WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND draft = TRUE",
-   "updateSql": "UPDATE mails\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $5\n        WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND draft = TRUE\n        RETURNING mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "drafts",
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq FROM mails WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND draft = TRUE",
-   "matchedUidSql": "SELECT uid_domain as uid FROM mails WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND draft = TRUE",
-   "updateSql": "UPDATE mails\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $5\n        WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND draft = TRUE AND modseq <= $6\n        RETURNING mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "drafts",
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq FROM mails WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND draft = TRUE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )",
-   "matchedUidSql": "SELECT uid_domain as uid FROM mails WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND draft = TRUE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )",
-   "updateSql": "UPDATE mails\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $5\n        WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND draft = TRUE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )\n        RETURNING mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "drafts",
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq FROM mails WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND draft = TRUE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )",
-   "matchedUidSql": "SELECT uid_domain as uid FROM mails WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND draft = TRUE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )",
-   "updateSql": "UPDATE mails\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $5\n        WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND draft = TRUE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      ) AND modseq <= $6\n        RETURNING mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "drafts",
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq FROM mails WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND draft = TRUE",
-   "matchedUidSql": "SELECT uid_domain as uid FROM mails WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND draft = TRUE",
-   "updateSql": "UPDATE mails\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $5\n        WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND draft = TRUE\n        RETURNING mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "drafts",
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq FROM mails WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND draft = TRUE",
-   "matchedUidSql": "SELECT uid_domain as uid FROM mails WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND draft = TRUE",
-   "updateSql": "UPDATE mails\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $5\n        WHERE user_id = $1 AND sent = $2 AND uid_domain >= $3 AND uid_domain <= $4\n        AND expunged = FALSE AND draft = TRUE AND modseq <= $6\n        RETURNING mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "drafts",
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq FROM mails WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND draft = TRUE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )",
-   "matchedUidSql": "SELECT uid_domain as uid FROM mails WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND draft = TRUE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )",
-   "updateSql": "UPDATE mails\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $5\n        WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND draft = TRUE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )\n        RETURNING mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "drafts",
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq FROM mails WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND draft = TRUE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )",
-   "matchedUidSql": "SELECT uid_domain as uid FROM mails WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND draft = TRUE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      )",
-   "updateSql": "UPDATE mails\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $5\n        WHERE mail_id IN (\n        SELECT mail_id FROM mails\n        WHERE user_id = $1 AND sent = $2 AND expunged = FALSE AND draft = TRUE\n        ORDER BY uid_domain ASC\n        OFFSET $3 LIMIT $4\n      ) AND modseq <= $6\n        RETURNING mail_id, uid_domain as uid, read, saved, deleted, draft, answered, modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "INBOX/accounts/someone",
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE AND m.is_spam = FALSE AND m.draft = FALSE",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE AND m.is_spam = FALSE AND m.draft = FALSE",
-   "updateSql": "UPDATE mails m\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE AND m.is_spam = FALSE AND m.draft = FALSE\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    "INBOX/accounts/someone",
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "INBOX/accounts/someone",
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE AND m.is_spam = FALSE AND m.draft = FALSE",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE AND m.is_spam = FALSE AND m.draft = FALSE",
-   "updateSql": "UPDATE mails m\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE AND m.is_spam = FALSE AND m.draft = FALSE AND m.modseq <= $7\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    "INBOX/accounts/someone",
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "INBOX/accounts/someone",
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND z.is_spam = FALSE AND z.draft = FALSE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND z.is_spam = FALSE AND z.draft = FALSE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "updateSql": "UPDATE mails m\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND z.is_spam = FALSE AND z.draft = FALSE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    "INBOX/accounts/someone",
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "INBOX/accounts/someone",
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND z.is_spam = FALSE AND z.draft = FALSE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND z.is_spam = FALSE AND z.draft = FALSE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "updateSql": "UPDATE mails m\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND z.is_spam = FALSE AND z.draft = FALSE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      ) AND m.modseq <= $7\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    "INBOX/accounts/someone",
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "INBOX/accounts/someone",
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "updateSql": "UPDATE mails m\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    "INBOX/accounts/someone",
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "INBOX/accounts/someone",
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "updateSql": "UPDATE mails m\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE AND m.modseq <= $7\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    "INBOX/accounts/someone",
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "INBOX/accounts/someone",
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "updateSql": "UPDATE mails m\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    "INBOX/accounts/someone",
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "INBOX/accounts/someone",
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "updateSql": "UPDATE mails m\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      ) AND m.modseq <= $7\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    "INBOX/accounts/someone",
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Sent Messages/accounts/someone",
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "updateSql": "UPDATE mails m\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    "Sent Messages/accounts/someone",
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Sent Messages/accounts/someone",
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "updateSql": "UPDATE mails m\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE AND m.modseq <= $7\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    "Sent Messages/accounts/someone",
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Sent Messages/accounts/someone",
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "updateSql": "UPDATE mails m\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    "Sent Messages/accounts/someone",
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Sent Messages/accounts/someone",
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "updateSql": "UPDATE mails m\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      ) AND m.modseq <= $7\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    "Sent Messages/accounts/someone",
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Sent Messages/accounts/someone",
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "updateSql": "UPDATE mails m\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    "Sent Messages/accounts/someone",
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Sent Messages/accounts/someone",
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "updateSql": "UPDATE mails m\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE AND m.modseq <= $7\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    "Sent Messages/accounts/someone",
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Sent Messages/accounts/someone",
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "updateSql": "UPDATE mails m\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    "Sent Messages/accounts/someone",
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Sent Messages/accounts/someone",
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "updateSql": "UPDATE mails m\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      ) AND m.modseq <= $7\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    "Sent Messages/accounts/someone",
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Archive",
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "updateSql": "UPDATE mails m\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    "Archive",
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Archive",
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "updateSql": "UPDATE mails m\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE AND m.modseq <= $7\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    "Archive",
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Archive",
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "updateSql": "UPDATE mails m\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    "Archive",
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Archive",
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "updateSql": "UPDATE mails m\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      ) AND m.modseq <= $7\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    "Archive",
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Archive",
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "updateSql": "UPDATE mails m\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    "Archive",
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Archive",
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "updateSql": "UPDATE mails m\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE AND m.modseq <= $7\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    "Archive",
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Archive",
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "updateSql": "UPDATE mails m\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    "Archive",
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Archive",
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "updateSql": "UPDATE mails m\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      ) AND m.modseq <= $7\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    "Archive",
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Starred",
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "updateSql": "UPDATE mails m\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    "Starred",
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Starred",
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "updateSql": "UPDATE mails m\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE AND m.modseq <= $7\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    "Starred",
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Starred",
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "updateSql": "UPDATE mails m\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    "Starred",
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Starred",
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "updateSql": "UPDATE mails m\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      ) AND m.modseq <= $7\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    "Starred",
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Starred",
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "updateSql": "UPDATE mails m\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    "Starred",
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Starred",
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "updateSql": "UPDATE mails m\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE AND m.modseq <= $7\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    "Starred",
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Starred",
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "updateSql": "UPDATE mails m\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    "Starred",
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "Starred",
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "updateSql": "UPDATE mails m\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      ) AND m.modseq <= $7\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    "Starred",
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "",
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "updateSql": "UPDATE mails m\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    "",
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "",
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "updateSql": "UPDATE mails m\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE AND m.modseq <= $7\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    "",
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "",
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "updateSql": "UPDATE mails m\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    "",
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "",
-    "sent": false,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "updateSql": "UPDATE mails m\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      ) AND m.modseq <= $7\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    false,
-    "",
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "",
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "updateSql": "UPDATE mails m\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    "",
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "",
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": true,
-    "setClause": "read = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE",
-   "updateSql": "UPDATE mails m\n        SET read = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND x.uid >= $4 AND x.uid <= $5\n        AND m.expunged = FALSE AND m.modseq <= $7\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    "",
-    3,
-    9
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "",
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": false
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "updateSql": "UPDATE mails m\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    "",
-    2,
-    7
-   ]
-  },
-  {
-   "args": {
-    "user_id": "11111111-1111-4111-8111-111111111111",
-    "mailbox": "",
-    "sent": true,
-    "start": 3,
-    "end": 9,
-    "useUid": false,
-    "setClause": "saved = FALSE, deleted = TRUE",
-    "conditional": true
-   },
-   "selectSql": "SELECT m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "matchedUidSql": "SELECT x.uid as uid FROM mails m, mail_mailbox_uid x WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      )",
-   "updateSql": "UPDATE mails m\n        SET saved = FALSE, deleted = TRUE, updated = CURRENT_TIMESTAMP, modseq = $6\n        FROM mail_mailbox_uid x\n        WHERE m.user_id = $1 AND m.sent = $2\n        AND x.user_id = m.user_id AND x.mailbox = $3 AND x.mail_id = m.mail_id\n        AND m.mail_id IN (\n        SELECT y.mail_id FROM mail_mailbox_uid y\n        JOIN mails z ON z.user_id = y.user_id AND z.mail_id = y.mail_id\n           AND z.sent = $2 AND z.expunged = FALSE\n           AND TRUE\n        WHERE y.user_id = $1 AND y.mailbox = $3\n        ORDER BY y.uid ASC\n        OFFSET $4 LIMIT $5\n      ) AND m.modseq <= $7\n        RETURNING m.mail_id, x.uid as uid, m.read, m.saved, m.deleted, m.draft, m.answered, m.modseq as modseq",
-   "baseValues": [
-    "11111111-1111-4111-8111-111111111111",
-    true,
-    "",
-    2,
-    7
-   ]
-  }
- ],
  "views": [
   {
    "mailbox": null,
    "sent": false,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": true,
    "isInboxTree": true,
@@ -2009,56 +15,19 @@
      "draft",
      false
     ]
-   ],
-   "expression": "is_spam = FALSE AND draft = FALSE",
-   "condition": " AND is_spam = FALSE AND draft = FALSE"
-  },
-  {
-   "mailbox": null,
-   "sent": false,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": true,
-   "isInboxTree": true,
-   "filter": [
-    [
-     "is_spam",
-     false
-    ],
-    [
-     "draft",
-     false
-    ]
-   ],
-   "expression": "m.is_spam = FALSE AND m.draft = FALSE",
-   "condition": " AND m.is_spam = FALSE AND m.draft = FALSE"
+   ]
   },
   {
    "mailbox": null,
    "sent": true,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": true,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": null,
-   "sent": true,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": true,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   },
   {
    "mailbox": "Junk",
    "sent": false,
-   "prefix": "",
    "isUtilityView": true,
    "usesDomainUidSpace": true,
    "isInboxTree": false,
@@ -2067,30 +36,11 @@
      "is_spam",
      true
     ]
-   ],
-   "expression": "is_spam = TRUE",
-   "condition": " AND is_spam = TRUE"
-  },
-  {
-   "mailbox": "Junk",
-   "sent": false,
-   "prefix": "m.",
-   "isUtilityView": true,
-   "usesDomainUidSpace": true,
-   "isInboxTree": false,
-   "filter": [
-    [
-     "is_spam",
-     true
-    ]
-   ],
-   "expression": "m.is_spam = TRUE",
-   "condition": " AND m.is_spam = TRUE"
+   ]
   },
   {
    "mailbox": "Junk",
    "sent": true,
-   "prefix": "",
    "isUtilityView": true,
    "usesDomainUidSpace": true,
    "isInboxTree": false,
@@ -2099,30 +49,11 @@
      "is_spam",
      true
     ]
-   ],
-   "expression": "is_spam = TRUE",
-   "condition": " AND is_spam = TRUE"
-  },
-  {
-   "mailbox": "Junk",
-   "sent": true,
-   "prefix": "m.",
-   "isUtilityView": true,
-   "usesDomainUidSpace": true,
-   "isInboxTree": false,
-   "filter": [
-    [
-     "is_spam",
-     true
-    ]
-   ],
-   "expression": "m.is_spam = TRUE",
-   "condition": " AND m.is_spam = TRUE"
+   ]
   },
   {
    "mailbox": "junk",
    "sent": false,
-   "prefix": "",
    "isUtilityView": true,
    "usesDomainUidSpace": true,
    "isInboxTree": false,
@@ -2131,30 +62,11 @@
      "is_spam",
      true
     ]
-   ],
-   "expression": "is_spam = TRUE",
-   "condition": " AND is_spam = TRUE"
-  },
-  {
-   "mailbox": "junk",
-   "sent": false,
-   "prefix": "m.",
-   "isUtilityView": true,
-   "usesDomainUidSpace": true,
-   "isInboxTree": false,
-   "filter": [
-    [
-     "is_spam",
-     true
-    ]
-   ],
-   "expression": "m.is_spam = TRUE",
-   "condition": " AND m.is_spam = TRUE"
+   ]
   },
   {
    "mailbox": "junk",
    "sent": true,
-   "prefix": "",
    "isUtilityView": true,
    "usesDomainUidSpace": true,
    "isInboxTree": false,
@@ -2163,30 +75,11 @@
      "is_spam",
      true
     ]
-   ],
-   "expression": "is_spam = TRUE",
-   "condition": " AND is_spam = TRUE"
-  },
-  {
-   "mailbox": "junk",
-   "sent": true,
-   "prefix": "m.",
-   "isUtilityView": true,
-   "usesDomainUidSpace": true,
-   "isInboxTree": false,
-   "filter": [
-    [
-     "is_spam",
-     true
-    ]
-   ],
-   "expression": "m.is_spam = TRUE",
-   "condition": " AND m.is_spam = TRUE"
+   ]
   },
   {
    "mailbox": "Drafts",
    "sent": false,
-   "prefix": "",
    "isUtilityView": true,
    "usesDomainUidSpace": true,
    "isInboxTree": false,
@@ -2195,30 +88,11 @@
      "draft",
      true
     ]
-   ],
-   "expression": "draft = TRUE",
-   "condition": " AND draft = TRUE"
-  },
-  {
-   "mailbox": "Drafts",
-   "sent": false,
-   "prefix": "m.",
-   "isUtilityView": true,
-   "usesDomainUidSpace": true,
-   "isInboxTree": false,
-   "filter": [
-    [
-     "draft",
-     true
-    ]
-   ],
-   "expression": "m.draft = TRUE",
-   "condition": " AND m.draft = TRUE"
+   ]
   },
   {
    "mailbox": "Drafts",
    "sent": true,
-   "prefix": "",
    "isUtilityView": true,
    "usesDomainUidSpace": true,
    "isInboxTree": false,
@@ -2227,30 +101,11 @@
      "draft",
      true
     ]
-   ],
-   "expression": "draft = TRUE",
-   "condition": " AND draft = TRUE"
-  },
-  {
-   "mailbox": "Drafts",
-   "sent": true,
-   "prefix": "m.",
-   "isUtilityView": true,
-   "usesDomainUidSpace": true,
-   "isInboxTree": false,
-   "filter": [
-    [
-     "draft",
-     true
-    ]
-   ],
-   "expression": "m.draft = TRUE",
-   "condition": " AND m.draft = TRUE"
+   ]
   },
   {
    "mailbox": "DRAFTS",
    "sent": false,
-   "prefix": "",
    "isUtilityView": true,
    "usesDomainUidSpace": true,
    "isInboxTree": false,
@@ -2259,30 +114,11 @@
      "draft",
      true
     ]
-   ],
-   "expression": "draft = TRUE",
-   "condition": " AND draft = TRUE"
-  },
-  {
-   "mailbox": "DRAFTS",
-   "sent": false,
-   "prefix": "m.",
-   "isUtilityView": true,
-   "usesDomainUidSpace": true,
-   "isInboxTree": false,
-   "filter": [
-    [
-     "draft",
-     true
-    ]
-   ],
-   "expression": "m.draft = TRUE",
-   "condition": " AND m.draft = TRUE"
+   ]
   },
   {
    "mailbox": "DRAFTS",
    "sent": true,
-   "prefix": "",
    "isUtilityView": true,
    "usesDomainUidSpace": true,
    "isInboxTree": false,
@@ -2291,162 +127,59 @@
      "draft",
      true
     ]
-   ],
-   "expression": "draft = TRUE",
-   "condition": " AND draft = TRUE"
-  },
-  {
-   "mailbox": "DRAFTS",
-   "sent": true,
-   "prefix": "m.",
-   "isUtilityView": true,
-   "usesDomainUidSpace": true,
-   "isInboxTree": false,
-   "filter": [
-    [
-     "draft",
-     true
-    ]
-   ],
-   "expression": "m.draft = TRUE",
-   "condition": " AND m.draft = TRUE"
+   ]
   },
   {
    "mailbox": "Drafts2",
    "sent": false,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": "Drafts2",
-   "sent": false,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   },
   {
    "mailbox": "Drafts2",
    "sent": true,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": "Drafts2",
-   "sent": true,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   },
   {
    "mailbox": "INBOX",
    "sent": false,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": "INBOX",
-   "sent": false,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   },
   {
    "mailbox": "INBOX",
    "sent": true,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": "INBOX",
-   "sent": true,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   },
   {
    "mailbox": "INBOX/accounts",
    "sent": false,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": "INBOX/accounts",
-   "sent": false,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   },
   {
    "mailbox": "INBOX/accounts",
    "sent": true,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": "INBOX/accounts",
-   "sent": true,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   },
   {
    "mailbox": "INBOX/accounts/someone",
    "sent": false,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": true,
@@ -2459,496 +192,179 @@
      "draft",
      false
     ]
-   ],
-   "expression": "is_spam = FALSE AND draft = FALSE",
-   "condition": " AND is_spam = FALSE AND draft = FALSE"
-  },
-  {
-   "mailbox": "INBOX/accounts/someone",
-   "sent": false,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": true,
-   "filter": [
-    [
-     "is_spam",
-     false
-    ],
-    [
-     "draft",
-     false
-    ]
-   ],
-   "expression": "m.is_spam = FALSE AND m.draft = FALSE",
-   "condition": " AND m.is_spam = FALSE AND m.draft = FALSE"
+   ]
   },
   {
    "mailbox": "INBOX/accounts/someone",
    "sent": true,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": "INBOX/accounts/someone",
-   "sent": true,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   },
   {
    "mailbox": "INBOX/accountsish",
    "sent": false,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": "INBOX/accountsish",
-   "sent": false,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   },
   {
    "mailbox": "INBOX/accountsish",
    "sent": true,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": "INBOX/accountsish",
-   "sent": true,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   },
   {
    "mailbox": "Inbox/accounts/someone",
    "sent": false,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": "Inbox/accounts/someone",
-   "sent": false,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   },
   {
    "mailbox": "Inbox/accounts/someone",
    "sent": true,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": "Inbox/accounts/someone",
-   "sent": true,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   },
   {
    "mailbox": "Sent Messages",
    "sent": false,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": "Sent Messages",
-   "sent": false,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   },
   {
    "mailbox": "Sent Messages",
    "sent": true,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": "Sent Messages",
-   "sent": true,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   },
   {
    "mailbox": "Sent Messages/accounts/someone",
    "sent": false,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": "Sent Messages/accounts/someone",
-   "sent": false,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   },
   {
    "mailbox": "Sent Messages/accounts/someone",
    "sent": true,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": "Sent Messages/accounts/someone",
-   "sent": true,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   },
   {
    "mailbox": "Archive",
    "sent": false,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": "Archive",
-   "sent": false,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   },
   {
    "mailbox": "Archive",
    "sent": true,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": "Archive",
-   "sent": true,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   },
   {
    "mailbox": "Starred",
    "sent": false,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": "Starred",
-   "sent": false,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   },
   {
    "mailbox": "Starred",
    "sent": true,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": "Starred",
-   "sent": true,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   },
   {
    "mailbox": "Trash",
    "sent": false,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": "Trash",
-   "sent": false,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   },
   {
    "mailbox": "Trash",
    "sent": true,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": "Trash",
-   "sent": true,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   },
   {
    "mailbox": "constructor",
    "sent": false,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": "constructor",
-   "sent": false,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   },
   {
    "mailbox": "constructor",
    "sent": true,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": "constructor",
-   "sent": true,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   },
   {
    "mailbox": "toString",
    "sent": false,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": "toString",
-   "sent": false,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   },
   {
    "mailbox": "toString",
    "sent": true,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": "toString",
-   "sent": true,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   },
   {
    "mailbox": "",
    "sent": false,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": "",
-   "sent": false,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   },
   {
    "mailbox": "",
    "sent": true,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": "",
-   "sent": true,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   },
   {
    "mailbox": "JUNK",
    "sent": false,
-   "prefix": "",
    "isUtilityView": true,
    "usesDomainUidSpace": true,
    "isInboxTree": false,
@@ -2957,14 +373,11 @@
      "is_spam",
      true
     ]
-   ],
-   "expression": "is_spam = TRUE",
-   "condition": " AND is_spam = TRUE"
+   ]
   },
   {
    "mailbox": "JUNK",
-   "sent": false,
-   "prefix": "m.",
+   "sent": true,
    "isUtilityView": true,
    "usesDomainUidSpace": true,
    "isInboxTree": false,
@@ -2973,85 +386,23 @@
      "is_spam",
      true
     ]
-   ],
-   "expression": "m.is_spam = TRUE",
-   "condition": " AND m.is_spam = TRUE"
-  },
-  {
-   "mailbox": "JUNK",
-   "sent": true,
-   "prefix": "",
-   "isUtilityView": true,
-   "usesDomainUidSpace": true,
-   "isInboxTree": false,
-   "filter": [
-    [
-     "is_spam",
-     true
-    ]
-   ],
-   "expression": "is_spam = TRUE",
-   "condition": " AND is_spam = TRUE"
-  },
-  {
-   "mailbox": "JUNK",
-   "sent": true,
-   "prefix": "m.",
-   "isUtilityView": true,
-   "usesDomainUidSpace": true,
-   "isInboxTree": false,
-   "filter": [
-    [
-     "is_spam",
-     true
-    ]
-   ],
-   "expression": "m.is_spam = TRUE",
-   "condition": " AND m.is_spam = TRUE"
+   ]
   },
   {
    "mailbox": "ınbox",
    "sent": false,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": "ınbox",
-   "sent": false,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   },
   {
    "mailbox": "ınbox",
    "sent": true,
-   "prefix": "",
    "isUtilityView": false,
    "usesDomainUidSpace": false,
    "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
-  },
-  {
-   "mailbox": "ınbox",
-   "sent": true,
-   "prefix": "m.",
-   "isUtilityView": false,
-   "usesDomainUidSpace": false,
-   "isInboxTree": false,
-   "filter": [],
-   "expression": "TRUE",
-   "condition": ""
+   "filter": []
   }
  ],
  "destinations": [
@@ -6769,7 +4120,7 @@
    "in_reply_to",
    "reference_ids",
    "updated",
-   "search_vector"
+   "thread_subject_key"
   ],
   "partialValidFields": [
    "mail_id",
@@ -6811,7 +4162,7 @@
    "in_reply_to",
    "reference_ids",
    "updated",
-   "search_vector",
+   "thread_subject_key",
    "uid_mailbox",
    "text_octets",
    "html_octets"
@@ -6856,7 +4207,7 @@
    "in_reply_to",
    "reference_ids",
    "updated",
-   "search_vector"
+   "thread_subject_key"
   ],
   "mailboxColumns": [
    "mailbox_id",
@@ -6939,7 +4290,7 @@
      "in_reply_to": null,
      "reference_ids": null,
      "updated": "2024-01-02T03:04:05.000Z",
-     "search_vector": null
+     "thread_subject_key": null
     },
     "result": {
      "ok": {
@@ -7040,7 +4391,7 @@
       "<a@x>"
      ],
      "updated": "2024-01-02T03:04:05.000Z",
-     "search_vector": null
+     "thread_subject_key": null
     },
     "result": {
      "ok": {
@@ -7143,7 +4494,7 @@
      "in_reply_to": null,
      "reference_ids": null,
      "updated": "2024-01-02T03:04:05.000Z",
-     "search_vector": null
+     "thread_subject_key": null
     },
     "result": {
      "ok": {
@@ -7250,7 +4601,7 @@
      "in_reply_to": null,
      "reference_ids": null,
      "updated": "2024-01-02T03:04:05.000Z",
-     "search_vector": null
+     "thread_subject_key": null
     },
     "result": {
      "ok": {
@@ -7353,7 +4704,7 @@
      "text_line_count": null,
      "html_line_count": null,
      "updated": "2024-01-02T03:04:05.000Z",
-     "search_vector": null
+     "thread_subject_key": null
     },
     "result": {
      "ok": {
@@ -7449,7 +4800,7 @@
      "in_reply_to": null,
      "reference_ids": null,
      "updated": "2024-01-02T03:04:05.000Z",
-     "search_vector": null
+     "thread_subject_key": null
     },
     "result": {
      "threw": "MailModel validation failed:\nmail_id: 999 (number)"
@@ -7501,7 +4852,7 @@
      "in_reply_to": null,
      "reference_ids": null,
      "updated": "2024-01-02T03:04:05.000Z",
-     "search_vector": null
+     "thread_subject_key": null
     },
     "result": {
      "threw": "MailModel validation failed:\nread: \"true\" (string)"
@@ -7553,7 +4904,7 @@
      "in_reply_to": null,
      "reference_ids": null,
      "updated": "2024-01-02T03:04:05.000Z",
-     "search_vector": null
+     "thread_subject_key": null
     },
     "result": {
      "threw": "MailModel validation failed:\nuid_domain: \"0\" (string)"
@@ -7605,7 +4956,7 @@
      "in_reply_to": null,
      "reference_ids": "<a@x>",
      "updated": "2024-01-02T03:04:05.000Z",
-     "search_vector": null
+     "thread_subject_key": null
     },
     "result": {
      "threw": "MailModel validation failed:\nreference_ids: \"<a@x>\" (string)"
@@ -7657,7 +5008,7 @@
      "in_reply_to": null,
      "reference_ids": null,
      "updated": "2024-01-02T03:04:05.000Z",
-     "search_vector": null
+     "thread_subject_key": null
     },
     "result": {
      "threw": "MailModel validation failed:\ntext_line_count: \"12\" (string)"
@@ -7704,7 +5055,7 @@
      "in_reply_to": null,
      "reference_ids": null,
      "updated": 5,
-     "search_vector": null
+     "thread_subject_key": null
     },
     "result": {
      "threw": "MailModel validation failed:\nfrom_address: \"x\" (string)\nspam_reasons: {} (object)\nupdated: 5 (number)"
@@ -7756,7 +5107,7 @@
      "reference_ids": null
     },
     "result": {
-     "threw": "MailModel validation failed:\nhtml: undefined (undefined)\nupdated: undefined (undefined)\nsearch_vector: undefined (undefined)"
+     "threw": "MailModel validation failed:\nhtml: undefined (undefined)\nupdated: undefined (undefined)"
     }
    },
    {
@@ -7764,7 +5115,7 @@
      "mail_id": 1
     },
     "result": {
-     "threw": "MailModel validation failed:\nmail_id: 1 (number)\nuser_id: undefined (undefined)\nmessage_id: undefined (undefined)\nsubject: undefined (undefined)\ndate: undefined (undefined)\nhtml: undefined (undefined)\ntext: undefined (undefined)\nfrom_address: undefined (undefined)\nfrom_text: undefined (undefined)\nto_address: undefined (undefined)\nto_text: undefined (undefined)\ncc_address: undefined (undefined)\ncc_text: undefined (undefined)\nbcc_address: undefined (undefined)\nbcc_text: undefined (undefined)\nreply_to_address: undefined (undefined)\nreply_to_text: undefined (undefined)\nenvelope_from: undefined (undefined)\nenvelope_to: undefined (undefined)\nattachments: undefined (undefined)\nread: undefined (undefined)\nsaved: undefined (undefined)\nsent: undefined (undefined)\ndeleted: undefined (undefined)\ndraft: undefined (undefined)\nanswered: undefined (undefined)\nexpunged: undefined (undefined)\ninsight: undefined (undefined)\nuid_domain: undefined (undefined)\nmodseq: undefined (undefined)\nspam_score: undefined (undefined)\nspam_reasons: undefined (undefined)\nis_spam: undefined (undefined)\nrfc822_size: undefined (undefined)\ntext_line_count: undefined (undefined)\nhtml_line_count: undefined (undefined)\nupdated: undefined (undefined)\nsearch_vector: undefined (undefined)"
+     "threw": "MailModel validation failed:\nmail_id: 1 (number)\nuser_id: undefined (undefined)\nmessage_id: undefined (undefined)\nsubject: undefined (undefined)\ndate: undefined (undefined)\nhtml: undefined (undefined)\ntext: undefined (undefined)\nfrom_address: undefined (undefined)\nfrom_text: undefined (undefined)\nto_address: undefined (undefined)\nto_text: undefined (undefined)\ncc_address: undefined (undefined)\ncc_text: undefined (undefined)\nbcc_address: undefined (undefined)\nbcc_text: undefined (undefined)\nreply_to_address: undefined (undefined)\nreply_to_text: undefined (undefined)\nenvelope_from: undefined (undefined)\nenvelope_to: undefined (undefined)\nattachments: undefined (undefined)\nread: undefined (undefined)\nsaved: undefined (undefined)\nsent: undefined (undefined)\ndeleted: undefined (undefined)\ndraft: undefined (undefined)\nanswered: undefined (undefined)\nexpunged: undefined (undefined)\ninsight: undefined (undefined)\nuid_domain: undefined (undefined)\nmodseq: undefined (undefined)\nspam_score: undefined (undefined)\nspam_reasons: undefined (undefined)\nis_spam: undefined (undefined)\nrfc822_size: undefined (undefined)\ntext_line_count: undefined (undefined)\nhtml_line_count: undefined (undefined)\nupdated: undefined (undefined)"
     }
    },
    {
@@ -7794,7 +5145,7 @@
    {
     "data": [],
     "result": {
-     "threw": "MailModel validation failed:\nmail_id: undefined (undefined)\nuser_id: undefined (undefined)\nmessage_id: undefined (undefined)\nsubject: undefined (undefined)\ndate: undefined (undefined)\nhtml: undefined (undefined)\ntext: undefined (undefined)\nfrom_address: undefined (undefined)\nfrom_text: undefined (undefined)\nto_address: undefined (undefined)\nto_text: undefined (undefined)\ncc_address: undefined (undefined)\ncc_text: undefined (undefined)\nbcc_address: undefined (undefined)\nbcc_text: undefined (undefined)\nreply_to_address: undefined (undefined)\nreply_to_text: undefined (undefined)\nenvelope_from: undefined (undefined)\nenvelope_to: undefined (undefined)\nattachments: undefined (undefined)\nread: undefined (undefined)\nsaved: undefined (undefined)\nsent: undefined (undefined)\ndeleted: undefined (undefined)\ndraft: undefined (undefined)\nanswered: undefined (undefined)\nexpunged: undefined (undefined)\ninsight: undefined (undefined)\nuid_domain: undefined (undefined)\nmodseq: undefined (undefined)\nspam_score: undefined (undefined)\nspam_reasons: undefined (undefined)\nis_spam: undefined (undefined)\nrfc822_size: undefined (undefined)\ntext_line_count: undefined (undefined)\nhtml_line_count: undefined (undefined)\nupdated: undefined (undefined)\nsearch_vector: undefined (undefined)"
+     "threw": "MailModel validation failed:\nmail_id: undefined (undefined)\nuser_id: undefined (undefined)\nmessage_id: undefined (undefined)\nsubject: undefined (undefined)\ndate: undefined (undefined)\nhtml: undefined (undefined)\ntext: undefined (undefined)\nfrom_address: undefined (undefined)\nfrom_text: undefined (undefined)\nto_address: undefined (undefined)\nto_text: undefined (undefined)\ncc_address: undefined (undefined)\ncc_text: undefined (undefined)\nbcc_address: undefined (undefined)\nbcc_text: undefined (undefined)\nreply_to_address: undefined (undefined)\nreply_to_text: undefined (undefined)\nenvelope_from: undefined (undefined)\nenvelope_to: undefined (undefined)\nattachments: undefined (undefined)\nread: undefined (undefined)\nsaved: undefined (undefined)\nsent: undefined (undefined)\ndeleted: undefined (undefined)\ndraft: undefined (undefined)\nanswered: undefined (undefined)\nexpunged: undefined (undefined)\ninsight: undefined (undefined)\nuid_domain: undefined (undefined)\nmodseq: undefined (undefined)\nspam_score: undefined (undefined)\nspam_reasons: undefined (undefined)\nis_spam: undefined (undefined)\nrfc822_size: undefined (undefined)\ntext_line_count: undefined (undefined)\nhtml_line_count: undefined (undefined)\nupdated: undefined (undefined)"
     }
    }
   ],

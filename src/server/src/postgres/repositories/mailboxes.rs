@@ -13,14 +13,15 @@ use std::cmp::Ordering;
 use std::sync::OnceLock;
 
 use anyhow::{anyhow, Result};
+use hoie_database_client::{val, KeyRange, Query};
 use icu_collator::options::CollatorOptions;
 use icu_collator::{Collator, CollatorBorrowed};
 use serde_json::{json, Value};
 
 use super::mails::model::{validate_object, validate_record, FieldType, ModelValidationError};
-use super::mails::table::{run_query, Filter, PreparedQuery, Record, SelectFilter, SetValue, Table};
-use crate::params;
-use crate::postgres::{Param, Row};
+use super::mails::table::{run, Filter, Record, SelectFilter, SetValue, Table};
+use crate::postgres::schema::{self, INDEX_MAILBOXES_USER_NAME};
+use crate::postgres::{Param, Row, Statement};
 
 // Table and column names.
 pub const MAILBOXES: &str = "mailboxes";
@@ -165,19 +166,20 @@ pub async fn get_mailboxes_by_user(user_id: &str) -> Result<Vec<MailboxModel>> {
     Ok(mailboxes)
 }
 
-/// The statement `get_mailbox_by_name` runs. Direct SQL for the `LOWER()`
-/// comparison: the table wrapper only supports exact equality filters.
-pub fn build_mailbox_by_name_query(user_id: &str, name: &str) -> PreparedQuery {
-    PreparedQuery {
-        sql: "\n    SELECT * FROM mailboxes\n    WHERE user_id = $1\n      AND LOWER(name) = LOWER($2)\n    LIMIT 1\n  "
-            .to_string(),
-        values: params![user_id, name],
-    }
+/// The statement `get_mailbox_by_name` runs: the `(user_id, lower(name))`
+/// index, read with the name lowered here. The database's `lower()` is the
+/// same Unicode lowercasing as Rust's `to_lowercase`.
+pub fn build_mailbox_by_name_query(user_id: &str, name: &str) -> Statement {
+    let mailboxes = schema::table(MAILBOXES);
+    Query::table(MAILBOXES)
+        .index(INDEX_MAILBOXES_USER_NAME, KeyRange::eq([mailboxes.val(MAILBOX_USER_ID, user_id), val(name.to_lowercase())]))
+        .limit(1)
+        .into()
 }
 
 /// The user's mailbox with this name, ignoring case.
 pub async fn get_mailbox_by_name(user_id: &str, name: &str) -> Result<Option<MailboxModel>> {
-    let result = run_query(&build_mailbox_by_name_query(user_id, name)).await?;
+    let result = run(build_mailbox_by_name_query(user_id, name)).await?;
     Ok(result.rows.first().map(MailboxModel::from_record).transpose()?)
 }
 
@@ -321,8 +323,12 @@ pub async fn set_mailbox_subscribed(user_id: &str, name: &str, subscribed: bool)
 
 #[cfg(test)]
 mod tests {
+    use hoie_database_client::{Access, Expr, InsertSource};
+
     use super::super::mails::table::script::{affected, rows, with_script};
     use super::*;
+    use crate::postgres::pool::test_database;
+    use crate::postgres::{pool, Executor};
 
     const USER: &str = "cccccccc-0000-0000-0000-000000000003";
 
@@ -397,14 +403,32 @@ mod tests {
         CreateMailboxInput { user_id: USER.into(), name: name.into(), ..Default::default() }
     }
 
+    /// The way in and key ranges a query reads, or `None` for another statement.
+    fn query_access(statement: &Statement) -> Option<&Access> {
+        match statement {
+            Statement::Query(query) => Some(&query.access),
+            _ => None,
+        }
+    }
+
+    fn by_name_index(name: &str) -> Access {
+        let mailboxes = schema::table(MAILBOXES);
+        Access::Index {
+            index: INDEX_MAILBOXES_USER_NAME.to_string(),
+            ranges: vec![KeyRange::eq([mailboxes.val(MAILBOX_USER_ID, USER), val(name)])],
+            reverse: false,
+        }
+    }
+
     #[tokio::test]
     async fn a_name_that_exists_reports_as_existing_even_at_the_ceiling() {
         // The name probe runs first, so the count is never read.
         let (result, trace) =
-            with_script(vec![rows(json!([mailbox_data(json!({}))]))], create_mailbox(&create("inbox"))).await;
+            with_script(vec![rows(json!([mailbox_data(json!({}))]))], create_mailbox(&create("Inbox"))).await;
         assert_eq!(result.unwrap(), CreateMailboxResult::Exists);
         assert_eq!(trace.len(), 1);
-        assert!(trace[0].sql.contains("LOWER(name) = LOWER($2)"));
+        // Through the `lower(name)` index, with the name lowered.
+        assert_eq!(query_access(&trace[0]), Some(&by_name_index("inbox")));
     }
 
     #[tokio::test]
@@ -412,8 +436,9 @@ mod tests {
         let script = vec![rows(json!([])), rows(json!([{ "count": MAILBOX_COUNT_MAX }]))];
         let (result, trace) = with_script(script, create_mailbox(&create("One more"))).await;
         assert_eq!(result.unwrap(), CreateMailboxResult::AtLimit);
-        assert_eq!(trace[1].sql, "SELECT COUNT(*)::int AS count FROM mailboxes WHERE user_id = $1");
         assert_eq!(trace.len(), 2);
+        let Statement::Query(count) = &trace[1] else { panic!("the count is a query: {:?}", trace[1]) };
+        assert_eq!(count.select.iter().map(|select| select.name.as_str()).collect::<Vec<_>>(), vec!["count"]);
     }
 
     #[tokio::test]
@@ -425,12 +450,14 @@ mod tests {
         ];
         let (result, trace) = with_script(script, create_mailbox(&create("Archive"))).await;
         assert!(matches!(result.unwrap(), CreateMailboxResult::Created(mailbox) if mailbox.name == "Archive"));
+        let Statement::Insert(insert) = &trace[2] else { panic!("the third statement inserts: {:?}", trace[2]) };
         // `mailboxes` has no `updated` column to stamp.
         assert_eq!(
-            trace[2].sql,
-            "INSERT INTO mailboxes (user_id, name, address, parent_id, special_use, subscribed, uid_validity, uid_next) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *"
+            insert.columns,
+            vec!["user_id", "name", "address", "parent_id", "special_use", "subscribed", "uid_validity", "uid_next"]
         );
-        assert_eq!(trace[2].values[5..], params![true, 1, 1]);
+        let InsertSource::Values(values) = &insert.source else { panic!("one row of values") };
+        assert_eq!(values[0][5..], [val(true), val(1), val(1)]);
     }
 
     #[tokio::test]
@@ -439,8 +466,16 @@ mod tests {
         let script = vec![rows(json!([stored])), rows(json!([])), rows(json!([{ "mailbox_id": "dddddddd-0000-0000-0000-000000000004" }]))];
         let (result, trace) = with_script(script, rename_mailbox(USER, "archive", "Old mail")).await;
         assert_eq!(result.unwrap(), RenameMailboxResult::Renamed);
-        assert_eq!(trace[2].sql, "UPDATE mailboxes SET name = $1, uid_validity = $2 WHERE mailbox_id = $3 RETURNING mailbox_id");
-        assert_eq!(trace[2].values, params!["Old mail", 7, "dddddddd-0000-0000-0000-000000000004"]);
+        assert_eq!(query_access(&trace[0]), Some(&by_name_index("archive")));
+        assert_eq!(query_access(&trace[1]), Some(&by_name_index("old mail")));
+        let Statement::Update(update) = &trace[2] else { panic!("the third statement updates: {:?}", trace[2]) };
+        let set: Vec<(&str, &Expr)> = update.set.iter().map(|assign| (assign.column.as_str(), &assign.value)).collect();
+        assert_eq!(set, vec![(MAILBOX_NAME, &val("Old mail")), (MAILBOX_UID_VALIDITY, &val(7))]);
+        let mailboxes = schema::table(MAILBOXES);
+        assert_eq!(
+            update.rows.access,
+            Access::Primary { ranges: vec![KeyRange::eq(mailboxes.key(["dddddddd-0000-0000-0000-000000000004"]))], reverse: false }
+        );
     }
 
     #[tokio::test]
@@ -457,7 +492,49 @@ mod tests {
         let (deleted, trace) =
             with_script(vec![rows(json!([user_created])), affected(1)], delete_mailbox_by_name(USER, "Archive")).await;
         assert_eq!(deleted.unwrap(), DeleteMailboxResult::Deleted);
-        assert_eq!(trace[1].sql, "DELETE FROM mailboxes WHERE mailbox_id = $1 RETURNING mailbox_id");
+        let Statement::Delete(delete) = &trace[1] else { panic!("the second statement deletes: {:?}", trace[1]) };
+        let mailboxes = schema::table(MAILBOXES);
+        assert_eq!(
+            delete.rows.access,
+            Access::Primary { ranges: vec![KeyRange::eq(mailboxes.key(["dddddddd-0000-0000-0000-000000000004"]))], reverse: false }
+        );
+    }
+
+    #[test]
+    fn names_match_without_case_in_the_database() {
+        test_database::run(async {
+            if !test_database::ready().await {
+                return;
+            }
+            let username = format!("mailboxes-{}", uuid::Uuid::new_v4());
+            let user = pool()
+                .first(schema::table("users").insert(&[("username", username.into())]).returning(["user_id"]))
+                .await
+                .unwrap()
+                .unwrap()
+                .text("user_id");
+            let input = |name: &str| CreateMailboxInput { user_id: user.clone(), name: name.into(), ..Default::default() };
+            // The database's lower() of the stored name is the lowering of
+            // the asked-for one, non-ASCII included.
+            for name in ["Archive", "Ärger", "ΟΔΟΣ", "İstanbul", "STRAẞE"] {
+                assert!(matches!(create_mailbox(&input(name)).await.unwrap(), CreateMailboxResult::Created(_)), "{name}");
+                let found = get_mailbox_by_name(&user, &name.to_lowercase()).await.unwrap().expect(name);
+                assert_eq!(found.name, name);
+                assert_eq!(get_mailbox_by_name(&user, &name.to_uppercase()).await.unwrap().map(|m| m.name), Some(name.to_string()));
+                assert_eq!(create_mailbox(&input(&name.to_lowercase())).await.unwrap(), CreateMailboxResult::Exists, "{name}");
+            }
+            assert_eq!(get_mailbox_by_name(&user, "Archiv").await.unwrap(), None);
+            assert_eq!(
+                get_mailboxes_by_user(&user).await.unwrap().iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
+                vec!["Archive", "Ärger", "İstanbul", "STRAẞE", "ΟΔΟΣ"]
+            );
+            assert_eq!(rename_mailbox(&user, "archive", "ärger").await.unwrap(), RenameMailboxResult::NameTaken);
+            assert_eq!(rename_mailbox(&user, "archive", "Old").await.unwrap(), RenameMailboxResult::Renamed);
+            assert_eq!(get_mailbox_by_name(&user, "OLD").await.unwrap().map(|m| m.uid_validity), Some(2));
+            assert!(set_mailbox_subscribed(&user, "old", false).await.unwrap());
+            assert_eq!(delete_mailbox_by_name(&user, "old").await.unwrap(), DeleteMailboxResult::Deleted);
+            assert_eq!(delete_mailbox_by_name(&user, "old").await.unwrap(), DeleteMailboxResult::NotFound);
+        })
     }
 
     #[test]

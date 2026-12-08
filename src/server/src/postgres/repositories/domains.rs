@@ -2,12 +2,18 @@
 //!
 //! A domain is a resource with one owner, the row's `user_id`, which also
 //! keys the domain's mail rows. Other people hold roles on it through
-//! `domain_roles`. The statement text is kept as is on purpose.
+//! `domain_roles`.
 
+use hoie_database_client::{
+    col, count, exists, now, scalar, val, when, Batch, Delete, ErrorCode, Expr, Insert, KeyRange, Query, Update, PRIMARY,
+};
 use serde_json::Value;
 
-use crate::params;
-use crate::postgres::{pool, DbResult, Param, Row};
+use crate::postgres::schema::{
+    self, INDEX_DOMAINS_NAME, INDEX_DOMAINS_USER, INDEX_DOMAIN_CLAIMS_NAME_USER, INDEX_DOMAIN_CLAIMS_USER,
+    INDEX_DOMAIN_ROLES_USER,
+};
+use crate::postgres::{not_deleted, pool, with_transaction, DbError, DbResult, Executor, QueryResult, Row};
 
 /// Ceiling on domains per account, counting claims not verified yet.
 pub const DOMAIN_COUNT_MAX: i64 = 100;
@@ -63,48 +69,76 @@ fn to_access(row: &Row) -> DomainAccess {
     }
 }
 
-// The role a person holds on `d`, given their user id as $1. The owner is the
-// row's `user_id`; anyone else holds the role their `domain_roles` row names.
-const ACCESS_COLUMNS: &str = "
-  d.domain_id, d.name, d.user_id AS owner_id, o.username AS owner_username,
-  d.verified_at,
-  CASE WHEN d.user_id = $1 THEN 'owner' ELSE r.role END AS role";
-
-const ACCESS_FROM: &str = "
-  FROM domains d
-  JOIN users o ON o.user_id = d.user_id
-  LEFT JOIN domain_roles r ON r.domain_id = d.domain_id AND r.user_id = $1";
-
-const HAS_ACCESS: &str = "(d.user_id = $1 OR r.user_id IS NOT NULL)";
-
-/// `buildListDomainAccess`.
-pub fn build_list_domain_access(user_id: &str) -> (String, Vec<Param>) {
-    (
-        format!("SELECT {ACCESS_COLUMNS} {ACCESS_FROM} WHERE {HAS_ACCESS} ORDER BY d.name"),
-        params![user_id],
-    )
+/// Runs statements as one batch: one round trip, atomic, and a batch of
+/// queries alone reads one moment of the database. `writes` says which
+/// statements are writes, whose count is the rows they wrote.
+async fn run_batch(batch: Batch, writes: &[bool]) -> DbResult<Vec<QueryResult>> {
+    let answers = pool().raw()?.batch(batch).await?;
+    Ok(answers.into_iter().zip(writes).map(|(rows, write)| QueryResult::of(rows, *write)).collect())
 }
 
-/// Every domain the person owns or holds a role on, by name.
+/// What `to_access` reads, from a query on `domains d` joined to its owner
+/// `o`, with the role the person holds.
+fn access_columns(query: Query, role: impl Into<Expr>) -> Query {
+    query
+        .select("domain_id", col("d.domain_id"))
+        .select("name", col("d.name"))
+        .select("owner_id", col("d.user_id"))
+        .select("owner_username", col("o.username"))
+        .select("verified_at", col("d.verified_at"))
+        .select("role", role)
+}
+
+/// Every domain the person owns or holds a role on, by name. The domains
+/// they own and the ones they hold a role on are two indexes, read in one
+/// batch and merged here; a domain in both is theirs as its owner.
 pub async fn list_domain_access(user_id: &str) -> DbResult<Vec<DomainAccess>> {
-    let (sql, values) = build_list_domain_access(user_id);
-    let result = pool().query(&sql, &values).await?;
-    Ok(result.rows.iter().map(to_access).collect())
+    let domains = schema::table("domains");
+    let roles = schema::table("domain_roles");
+    let owned = access_columns(
+        Query::table("domains")
+            .alias("d")
+            .index(INDEX_DOMAINS_USER, KeyRange::eq([domains.val("user_id", user_id)]))
+            .join(Query::table("users").alias("o").key([col("d.user_id")])),
+        val(DomainRole::Owner.as_str()),
+    );
+    let held = access_columns(
+        Query::table("domain_roles")
+            .alias("r")
+            .index(INDEX_DOMAIN_ROLES_USER, KeyRange::eq([roles.val("user_id", user_id)]))
+            .join(Query::table("domains").alias("d").key([col("r.domain_id")]))
+            .join(Query::table("users").alias("o").key([col("d.user_id")])),
+        when(col("d.user_id").eq(domains.val("user_id", user_id)), DomainRole::Owner.as_str(), col("r.role")),
+    );
+    let answers = run_batch(Batch::new().add(owned).add(held), &[false, false]).await?;
+    let mut access: Vec<DomainAccess> = Vec::new();
+    for row in answers.iter().flat_map(|answer| answer.rows.iter()) {
+        let entry = to_access(row);
+        if !access.iter().any(|seen| seen.domain_id == entry.domain_id) {
+            access.push(entry);
+        }
+    }
+    access.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
+    Ok(access)
 }
 
-/// `buildGetDomainAccess`.
-pub fn build_get_domain_access(user_id: &str, name: &str) -> (String, Vec<Param>) {
-    (
-        format!("SELECT {ACCESS_COLUMNS} {ACCESS_FROM} WHERE d.name = $2 AND {HAS_ACCESS}"),
-        params![user_id, name.to_lowercase()],
-    )
-}
-
-/// The person's role on `name`, or `None` when they hold none.
+/// The person's role on `name`, or `None` when they hold none. The owner is
+/// the row's `user_id`; anyone else holds the role their `domain_roles` row
+/// names.
 pub async fn get_domain_access(user_id: &str, name: &str) -> DbResult<Option<DomainAccess>> {
-    let (sql, values) = build_get_domain_access(user_id, name);
-    let result = pool().query(&sql, &values).await?;
-    Ok(result.rows.first().map(to_access))
+    let domains = schema::table("domains");
+    let roles = schema::table("domain_roles");
+    let person = domains.val("user_id", user_id);
+    let query = access_columns(
+        Query::table("domains")
+            .alias("d")
+            .index(INDEX_DOMAINS_NAME, KeyRange::eq([name.to_lowercase()]))
+            .join(Query::table("users").alias("o").key([col("d.user_id")]))
+            .left_join(Query::table("domain_roles").alias("r").key([col("d.domain_id"), roles.val("user_id", user_id)]))
+            .filter(col("d.user_id").eq(person.clone()).or(col("r.user_id").is_not_null())),
+        when(col("d.user_id").eq(person), DomainRole::Owner.as_str(), col("r.role")),
+    );
+    Ok(pool().first(query).await?.as_ref().map(to_access))
 }
 
 /// A domain row, whoever owns it.
@@ -120,100 +154,124 @@ pub struct DomainRow {
 
 /// The domain row for `name`, whoever owns it.
 pub async fn find_domain(name: &str) -> DbResult<Option<DomainRow>> {
-    let result = pool()
-        .query(
-            "SELECT d.domain_id, d.name, d.user_id, (u.is_deleted IS TRUE) AS owner_deleted
-     FROM domains d JOIN users u ON u.user_id = d.user_id
-     WHERE d.name = $1",
-            &params![name.to_lowercase()],
-        )
-        .await?;
-    Ok(result.rows.first().map(|row| DomainRow {
+    let query = Query::table("domains")
+        .alias("d")
+        .index(INDEX_DOMAINS_NAME, KeyRange::eq([name.to_lowercase()]))
+        .join(Query::table("users").alias("u").key([col("d.user_id")]))
+        .select("domain_id", col("d.domain_id"))
+        .select("name", col("d.name"))
+        .select("user_id", col("d.user_id"))
+        .select("owner_deleted", col("u.is_deleted"));
+    Ok(pool().first(query).await?.map(|row| DomainRow {
         domain_id: row.text("domain_id"),
         name: row.text("name"),
         owner_id: row.text("user_id"),
-        owner_deleted: row.bool("owner_deleted"),
+        // `is_deleted IS TRUE`: NULL is not deleted.
+        owner_deleted: row.opt_bool("owner_deleted") == Some(true),
     }))
 }
 
-/// The user ids of everyone who can read mail delivered to `name`.
+/// The user ids of everyone who can read mail delivered to `name`: the
+/// owner, then each role holder, each once.
 pub async fn readers_of_domain(name: &str) -> DbResult<Vec<String>> {
-    let result = pool()
-        .query(
-            "
-    SELECT d.user_id FROM domains d WHERE d.name = $1
-    UNION
-    SELECT r.user_id FROM domain_roles r
-    JOIN domains d ON d.domain_id = r.domain_id
-    WHERE d.name = $1",
-            &params![name.to_lowercase()],
-        )
-        .await?;
-    Ok(result.rows.iter().map(|row| row.text("user_id")).collect())
+    let query = Query::table("domains")
+        .alias("d")
+        .index(INDEX_DOMAINS_NAME, KeyRange::eq([name.to_lowercase()]))
+        .left_join(Query::table("domain_roles").alias("r").range(KeyRange::eq([col("d.domain_id")])))
+        .select("owner_id", col("d.user_id"))
+        .select("reader_id", col("r.user_id"));
+    let rows = pool().rows(query).await?;
+    let mut readers: Vec<String> = Vec::new();
+    for row in &rows {
+        for reader in [row.opt_text("owner_id"), row.opt_text("reader_id")].into_iter().flatten() {
+            if !readers.contains(&reader) {
+                readers.push(reader);
+            }
+        }
+    }
+    Ok(readers)
 }
 
 /// Assigns `name` to `user_id` without a DNS check, unless the name is taken.
 /// Only for names this server answers for itself and for the operator.
 /// True when the name now belongs to `user_id`.
 pub async fn assign_domain(user_id: &str, name: &str) -> DbResult<bool> {
-    let result = pool()
-        .query(
-            "WITH inserted AS (
-       INSERT INTO domains (name, user_id) VALUES ($1, $2)
-       ON CONFLICT (name) DO NOTHING
-       RETURNING user_id
-     )
-     SELECT user_id FROM inserted
-     UNION ALL
-     SELECT user_id FROM domains WHERE name = $1",
-            &params![name.to_lowercase(), user_id],
-        )
-        .await?;
-    Ok(result.rows.iter().any(|row| row.text("user_id") == user_id))
+    let normalized = name.to_lowercase();
+    let domains = schema::table("domains");
+    let insert = domains
+        .insert(&[("name", normalized.as_str().into()), ("user_id", user_id.into())])
+        .on_conflict_do_nothing_on(INDEX_DOMAINS_NAME)
+        .returning(["user_id"]);
+    let owner = Query::table("domains").index(INDEX_DOMAINS_NAME, KeyRange::eq([normalized.as_str()])).columns(["user_id"]);
+    let answers = run_batch(Batch::new().add(insert).add(owner), &[true, false]).await?;
+    Ok(answers.iter().flat_map(|answer| answer.rows.iter()).any(|row| row.text("user_id") == user_id))
 }
 
 /// Gives every account that is not deleted, and whose username is a DNS
 /// label, its own name under `zone`. Idempotent; a taken name stays taken.
 pub async fn backfill_account_domains(zone: &str) -> DbResult<u64> {
-    let result = pool()
-        .query(
-            "
-    INSERT INTO domains (name, user_id)
-    SELECT username || '.' || $1, user_id FROM users
-    WHERE is_deleted IS NOT TRUE
-      AND username ~ '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
-    ON CONFLICT (name) DO NOTHING",
-            &params![zone.to_lowercase()],
-        )
-        .await?;
-    Ok(result.row_count.unwrap_or(0))
+    let zone = zone.to_lowercase();
+    with_transaction(|tx| {
+        Box::pin(async move {
+            let accounts = tx
+                .rows(Query::table("users").whole().filter(not_deleted()).columns(["user_id", "username"]))
+                .await?;
+            let domains = schema::table("domains");
+            // The label test `username ~ '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'` was.
+            let names: Vec<(String, String)> = accounts
+                .iter()
+                .map(|row| (row.text("username"), row.text("user_id")))
+                .filter(|(username, _)| crate::util::is_routable_username(username))
+                .map(|(username, user_id)| (format!("{username}.{zone}"), user_id))
+                .collect();
+            let mut added = 0;
+            for chunk in names.chunks(500) {
+                let insert = chunk.iter().fold(Insert::into("domains").columns(["name", "user_id"]), |insert, (name, user_id)| {
+                    insert.values([domains.val("name", name.as_str()), domains.val("user_id", user_id.as_str())])
+                });
+                added += tx.insert(insert.on_conflict_do_nothing_on(INDEX_DOMAINS_NAME)).await?.row_count.unwrap_or(0);
+            }
+            Ok::<_, DbError>(added)
+        })
+    })
+    .await
 }
 
 /// Removes a domain its owner no longer wants, remembering it as a former
 /// one of theirs. Its mail stays with the owner.
 pub async fn delete_owned_domain(user_id: &str, name: &str) -> DbResult<bool> {
-    let result = pool()
-        .query(
-            "
-    WITH removed AS (
-      DELETE FROM domains WHERE name = $1 AND user_id = $2 RETURNING user_id, name
-    ), remembered AS (
-      INSERT INTO former_domains (user_id, name) SELECT user_id, name FROM removed
-      ON CONFLICT (user_id, name) DO NOTHING
-    )
-    SELECT COUNT(*)::int AS removed FROM removed",
-            &params![name.to_lowercase(), user_id],
+    let normalized = name.to_lowercase();
+    let domains = schema::table("domains");
+    let former = schema::table("former_domains");
+    // The record of the former domain is written only if the delete removed
+    // the row: a batch stops, undone, at an unmet expectation.
+    let batch = Batch::new()
+        .add(
+            Delete::from("domains")
+                .index(INDEX_DOMAINS_NAME, KeyRange::eq([normalized.as_str()]))
+                .filter(domains.eq("user_id", user_id)),
         )
-        .await?;
-    Ok(result.rows.first().map(|row| row.i64("removed")).unwrap_or(0) > 0)
+        .expect(1)
+        .add(
+            former
+                .insert(&[("user_id", user_id.into()), ("name", normalized.as_str().into())])
+                .on_conflict_do_nothing_on(PRIMARY),
+        );
+    match run_batch(batch, &[true, true]).await {
+        Ok(_) => Ok(true),
+        Err(error) if matches!(error.kind, Some(ErrorCode::Unmet)) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// The domains an account owned and no longer does, whose mail it still holds.
 pub async fn list_former_domains(user_id: &str) -> DbResult<Vec<String>> {
-    let result = pool()
-        .query("SELECT name FROM former_domains WHERE user_id = $1 ORDER BY name", &params![user_id])
+    let former = schema::table("former_domains");
+    // The primary key is (user_id, name): its order is the names' order.
+    let rows = pool()
+        .rows(Query::table("former_domains").range(KeyRange::eq([former.val("user_id", user_id)])).columns(["name"]))
         .await?;
-    Ok(result.rows.iter().map(|row| row.text("name")).collect())
+    Ok(rows.iter().map(|row| row.text("name")).collect())
 }
 
 /// A pending claim on a domain, proved by its DNS record.
@@ -235,24 +293,31 @@ fn to_claim(row: &Row) -> DomainClaim {
     }
 }
 
+const CLAIM_COLUMNS: [&str; 3] = ["name", "token", "created_at"];
+
 pub async fn list_claims(user_id: &str) -> DbResult<Vec<DomainClaim>> {
-    let result = pool()
-        .query(
-            "SELECT name, token, created_at FROM domain_claims WHERE user_id = $1 ORDER BY name",
-            &params![user_id],
+    let claims = schema::table("domain_claims");
+    let rows = pool()
+        .rows(
+            Query::table("domain_claims")
+                .index(INDEX_DOMAIN_CLAIMS_USER, KeyRange::eq([claims.val("user_id", user_id)]))
+                .columns(CLAIM_COLUMNS)
+                .order_by(col("name")),
         )
         .await?;
-    Ok(result.rows.iter().map(to_claim).collect())
+    Ok(rows.iter().map(to_claim).collect())
+}
+
+/// The claim `user_id` holds on `name`.
+fn claim_query(user_id: &str, name: &str) -> Query {
+    let claims = schema::table("domain_claims");
+    Query::table("domain_claims")
+        .index(INDEX_DOMAIN_CLAIMS_NAME_USER, KeyRange::eq([claims.val("name", name.to_lowercase()), claims.val("user_id", user_id)]))
+        .columns(CLAIM_COLUMNS)
 }
 
 pub async fn get_claim(user_id: &str, name: &str) -> DbResult<Option<DomainClaim>> {
-    let result = pool()
-        .query(
-            "SELECT name, token, created_at FROM domain_claims WHERE user_id = $1 AND name = $2",
-            &params![user_id, name.to_lowercase()],
-        )
-        .await?;
-    Ok(result.rows.first().map(to_claim))
+    Ok(pool().first(claim_query(user_id, name)).await?.as_ref().map(to_claim))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -263,36 +328,52 @@ pub enum AddClaimResult {
 }
 
 /// Records a claim on `name`, or returns the one the person already has.
+/// The count and the insert are one exclusive transaction, so concurrent
+/// claims cannot pass the ceiling together.
 pub async fn add_claim(user_id: &str, name: &str, token: &str) -> DbResult<AddClaimResult> {
-    let result = pool()
-        .query(
-            "
-    INSERT INTO domain_claims (name, user_id, token)
-    SELECT $1, $2, $3
-    WHERE (SELECT COUNT(*) FROM domain_claims WHERE user_id = $2)
-        + (SELECT COUNT(*) FROM domains WHERE user_id = $2) < $4
-    ON CONFLICT (name, user_id) DO NOTHING
-    RETURNING name, token, created_at",
-            &params![name.to_lowercase(), user_id, token, DOMAIN_COUNT_MAX],
-        )
-        .await?;
-    if let Some(row) = result.rows.first() {
-        return Ok(AddClaimResult::Created(to_claim(row)));
-    }
-    Ok(match get_claim(user_id, name).await? {
-        Some(existing) => AddClaimResult::Exists(existing),
-        None => AddClaimResult::AtLimit,
+    let (user_id, name, token) = (user_id.to_string(), name.to_lowercase(), token.to_string());
+    with_transaction(|tx| {
+        Box::pin(async move {
+            let claims = schema::table("domain_claims");
+            let domains = schema::table("domains");
+            let held = |table: &str, index: &str, user: Expr| {
+                scalar(Query::table(table).index(index, KeyRange::eq([user])).select("n", count()))
+            };
+            let taken = tx
+                .first(Query::row().select(
+                    "taken",
+                    held("domain_claims", INDEX_DOMAIN_CLAIMS_USER, claims.val("user_id", user_id.as_str()))
+                        .add(held("domains", INDEX_DOMAINS_USER, domains.val("user_id", user_id.as_str()))),
+                ))
+                .await?
+                .map_or(0, |row| row.i64("taken"));
+            if taken < DOMAIN_COUNT_MAX {
+                let insert = claims
+                    .insert(&[
+                        ("name", name.as_str().into()),
+                        ("user_id", user_id.as_str().into()),
+                        ("token", token.as_str().into()),
+                    ])
+                    .on_conflict_do_nothing_on(INDEX_DOMAIN_CLAIMS_NAME_USER)
+                    .returning(CLAIM_COLUMNS);
+                if let Some(row) = tx.first(insert).await? {
+                    return Ok(AddClaimResult::Created(to_claim(&row)));
+                }
+            }
+            Ok::<_, DbError>(match tx.first(claim_query(&user_id, &name)).await? {
+                Some(existing) => AddClaimResult::Exists(to_claim(&existing)),
+                None => AddClaimResult::AtLimit,
+            })
+        })
     })
+    .await
 }
 
 pub async fn delete_claim(user_id: &str, name: &str) -> DbResult<bool> {
-    let result = pool()
-        .query(
-            "DELETE FROM domain_claims WHERE user_id = $1 AND name = $2",
-            &params![user_id, name.to_lowercase()],
-        )
-        .await?;
-    Ok(result.row_count.unwrap_or(0) > 0)
+    let claims = schema::table("domain_claims");
+    let delete = Delete::from("domain_claims")
+        .index(INDEX_DOMAIN_CLAIMS_NAME_USER, KeyRange::eq([claims.val("name", name.to_lowercase()), claims.val("user_id", user_id)]));
+    Ok(pool().delete(delete).await?.row_count.unwrap_or(0) > 0)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -306,78 +387,66 @@ pub enum PromoteClaimResult {
 /// dropped, and it is remembered as one of the previous owner's former domains.
 pub async fn promote_claim(user_id: &str, name: &str, token: &str) -> DbResult<PromoteClaimResult> {
     let normalized = name.to_lowercase();
-    let mut client = pool().connect().await?;
-    client.query("BEGIN", &[]).await?;
-    let outcome = async {
-        let claimed = client
-            .query(
-                "DELETE FROM domain_claims WHERE user_id = $1 AND name = $2 AND token = $3 RETURNING claim_id",
-                &params![user_id, normalized.as_str(), token],
+    let claims = schema::table("domain_claims");
+    let domains = schema::table("domains");
+    let tx = pool().begin().await?;
+    let claimed = tx
+        .delete(
+            Delete::from("domain_claims")
+                .index(
+                    INDEX_DOMAIN_CLAIMS_NAME_USER,
+                    KeyRange::eq([claims.val("name", normalized.as_str()), claims.val("user_id", user_id)]),
+                )
+                .filter(claims.eq("token", token)),
+        )
+        .await?;
+    if !claimed.any() {
+        tx.rollback().await?;
+        return Ok(PromoteClaimResult::Missing);
+    }
+    // No `FOR UPDATE`: the transaction is the only writer until it ends.
+    let existing = tx
+        .first(
+            Query::table("domains")
+                .index(INDEX_DOMAINS_NAME, KeyRange::eq([normalized.as_str()]))
+                .columns(["domain_id", "user_id"]),
+        )
+        .await?;
+    let mut previous_owner_id = None;
+    match existing {
+        None => {
+            tx.insert(
+                domains
+                    .insert(&[("name", normalized.as_str().into()), ("user_id", user_id.into())])
+                    .set("verified_at", now()),
             )
             .await?;
-        if !claimed.any() {
-            return Ok(None);
         }
-        let existing = client
-            .query(
-                "SELECT domain_id, user_id FROM domains WHERE name = $1 FOR UPDATE",
-                &params![normalized.as_str()],
+        Some(row) if row.text("user_id") == user_id => {
+            tx.update(Update::table("domains").key(domains.key([row.text("domain_id")])).set("verified_at", now())).await?;
+        }
+        Some(row) => {
+            let domain_id = row.text("domain_id");
+            let previous = row.text("user_id");
+            let roles = schema::table("domain_roles");
+            tx.delete(Delete::from("domain_roles").range(KeyRange::eq([roles.val("domain_id", domain_id.as_str())]))).await?;
+            tx.insert(
+                schema::table("former_domains")
+                    .insert(&[("user_id", previous.as_str().into()), ("name", normalized.as_str().into())])
+                    .on_conflict_do_nothing_on(PRIMARY),
             )
             .await?;
-        let mut previous_owner_id = None;
-        match existing.rows.first() {
-            None => {
-                client
-                    .query(
-                        "INSERT INTO domains (name, user_id, verified_at) VALUES ($1, $2, CURRENT_TIMESTAMP)",
-                        &params![normalized.as_str(), user_id],
-                    )
-                    .await?;
-            }
-            Some(row) if row.text("user_id") == user_id => {
-                client
-                    .query(
-                        "UPDATE domains SET verified_at = CURRENT_TIMESTAMP WHERE domain_id = $1",
-                        &params![row.text("domain_id")],
-                    )
-                    .await?;
-            }
-            Some(row) => {
-                let domain_id = row.text("domain_id");
-                let previous = row.text("user_id");
-                client.query("DELETE FROM domain_roles WHERE domain_id = $1", &params![domain_id.as_str()]).await?;
-                client
-                    .query(
-                        "INSERT INTO former_domains (user_id, name) VALUES ($1, $2) ON CONFLICT (user_id, name) DO NOTHING",
-                        &params![previous.as_str(), normalized.as_str()],
-                    )
-                    .await?;
-                client
-                    .query(
-                        "UPDATE domains SET user_id = $2, verified_at = CURRENT_TIMESTAMP WHERE domain_id = $1",
-                        &params![domain_id.as_str(), user_id],
-                    )
-                    .await?;
-                previous_owner_id = Some(previous);
-            }
-        }
-        Ok::<_, crate::postgres::DbError>(Some(previous_owner_id))
-    }
-    .await;
-    match outcome {
-        Ok(Some(previous_owner_id)) => {
-            client.query("COMMIT", &[]).await?;
-            Ok(PromoteClaimResult::Verified { previous_owner_id })
-        }
-        Ok(None) => {
-            client.query("ROLLBACK", &[]).await?;
-            Ok(PromoteClaimResult::Missing)
-        }
-        Err(error) => {
-            let _ = client.query("ROLLBACK", &[]).await;
-            Err(error)
+            tx.update(
+                domains
+                    .assign(Update::table("domains").key(domains.key([domain_id.as_str()])), &[("user_id", user_id.into())])
+                    .set("verified_at", now()),
+            )
+            .await?;
+            previous_owner_id = Some(previous);
         }
     }
+    tx.commit().await?;
+    Ok(PromoteClaimResult::Verified { previous_owner_id })
 }
 
 /// A person holding a role on a domain, the owner excluded.
@@ -389,16 +458,20 @@ pub struct DomainMember {
 }
 
 pub async fn list_domain_viewers(domain_id: &str) -> DbResult<Vec<DomainMember>> {
-    let result = pool()
-        .query(
-            "SELECT r.user_id, u.username, r.role FROM domain_roles r
-     JOIN users u ON u.user_id = r.user_id
-     WHERE r.domain_id = $1 ORDER BY u.username",
-            &params![domain_id],
+    let roles = schema::table("domain_roles");
+    let rows = pool()
+        .rows(
+            Query::table("domain_roles")
+                .alias("r")
+                .range(KeyRange::eq([roles.val("domain_id", domain_id)]))
+                .join(Query::table("users").alias("u").key([col("r.user_id")]))
+                .select("user_id", col("r.user_id"))
+                .select("username", col("u.username"))
+                .select("role", col("r.role"))
+                .order_by(col("u.username")),
         )
         .await?;
-    Ok(result
-        .rows
+    Ok(rows
         .iter()
         .map(|row| DomainMember {
             user_id: row.text("user_id"),
@@ -415,37 +488,58 @@ pub enum GrantViewerResult {
     AtLimit,
 }
 
+/// Makes `user_id` a viewer of the domain, unless they own it or it has its
+/// ceiling of viewers. The checks and the insert are one exclusive
+/// transaction.
 pub async fn grant_viewer(domain_id: &str, user_id: &str) -> DbResult<GrantViewerResult> {
-    let result = pool()
-        .query(
-            "
-    INSERT INTO domain_roles (domain_id, user_id, role)
-    SELECT $1, $2, 'viewer'
-    WHERE NOT EXISTS (SELECT 1 FROM domains WHERE domain_id = $1 AND user_id = $2)
-      AND (SELECT COUNT(*) FROM domain_roles WHERE domain_id = $1) < $3
-    ON CONFLICT (domain_id, user_id) DO NOTHING
-    RETURNING user_id",
-            &params![domain_id, user_id, DOMAIN_VIEWER_COUNT_MAX],
-        )
-        .await?;
-    if result.any() {
-        return Ok(GrantViewerResult::Granted);
-    }
-    let probe = pool()
-        .query(
-            "SELECT 1 FROM domain_roles WHERE domain_id = $1 AND user_id = $2",
-            &params![domain_id, user_id],
-        )
-        .await?;
-    Ok(if probe.any() { GrantViewerResult::Exists } else { GrantViewerResult::AtLimit })
+    let (domain_id, user_id) = (domain_id.to_string(), user_id.to_string());
+    with_transaction(|tx| {
+        Box::pin(async move {
+            let domains = schema::table("domains");
+            let roles = schema::table("domain_roles");
+            let probe = Query::row()
+                .select(
+                    "owner",
+                    exists(
+                        Query::table("domains")
+                            .key(domains.key([domain_id.as_str()]))
+                            .filter(domains.eq("user_id", user_id.as_str())),
+                    ),
+                )
+                .select(
+                    "viewers",
+                    scalar(
+                        Query::table("domain_roles")
+                            .range(KeyRange::eq([roles.val("domain_id", domain_id.as_str())]))
+                            .select("n", count()),
+                    ),
+                );
+            let probe = tx.first(probe).await?;
+            let owner = probe.as_ref().is_some_and(|row| row.bool("owner"));
+            let viewers = probe.as_ref().map_or(0, |row| row.i64("viewers"));
+            if !owner && viewers < DOMAIN_VIEWER_COUNT_MAX {
+                let insert = roles
+                    .insert(&[
+                        ("domain_id", domain_id.as_str().into()),
+                        ("user_id", user_id.as_str().into()),
+                        ("role", DomainRole::Viewer.as_str().into()),
+                    ])
+                    .on_conflict_do_nothing_on(PRIMARY);
+                if tx.insert(insert).await?.any() {
+                    return Ok(GrantViewerResult::Granted);
+                }
+            }
+            let held = tx
+                .query(Query::table("domain_roles").key(roles.key([domain_id.as_str(), user_id.as_str()])))
+                .await?;
+            Ok::<_, DbError>(if held.any() { GrantViewerResult::Exists } else { GrantViewerResult::AtLimit })
+        })
+    })
+    .await
 }
 
 pub async fn revoke_role(domain_id: &str, user_id: &str) -> DbResult<bool> {
-    let result = pool()
-        .query(
-            "DELETE FROM domain_roles WHERE domain_id = $1 AND user_id = $2",
-            &params![domain_id, user_id],
-        )
-        .await?;
-    Ok(result.row_count.unwrap_or(0) > 0)
+    let roles = schema::table("domain_roles");
+    let delete = Delete::from("domain_roles").key(roles.key([domain_id, user_id]));
+    Ok(pool().delete(delete).await?.row_count.unwrap_or(0) > 0)
 }

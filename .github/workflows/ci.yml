@@ -45,9 +45,15 @@ jobs:
             | grep -E '^\+' | grep -v '^+++' \
             | grep -v -E 'TEST_KEY_DO_NOT_USE|fake-token-12345|TEST_VAPID_KEY_PLACEHOLDER|test_key_not_real_do_not_use|fake-jwt-token-for-testing|test-(public|private)-key-not-real' || true)
 
+          # A database:// URL is flagged when its password looks generated: 16
+          # or more characters of a hex, base64 or percent-encoded value
+          # (`openssl rand -hex 24`, `-base64 32`). Dev and test passwords
+          # (`inbox`, `admin`, `pw`) are short words, and placeholders
+          # (`<password>`, `$PASSWORD`, `${password}`, `…`) aren't values.
           CREDENTIAL_PATTERNS=$(echo "$ADDED_LINES" | grep -E \
             -e 'key-[0-9a-f]{32}' \
             -e 'postgres(ql)?://[^/:@[:space:]]+:[^@[:space:]]+@' \
+            -e 'database://[^/:@[:space:]]*:[A-Za-z0-9%+/=._~-]{16,}@' \
             -e '[Bb]earer [A-Za-z0-9._~+/-]{20,}' \
             -e 'BEGIN (RSA |EC |DSA |OPENSSH )?PRIVATE KEY|BEGIN CERTIFICATE' \
             || true)

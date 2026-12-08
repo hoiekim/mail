@@ -1,30 +1,30 @@
 //! The sign-up token flow and the credential-generation lookup against a real
-//! PostgreSQL: a sign-up still in progress (a row with no password) keeps no
+//! database: a sign-up still in progress (a row with no password) keeps no
 //! username of its own, so completing it takes the name the person chose, and
 //! a deleted account reads as revoked.
 //!
-//! These run when `MAIL_TEST_POSTGRES=1` and report themselves skipped
-//! otherwise:
+//! These run when `TEST_DATABASE_URL` names the database server's
+//! administrator, and report themselves skipped otherwise:
 //!
 //! ```bash
-//! MAIL_TEST_POSTGRES=1 cargo test --manifest-path src/server/Cargo.toml --test users_database
+//! TEST_DATABASE_URL='database://:admin@127.0.0.1:5454' cargo test --manifest-path src/server/Cargo.toml --test users_database
 //! ```
 //!
-//! The server is `MAIL_TEST_POSTGRES_HOST`, `_PORT`, `_USER`, `_PASSWORD`
-//! (default `postgres:postgres@127.0.0.1:5432`). A database named
-//! `mail_users_rs_<pid>_<time>` is created with the tables from `schema.json`
-//! and dropped when the test process exits.
+//! A database named `mail_users_<pid>_<random>` is created with the server's
+//! schema and dropped when the test process exits.
+
+mod common;
 
 use std::future::Future;
 use std::sync::{LazyLock, OnceLock};
-use std::time::Duration;
 
 use tokio::runtime::Runtime;
 
 use mail_server::imap::credential_version::get_credential_password_version;
-use mail_server::params;
-use mail_server::postgres::schema::schema;
-use mail_server::postgres::{pool, Pool, PoolOptions};
+use common::database::{TestDatabase, SKIPPED};
+use hoie_database_client::{col, Delete, KeyRange, Query, Update};
+use mail_server::postgres::schema::{self, INDEX_USERS_EMAIL_LOWER, INDEX_USERS_USERNAME};
+use mail_server::postgres::{pool, Executor};
 use mail_server::users::{create_token, set_user_info};
 
 /// One runtime for every test: the process-wide pool keeps connections that
@@ -33,87 +33,19 @@ static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
     tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("a runtime")
 });
 
-fn setting(name: &str, default: &str) -> String {
-    std::env::var(format!("MAIL_TEST_POSTGRES_{name}")).unwrap_or_else(|_| default.to_string())
-}
-
-fn pool_for(database: &str) -> Pool {
-    Pool::new(PoolOptions {
-        host: setting("HOST", "127.0.0.1"),
-        port: setting("PORT", "5432").parse().expect("a port"),
-        user: setting("USER", "postgres"),
-        password: Some(setting("PASSWORD", "postgres")),
-        database: database.to_string(),
-        max: 1,
-        connection_timeout: Duration::from_secs(5),
-        statement_timeout: Duration::from_secs(30),
-        query_timeout: Duration::from_secs(30),
-    })
-}
-
-/// The database this process created, for the exit handler to drop.
-static CREATED: OnceLock<String> = OnceLock::new();
-
-extern "C" {
-    fn atexit(callback: extern "C" fn()) -> std::os::raw::c_int;
-}
-
-/// Drops the database this process created, on a thread and runtime of its
-/// own: the test runtime's are winding down.
-extern "C" fn drop_created_database() {
-    let Some(name) = CREATED.get() else { return };
-    let dropped = std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
-        runtime.block_on(async {
-            let admin = pool_for("postgres");
-            let result = admin.query(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"), &[]).await;
-            admin.end();
-            result.map(|_| ())
-        })
-    })
-    .join();
-    if !matches!(dropped, Ok(Ok(()))) {
-        eprintln!("could not drop the test database {name}; drop it by hand");
-    }
-}
-
 /// The database the tests run on, set up once; `None` when they are not enabled.
 fn database() -> Option<&'static str> {
     static DATABASE: OnceLock<Option<String>> = OnceLock::new();
     DATABASE
         .get_or_init(|| {
-            if std::env::var("MAIL_TEST_POSTGRES").as_deref() != Ok("1") {
-                return None;
-            }
-            let name = format!("mail_users_rs_{}_{}", std::process::id(), mail_server::js::now_ms());
             RUNTIME.block_on(async {
-                let admin = pool_for("postgres");
-                admin.query(&format!("CREATE DATABASE {name}"), &[]).await.expect("the database is created");
-                admin.end();
-            });
-            CREATED.set(name.clone()).expect("set once");
-            // SAFETY: registers a plain function with the C runtime.
-            unsafe { atexit(drop_created_database) };
-
-            // The process-wide pool reads these on first use, which is below.
-            std::env::set_var("POSTGRES_HOST", setting("HOST", "127.0.0.1"));
-            std::env::set_var("POSTGRES_PORT", setting("PORT", "5432"));
-            std::env::set_var("POSTGRES_USER", setting("USER", "postgres"));
-            std::env::set_var("POSTGRES_PASSWORD", setting("PASSWORD", "postgres"));
-            std::env::set_var("POSTGRES_DATABASE", &name);
-            std::env::set_var("LOG_LEVEL", "error");
-
-            RUNTIME.block_on(async {
-                for table in ["users", "sessions", "domains", "domain_claims", "domain_roles", "former_domains"] {
-                    let spec = schema()
-                        .tables
-                        .iter()
-                        .find(|spec| spec.name == table)
-                        .expect("the table is in schema.json");
-                    pool().query(&spec.create_sql, &[]).await.expect("the table is created");
-                }
-            });
-            Some(name)
+                let database = TestDatabase::create("mail_users").await?;
+                database.drop_at_exit();
+                database.install();
+                std::env::set_var("LOG_LEVEL", "error");
+                common::database::migrate().await;
+                Some(database.name)
+            })
         })
         .as_deref()
 }
@@ -121,7 +53,7 @@ fn database() -> Option<&'static str> {
 /// Runs a test against the database, or reports it skipped.
 fn with_database<F: Future<Output = ()>>(test: impl FnOnce() -> F) {
     if database().is_none() {
-        eprintln!("skipped: set MAIL_TEST_POSTGRES=1 to run against PostgreSQL");
+        eprintln!("{SKIPPED}");
         return;
     }
     RUNTIME.block_on(test());
@@ -134,11 +66,19 @@ fn unique(prefix: &str) -> String {
 
 /// `(username, password IS NULL, token)` of the row with this address.
 async fn row_by_email(email: &str) -> Option<(String, bool, Option<String>)> {
-    let result = pool()
-        .query("SELECT username, password IS NULL AS pending, token FROM users WHERE email = $1", &params![email])
+    let users = schema::table("users");
+    let row = pool()
+        .first(
+            Query::table("users")
+                .index(INDEX_USERS_EMAIL_LOWER, KeyRange::eq([email.to_lowercase()]))
+                .filter(users.eq("email", email))
+                .select("username", col("username"))
+                .select("pending", col("password").is_null())
+                .select("token", col("token")),
+        )
         .await
         .expect("the row is read");
-    result.rows.first().map(|row| (row.text("username"), row.bool("pending"), row.opt_text("token")))
+    row.map(|row| (row.text("username"), row.bool("pending"), row.opt_text("token")))
 }
 
 /// A sign-up as the token route leaves it, and its token.
@@ -149,13 +89,13 @@ async fn sign_up(email: &str) -> (String, String) {
 
 /// A registered account: a row with a password, and a reset token on it.
 async fn registered(username: &str, email: &str, token: &str) {
-    pool()
-        .query(
-            "INSERT INTO users (username, password, email, token) VALUES ($1, 'stored-hash', $2, $3)",
-            &params![username, email, token],
-        )
-        .await
-        .expect("the account is created");
+    let insert = schema::table("users").insert(&[
+        ("username", username.into()),
+        ("password", "stored-hash".into()),
+        ("email", email.into()),
+        ("token", token.into()),
+    ]);
+    pool().insert(insert).await.expect("the account is created");
 }
 
 #[test]
@@ -294,13 +234,14 @@ fn the_credential_generation_of_a_deleted_or_soft_deleted_account_is_none() {
     with_database(|| async {
         let name = unique("gone");
         registered(&name, &format!("{name}@elsewhere.example"), "t").await;
-        pool().query("UPDATE users SET password_version = 3 WHERE username = $1", &params![&name]).await.unwrap();
+        let by_name = KeyRange::eq([name.as_str()]);
+        pool().update(Update::table("users").index(INDEX_USERS_USERNAME, by_name.clone()).set("password_version", 3)).await.unwrap();
         assert_eq!(get_credential_password_version(&name).await.unwrap(), Some(3));
 
-        pool().query("UPDATE users SET is_deleted = TRUE WHERE username = $1", &params![&name]).await.unwrap();
+        pool().update(Update::table("users").index(INDEX_USERS_USERNAME, by_name.clone()).set("is_deleted", true)).await.unwrap();
         assert_eq!(get_credential_password_version(&name).await.unwrap(), None);
 
-        pool().query("DELETE FROM users WHERE username = $1", &params![&name]).await.unwrap();
+        pool().delete(Delete::from("users").index(INDEX_USERS_USERNAME, by_name)).await.unwrap();
         assert_eq!(get_credential_password_version(&name).await.unwrap(), None);
     });
 }

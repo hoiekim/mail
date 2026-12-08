@@ -1,567 +1,529 @@
-//! The connection pool and the value conversions every query goes through.
+//! The connection pool, transactions and named locks.
 //!
-//! Parameters are bound as text and typed by the statement, and rows come
-//! back as [`Value`]s shaped the way the HTTP API serializes them: BIGINT and
-//! NUMERIC are numbers, a `timestamptz` is an ISO 8601 string in milliseconds.
+//! `DATABASE_URL` says where the database is:
+//! `database://mail:<password>@<host>:5454`, with optional settings after a
+//! `?`: `pool` (connections kept, 10 unless set, at least 2),
+//! `connect_timeout` (seconds, 2 unless set), `statement_timeout` (seconds
+//! the server may spend on one statement, 30 unless set), `lock_wait`
+//! (seconds a transaction waits to begin while another writes, 30 unless
+//! set; a single statement waits the server's 30 seconds) and `tls=on`. A
+//! statement the server never answers fails once its statement timeout,
+//! its lock wait and a few seconds more have passed.
+//!
+//! Statements are built with the client's builders (`Query`, `Insert`,
+//! `Update`, `Delete`) and run through an [`Executor`]: the pool, where each
+//! statement is its own transaction, or a [`Tx`].
 //!
 //! ```ignore
-//! let result = pool().query("SELECT user_id FROM users WHERE username = $1", &params![name]).await?;
-//! let id = result.rows.first().map(|row| row.text("user_id"));
+//! let users = schema::table("users");
+//! let result = pool().query(Query::table("users").filter(users.eq("username", name))).await?;
+//! let id = result.into_first().map(|row| row.text("user_id"));
 //! ```
 
-use std::error::Error as StdError;
 use std::fmt;
+use std::future::Future;
+use std::sync::OnceLock;
 use std::time::Duration;
 
-use bytes::BytesMut;
-use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
-use deadpool_postgres::{Manager, ManagerConfig, Object, RecyclingMethod, Timeouts};
-use fallible_iterator::FallibleIterator;
-use futures_util::{pin_mut, TryStreamExt};
-use serde_json::{Map, Number, Value};
-use tokio_postgres::types::{to_sql_checked, Format, FromSql, IsNull, Kind, ToSql, Type};
-use tokio_postgres::{NoTls, Row as PgRow};
+use futures_util::future::BoxFuture;
+use hoie_database_client as hoie;
+use hoie_database_client::{Config, Db, Delete, ErrorCode, Insert, Query, Update};
 
-use crate::js;
+use super::error::{DbError, DbResult};
+use super::values::QueryResult;
+use crate::env;
 
-/// A statement parameter, already in the text form Postgres parses.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Param {
-    Null,
-    Text(String),
-    Bytes(Vec<u8>),
-}
+// ---------------------------------------------------------------------------
+// Configuration
+// ---------------------------------------------------------------------------
 
-impl Param {
-    /// A value for a JSON or JSONB column.
-    pub fn json<T: serde::Serialize + ?Sized>(value: &T) -> Param {
-        match serde_json::to_string(value) {
-            Ok(text) => Param::Text(text),
-            Err(_) => Param::Null,
-        }
-    }
+/// Connections the pool keeps when `DATABASE_URL` does not say (`?pool=N`).
+pub const DEFAULT_POOL_SIZE: usize = 10;
 
-    /// A Postgres array, such as `{"a","b c",NULL}`, for `= ANY($1)`.
-    pub fn array<T: AsRef<str>>(values: &[T]) -> Param {
-        let items: Vec<String> = values
-            .iter()
-            .map(|value| format!("\"{}\"", value.as_ref().replace('\\', "\\\\").replace('"', "\\\"")))
-            .collect();
-        Param::Text(format!("{{{}}}", items.join(",")))
-    }
-}
+/// A transaction or a held lock occupies a connection until it ends, and
+/// the work around it may still read through the pool: one is not enough.
+pub const MIN_POOL_SIZE: usize = 2;
 
-impl ToSql for Param {
-    fn to_sql(&self, _ty: &Type, out: &mut BytesMut) -> Result<IsNull, Box<dyn StdError + Sync + Send>> {
-        match self {
-            Param::Null => Ok(IsNull::Yes),
-            Param::Text(text) => {
-                out.extend_from_slice(text.as_bytes());
-                Ok(IsNull::No)
-            }
-            Param::Bytes(bytes) => {
-                out.extend_from_slice(bytes);
-                Ok(IsNull::No)
-            }
-        }
-    }
+/// How long opening a connection may take, unless `?connect_timeout=` says.
+pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
-    fn accepts(_ty: &Type) -> bool {
-        true
-    }
+/// How long the server may spend on one statement, unless
+/// `?statement_timeout=` says.
+pub const DEFAULT_STATEMENT_TIMEOUT: Duration = Duration::from_secs(30);
 
-    fn encode_format(&self, _ty: &Type) -> Format {
-        match self {
-            Param::Bytes(_) => Format::Binary,
-            _ => Format::Text,
-        }
-    }
-
-    to_sql_checked!();
-}
-
-macro_rules! param_from_display {
-    ($($ty:ty),*) => {$(
-        impl From<$ty> for Param {
-            fn from(value: $ty) -> Param { Param::Text(value.to_string()) }
-        }
-    )*};
-}
-param_from_display!(&str, String, &String, i16, i32, i64, u16, u32, u64, usize, bool, uuid::Uuid);
-
-impl From<f64> for Param {
-    fn from(value: f64) -> Param {
-        Param::Text(js::number_to_string(value))
-    }
-}
-
-impl From<DateTime<Utc>> for Param {
-    fn from(value: DateTime<Utc>) -> Param {
-        Param::Text(js::iso_string(&value))
-    }
-}
-
-impl From<Vec<u8>> for Param {
-    fn from(value: Vec<u8>) -> Param {
-        Param::Bytes(value)
-    }
-}
-
-impl From<&[String]> for Param {
-    fn from(values: &[String]) -> Param {
-        Param::array(values)
-    }
-}
-
-impl From<&Vec<String>> for Param {
-    fn from(values: &Vec<String>) -> Param {
-        Param::array(values)
-    }
-}
-
-impl From<Vec<String>> for Param {
-    fn from(values: Vec<String>) -> Param {
-        Param::array(&values)
-    }
-}
-
-impl<T: Into<Param>> From<Option<T>> for Param {
-    fn from(value: Option<T>) -> Param {
-        value.map(Into::into).unwrap_or(Param::Null)
-    }
-}
-
-/// Builds a `Vec<Param>` from values of mixed types.
-///
-/// ```ignore
-/// pool().query("UPDATE mails SET read = $1 WHERE mail_id = $2", &params![true, mail_id]).await?;
-/// ```
-#[macro_export]
-macro_rules! params {
-    () => { Vec::<$crate::postgres::Param>::new() };
-    ($($value:expr),+ $(,)?) => { vec![$($crate::postgres::Param::from($value)),+] };
-}
-
-/// A failed statement. `code` is the SQLSTATE, such as `23505` on a unique
-/// violation.
+/// `DATABASE_URL` is missing or unusable: the start is refused, every
+/// problem named.
 #[derive(Debug, Clone)]
-pub struct DbError {
-    pub message: String,
-    pub code: Option<String>,
-    pub detail: Option<String>,
-    pub constraint: Option<String>,
-    pub table: Option<String>,
-    pub column: Option<String>,
+pub struct DatabaseConfigError {
+    pub problems: Vec<String>,
 }
 
-impl DbError {
-    pub fn new(message: impl Into<String>) -> DbError {
-        DbError {
-            message: message.into(),
-            code: None,
-            detail: None,
-            constraint: None,
-            table: None,
-            column: None,
-        }
-    }
-
-    pub fn is_unique_violation(&self) -> bool {
-        self.code.as_deref() == Some("23505")
-    }
-
-    fn timeout() -> DbError {
-        DbError::new("Query read timeout")
-    }
-}
-
-impl fmt::Display for DbError {
+impl fmt::Display for DatabaseConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl StdError for DbError {}
-
-impl From<tokio_postgres::Error> for DbError {
-    fn from(error: tokio_postgres::Error) -> DbError {
-        match error.as_db_error() {
-            Some(db) => DbError {
-                message: db.message().to_string(),
-                code: Some(db.code().code().to_string()),
-                detail: db.detail().map(str::to_string),
-                constraint: db.constraint().map(str::to_string),
-                table: db.table().map(str::to_string),
-                column: db.column().map(str::to_string),
-            },
-            None => DbError::new(error.to_string()),
+        f.write_str("The database is misconfigured:")?;
+        for problem in &self.problems {
+            write!(f, "\n  - {problem}")?;
         }
+        Ok(())
     }
 }
 
-pub type DbResult<T> = Result<T, DbError>;
+impl std::error::Error for DatabaseConfigError {}
 
-/// A column value decoded by its Postgres type rather than by a Rust type the
-/// caller names, so one row shape serves every query.
-#[derive(Debug, Clone)]
-struct Dynamic(Value);
-
-fn numeric_to_f64(raw: &[u8]) -> Option<f64> {
-    if raw.len() < 8 {
-        return None;
-    }
-    let read = |at: usize| i16::from_be_bytes([raw[at], raw[at + 1]]);
-    let ndigits = read(0) as usize;
-    let weight = read(2) as i32;
-    let sign = u16::from_be_bytes([raw[4], raw[5]]);
-    if sign == 0xC000 {
-        return Some(f64::NAN);
-    }
-    if raw.len() < 8 + ndigits * 2 {
-        return None;
-    }
-    let mut value = 0f64;
-    for i in 0..ndigits {
-        let digit = read(8 + i * 2) as f64;
-        value += digit * 10_000f64.powi(weight - i as i32);
-    }
-    Some(if sign == 0x4000 { -value } else { value })
-}
-
-fn number(value: f64) -> Value {
-    if value.is_finite() && value == value.trunc() && value.abs() < 9.007_199_254_740_992e15 {
-        Value::Number(Number::from(value as i64))
-    } else {
-        Number::from_f64(value).map(Value::Number).unwrap_or(Value::Null)
-    }
-}
-
-fn decode(ty: &Type, raw: &[u8]) -> Result<Value, Box<dyn StdError + Sync + Send>> {
-    if let Kind::Array(inner) = ty.kind() {
-        let array = postgres_protocol::types::array_from_sql(raw)?;
-        let mut items = Vec::new();
-        let mut values = array.values();
-        while let Some(item) = values.next()? {
-            items.push(match item {
-                Some(bytes) => decode(inner, bytes)?,
-                None => Value::Null,
-            });
-        }
-        return Ok(Value::Array(items));
-    }
-    Ok(match *ty {
-        Type::BOOL => Value::Bool(bool::from_sql(ty, raw)?),
-        Type::INT2 => Value::from(i16::from_sql(ty, raw)?),
-        Type::INT4 => Value::from(i32::from_sql(ty, raw)?),
-        Type::INT8 => Value::from(i64::from_sql(ty, raw)?),
-        Type::OID => Value::from(u32::from_sql(ty, raw)?),
-        Type::FLOAT4 => number(f32::from_sql(ty, raw)? as f64),
-        Type::FLOAT8 => number(f64::from_sql(ty, raw)?),
-        Type::NUMERIC => numeric_to_f64(raw).map(number).unwrap_or(Value::Null),
-        Type::UUID => Value::String(uuid::Uuid::from_sql(ty, raw)?.to_string()),
-        Type::TIMESTAMPTZ => Value::String(js::iso_string(&DateTime::<Utc>::from_sql(ty, raw)?)),
-        Type::TIMESTAMP => Value::String(js::iso_string(&NaiveDateTime::from_sql(ty, raw)?.and_utc())),
-        Type::DATE => Value::String(NaiveDate::from_sql(ty, raw)?.format("%Y-%m-%d").to_string()),
-        Type::JSON | Type::JSONB => {
-            tokio_postgres::types::Json::<Value>::from_sql(ty, raw)?.0
-        }
-        Type::BYTEA => Value::String(hex::encode(raw)),
-        _ => Value::String(String::from_utf8_lossy(raw).into_owned()),
-    })
-}
-
-impl<'a> FromSql<'a> for Dynamic {
-    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn StdError + Sync + Send>> {
-        decode(ty, raw).map(Dynamic)
-    }
-
-    fn from_sql_null(_ty: &Type) -> Result<Self, Box<dyn StdError + Sync + Send>> {
-        Ok(Dynamic(Value::Null))
-    }
-
-    fn accepts(_ty: &Type) -> bool {
-        true
-    }
-}
-
-/// One result row, with every column decoded to JSON.
-#[derive(Debug, Clone, Default)]
-pub struct Row {
-    columns: Map<String, Value>,
-}
-
-impl Row {
-    fn from_pg(row: &PgRow) -> DbResult<Row> {
-        let mut columns = Map::with_capacity(row.len());
-        for (index, column) in row.columns().iter().enumerate() {
-            let value: Dynamic = row.try_get(index).map_err(DbError::from)?;
-            columns.insert(column.name().to_string(), value.0);
-        }
-        Ok(Row { columns })
-    }
-
-    /// The column's value; `Value::Null` for SQL NULL or a column the query did not select.
-    pub fn get(&self, column: &str) -> &Value {
-        self.columns.get(column).unwrap_or(&Value::Null)
-    }
-
-    /// The value moved out of the row, leaving NULL behind.
-    pub fn take(&mut self, column: &str) -> Value {
-        self.columns.get_mut(column).map(Value::take).unwrap_or(Value::Null)
-    }
-
-    pub fn has(&self, column: &str) -> bool {
-        self.columns.contains_key(column)
-    }
-
-    /// A text, UUID or timestamp column; empty when NULL.
-    pub fn text(&self, column: &str) -> String {
-        self.opt_text(column).unwrap_or_default()
-    }
-
-    pub fn opt_text(&self, column: &str) -> Option<String> {
-        self.get(column).as_str().map(str::to_string)
-    }
-
-    pub fn bool(&self, column: &str) -> bool {
-        self.get(column).as_bool().unwrap_or(false)
-    }
-
-    pub fn opt_bool(&self, column: &str) -> Option<bool> {
-        self.get(column).as_bool()
-    }
-
-    pub fn i64(&self, column: &str) -> i64 {
-        self.opt_i64(column).unwrap_or(0)
-    }
-
-    pub fn opt_i64(&self, column: &str) -> Option<i64> {
-        let value = self.get(column);
-        value.as_i64().or_else(|| value.as_f64().map(|f| f as i64))
-    }
-
-    /// A `timestamptz` column as a point in time.
-    pub fn opt_time(&self, column: &str) -> Option<DateTime<Utc>> {
-        let text = self.get(column).as_str()?;
-        DateTime::parse_from_rfc3339(text).ok().map(|t| t.with_timezone(&Utc))
-    }
-
-    /// A JSON or JSONB column, `None` when NULL.
-    pub fn opt_json(&self, column: &str) -> Option<&Value> {
-        match self.get(column) {
-            Value::Null => None,
-            value => Some(value),
-        }
-    }
-
-    /// The whole row, column name to value, in select order.
-    pub fn into_map(self) -> Map<String, Value> {
-        self.columns
-    }
-
-    pub fn as_map(&self) -> &Map<String, Value> {
-        &self.columns
-    }
-}
-
-#[derive(Debug, Default)]
-pub struct QueryResult {
-    pub rows: Vec<Row>,
-    /// Rows returned by a SELECT or affected by an INSERT, UPDATE or DELETE.
-    /// `None` for a statement that reports no count, such as DDL.
-    pub row_count: Option<u64>,
-}
-
-impl QueryResult {
-    /// The first row, consumed.
-    pub fn into_first(self) -> Option<Row> {
-        self.rows.into_iter().next()
-    }
-
-    /// Whether the statement returned or affected at least one row.
-    pub fn any(&self) -> bool {
-        self.row_count.unwrap_or(self.rows.len() as u64) > 0
-    }
-}
-
-async fn run(
-    client: &tokio_postgres::Client,
-    sql: &str,
-    params: &[Param],
-    timeout: Duration,
-) -> DbResult<QueryResult> {
-    let execute = async {
-        let typed = params.iter().map(|param| (param, Type::UNKNOWN));
-        let stream = client.query_typed_raw(sql, typed).await?;
-        pin_mut!(stream);
-        let mut rows = Vec::new();
-        while let Some(row) = stream.try_next().await? {
-            rows.push(Row::from_pg(&row)?);
-        }
-        let affected = stream.rows_affected();
-        // A SELECT reports its row count in the same tag an UPDATE reports
-        // the rows it touched; DDL and SET report none.
-        let row_count = match affected {
-            Some(count) => Some(count),
-            None if !rows.is_empty() => Some(rows.len() as u64),
-            None => None,
-        };
-        Ok::<_, DbError>(QueryResult { rows, row_count })
+/// Whether the URL's query string sets `name`.
+fn has_setting(url: &str, name: &str) -> bool {
+    let Some((_, query)) = url.split_once('?') else {
+        return false;
     };
+    query.split('&').any(|pair| pair.split('=').next() == Some(name))
+}
 
-    if timeout.is_zero() {
-        return execute.await;
+/// The client configuration `url` (the value of `DATABASE_URL`) describes.
+pub fn config_from_url(url: Option<&str>) -> Result<Config, DatabaseConfigError> {
+    let refuse = |problem: String| DatabaseConfigError { problems: vec![problem] };
+    let Some(url) = url.map(str::trim).filter(|url| !url.is_empty()) else {
+        return Err(refuse(
+            "DATABASE_URL is not set: give the database's URL, database://mail:<password>@<host>:5454".to_string(),
+        ));
+    };
+    if !url.starts_with("database://") {
+        return Err(refuse("DATABASE_URL must be a database:// URL (database://mail:<password>@<host>:5454)".to_string()));
     }
-    match tokio::time::timeout(timeout, execute).await {
-        Ok(result) => result,
-        Err(_) => {
-            // The backend is still working on the statement; cancel it so the
-            // connection is usable again.
-            let token = client.cancel_token();
-            tokio::spawn(async move {
-                let _ = token.cancel_query(NoTls).await;
-            });
-            Err(DbError::timeout())
-        }
+    let mut config = Config::from_url(url).map_err(|error| refuse(format!("DATABASE_URL is not usable: {}", error.message)))?;
+    let mut problems = Vec::new();
+    if config.database.is_empty() {
+        problems.push(
+            "DATABASE_URL must name a database (database://mail:<password>@<host>:5454), not the server's administrator"
+                .to_string(),
+        );
+    }
+    if !has_setting(url, "pool") {
+        config.pool_size = DEFAULT_POOL_SIZE;
+    }
+    if config.pool_size < MIN_POOL_SIZE {
+        problems.push(format!(
+            "DATABASE_URL's pool must be at least {MIN_POOL_SIZE}: a transaction or a lock holds one connection while the work around it reads through another"
+        ));
+    }
+    if !problems.is_empty() {
+        return Err(DatabaseConfigError { problems });
+    }
+    if !has_setting(url, "connect_timeout") {
+        config.connect_timeout = DEFAULT_CONNECT_TIMEOUT;
+    }
+    if !has_setting(url, "statement_timeout") {
+        config.statement_timeout = DEFAULT_STATEMENT_TIMEOUT;
+    }
+    if config.name.is_empty() {
+        config.name = "mail".to_string();
+    }
+    Ok(config)
+}
+
+/// The configuration `DATABASE_URL` describes.
+pub fn database_config() -> Result<Config, DatabaseConfigError> {
+    config_from_url(env::var("DATABASE_URL").as_deref())
+}
+
+static CLIENT: OnceLock<hoie::Client> = OnceLock::new();
+
+/// Sets up the process-wide pool from `DATABASE_URL`, without connecting.
+/// The server and the commands call this first, so a misconfiguration stops
+/// them before anything else; calling it again changes nothing.
+pub fn configure_pool() -> Result<(), DatabaseConfigError> {
+    if CLIENT.get().is_none() {
+        let _ = CLIENT.set(hoie::Client::lazy(database_config()?));
+    }
+    Ok(())
+}
+
+/// Sets up the process-wide pool with `config`, for a test pointing it at a
+/// database of its own. Refused once the pool is set up.
+pub fn use_config(config: Config) -> DbResult<()> {
+    CLIENT.set(hoie::Client::lazy(config)).map_err(|_| DbError::new("the database pool is already set up"))
+}
+
+/// The process-wide client, set up from `DATABASE_URL` on first use.
+fn global_client() -> DbResult<&'static hoie::Client> {
+    if let Some(client) = CLIENT.get() {
+        return Ok(client);
+    }
+    configure_pool().map_err(|error| DbError { kind: Some(ErrorCode::Connection), ..DbError::new(error.to_string()) })?;
+    CLIENT.get().ok_or_else(|| DbError::new("the database pool is not set up"))
+}
+
+// ---------------------------------------------------------------------------
+// Statements
+// ---------------------------------------------------------------------------
+
+/// One statement built with the client's builders. A test's fake can
+/// record these (`Debug`, `Clone`) and answer them.
+#[derive(Debug, Clone)]
+pub enum Statement {
+    Query(Query),
+    Insert(Insert),
+    Update(Update),
+    Delete(Delete),
+}
+
+impl From<Query> for Statement {
+    fn from(query: Query) -> Statement {
+        Statement::Query(query)
     }
 }
 
-pub struct PoolOptions {
-    pub host: String,
-    pub port: u16,
-    pub user: String,
-    pub password: Option<String>,
-    pub database: String,
-    pub max: usize,
-    pub connection_timeout: Duration,
-    /// Server-side `statement_timeout`, set on every connection.
-    pub statement_timeout: Duration,
-    /// Client-side backstop that fails a statement the server never answers.
-    pub query_timeout: Duration,
+impl From<Insert> for Statement {
+    fn from(insert: Insert) -> Statement {
+        Statement::Insert(insert)
+    }
 }
 
-/// The connection pool. Statements run unprepared, one round trip each.
+impl From<Update> for Statement {
+    fn from(update: Update) -> Statement {
+        Statement::Update(update)
+    }
+}
+
+impl From<Delete> for Statement {
+    fn from(delete: Delete) -> Statement {
+        Statement::Delete(delete)
+    }
+}
+
+async fn run_on<D: Db>(db: &D, statement: Statement) -> DbResult<QueryResult> {
+    let result = match statement {
+        Statement::Query(query) => db.query(query).await.map(|rows| QueryResult::of(rows, false)),
+        Statement::Insert(insert) => db.insert(insert).await.map(|rows| QueryResult::of(rows, true)),
+        Statement::Update(update) => db.update(update).await.map(|rows| QueryResult::of(rows, true)),
+        Statement::Delete(delete) => db.delete(delete).await.map(|rows| QueryResult::of(rows, true)),
+    };
+    result.map_err(DbError::from)
+}
+
+/// Where a statement runs: the pool ([`pool`], [`Pool`]), a transaction
+/// ([`Tx`]), or either (`Option<&Tx>`: the pool when `None`).
+///
+/// A transaction is the database's only writer until it ends: a write
+/// through the pool while one is open waits for it, so work inside a
+/// transaction writes through the transaction only (a pool write there
+/// waits for the transaction, which waits for the work, until the write
+/// fails after 30 seconds with `55P03`). Reads through the pool are fine;
+/// they do not see the transaction's writes.
+pub trait Executor: Sync {
+    fn run(&self, statement: Statement) -> impl Future<Output = DbResult<QueryResult>> + Send;
+
+    fn query(&self, query: Query) -> impl Future<Output = DbResult<QueryResult>> + Send {
+        self.run(Statement::Query(query))
+    }
+
+    fn insert(&self, insert: Insert) -> impl Future<Output = DbResult<QueryResult>> + Send {
+        self.run(Statement::Insert(insert))
+    }
+
+    fn update(&self, update: Update) -> impl Future<Output = DbResult<QueryResult>> + Send {
+        self.run(Statement::Update(update))
+    }
+
+    fn delete(&self, delete: Delete) -> impl Future<Output = DbResult<QueryResult>> + Send {
+        self.run(Statement::Delete(delete))
+    }
+
+    /// A statement's rows.
+    fn rows(&self, statement: impl Into<Statement> + Send) -> impl Future<Output = DbResult<Vec<super::Row>>> + Send {
+        let statement = statement.into();
+        async move { Ok(self.run(statement).await?.rows) }
+    }
+
+    /// A statement's first row, if any.
+    fn first(&self, statement: impl Into<Statement> + Send) -> impl Future<Output = DbResult<Option<super::Row>>> + Send {
+        let statement = statement.into();
+        async move { Ok(self.run(statement).await?.into_first()) }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The pool
+// ---------------------------------------------------------------------------
+
+/// A pool of connections: each statement runs on whichever is free, as its
+/// own transaction. [`pool`] is the process's, set up from `DATABASE_URL`;
+/// [`Pool::new`] makes another, for a test that reads a database the
+/// process under test writes.
 pub struct Pool {
-    inner: deadpool_postgres::Pool,
-    query_timeout: Duration,
+    own: Option<hoie::Client>,
+}
+
+static GLOBAL: Pool = Pool { own: None };
+
+/// The process-wide pool.
+pub fn pool() -> &'static Pool {
+    &GLOBAL
 }
 
 impl Pool {
-    pub fn new(options: PoolOptions) -> Pool {
-        let mut config = tokio_postgres::Config::new();
-        config
-            .host(&options.host)
-            .port(options.port)
-            .user(&options.user)
-            .dbname(&options.database)
-            .connect_timeout(options.connection_timeout)
-            .options(format!("-c statement_timeout={}", options.statement_timeout.as_millis()));
-        if let Some(password) = &options.password {
-            config.password(password);
+    /// A pool of its own on `config`'s database, connecting on first use.
+    pub fn new(config: Config) -> Pool {
+        Pool { own: Some(hoie::Client::lazy(config)) }
+    }
+
+    /// The client underneath, for what the executor does not cover: schema
+    /// changes, `batch`, `explain`, prepared statements.
+    pub fn raw(&self) -> DbResult<&hoie::Client> {
+        match &self.own {
+            Some(client) => Ok(client),
+            None => global_client(),
         }
-        let manager = Manager::from_config(
-            config,
-            NoTls,
-            ManagerConfig { recycling_method: RecyclingMethod::Fast },
-        );
-        let inner = deadpool_postgres::Pool::builder(manager)
-            .max_size(options.max)
-            .runtime(deadpool_postgres::Runtime::Tokio1)
-            .timeouts(Timeouts {
-                create: Some(options.connection_timeout),
-                wait: None,
-                recycle: Some(options.connection_timeout),
-            })
-            .build()
-            .expect("the pool configuration is valid");
-        Pool { inner, query_timeout: options.query_timeout }
     }
 
-    async fn checkout(&self) -> DbResult<Object> {
-        // A connection the server refused carries the server's own message
-        // ("database … is not currently accepting connections"), which is
-        // what an alarm about it should say.
-        self.inner.get().await.map_err(|error| match error {
-            deadpool_postgres::PoolError::Backend(backend) => DbError::from(backend),
-            other => DbError::new(other.to_string()),
-        })
+    /// Whether the database answers.
+    pub async fn ping(&self) -> DbResult<()> {
+        self.raw()?.ping().await.map_err(DbError::from)
     }
 
-    pub async fn query(&self, sql: &str, params: &[Param]) -> DbResult<QueryResult> {
-        let client = self.checkout().await?;
-        run(&client, sql, params, self.query_timeout).await
+    /// Starts an exclusive transaction: it waits for any other writer, and
+    /// is then the database's only writer until it commits or rolls back,
+    /// so the work in it needs no row locks. Dropping it unfinished rolls
+    /// it back. See [`with_transaction`].
+    pub async fn begin(&self) -> DbResult<Tx> {
+        let transaction = self.raw()?.begin().await.map_err(DbError::from)?;
+        Ok(Tx { transaction })
     }
 
-    /// Checks out one connection for statements that must share a session: a
-    /// transaction, an advisory lock, a session-level `SET`.
-    pub async fn connect(&self) -> DbResult<Client> {
-        Ok(Client {
-            object: Some(self.checkout().await?),
-            query_timeout: self.query_timeout,
-            in_transaction: false,
-        })
+    /// Takes the named lock, waiting while another connection holds it. It
+    /// holds one of the pool's connections until unlocked or dropped.
+    pub async fn lock(&self, name: &str) -> DbResult<Lock> {
+        Ok(Lock(self.raw()?.lock(name).await.map_err(DbError::from)?))
     }
 
-    /// Closes the pool; statements in flight finish on their own connections.
+    /// Takes the named lock if nobody holds it.
+    pub async fn try_lock(&self, name: &str) -> DbResult<Option<Lock>> {
+        Ok(self.raw()?.try_lock(name).await.map_err(DbError::from)?.map(Lock))
+    }
+
+    /// Closes the idle connections. The pool still works afterwards, and
+    /// opens new ones as they are needed.
     pub fn end(&self) {
-        self.inner.close();
-    }
-}
-
-/// One checked-out connection. Dropping it returns the connection to the
-/// pool, unless a transaction was left open or [`Client::release_destroy`]
-/// was called, in which case the connection is closed instead.
-pub struct Client {
-    object: Option<Object>,
-    query_timeout: Duration,
-    in_transaction: bool,
-}
-
-impl Client {
-    fn track(&mut self, sql: &str) {
-        let head = sql.trim_start().get(..8).unwrap_or(sql.trim_start()).to_ascii_uppercase();
-        if head.starts_with("BEGIN") || head.starts_with("START") {
-            self.in_transaction = true;
-        } else if head.starts_with("COMMIT") || head.starts_with("ROLLBACK") || head.starts_with("END") {
-            self.in_transaction = false;
-        }
-    }
-
-    pub async fn query(&mut self, sql: &str, params: &[Param]) -> DbResult<QueryResult> {
-        let timeout = self.query_timeout;
-        self.query_with_timeout(sql, params, timeout).await
-    }
-
-    /// Like `query`, with a client-side bound of its own for this statement.
-    pub async fn query_with_timeout(
-        &mut self,
-        sql: &str,
-        params: &[Param],
-        timeout: Duration,
-    ) -> DbResult<QueryResult> {
-        let object = self.object.as_ref().expect("the client is live until dropped");
-        let result = run(object, sql, params, timeout).await;
-        if result.is_ok() {
-            self.track(sql);
-        }
-        result
-    }
-
-    /// Closes the connection instead of returning it to the pool.
-    pub fn release_destroy(mut self) {
-        if let Some(object) = self.object.take() {
-            drop(Object::take(object));
-        }
-    }
-}
-
-impl Drop for Client {
-    fn drop(&mut self) {
-        if self.in_transaction {
-            if let Some(object) = self.object.take() {
-                drop(Object::take(object));
+        match &self.own {
+            Some(client) => client.close(),
+            None => {
+                if let Some(client) = CLIENT.get() {
+                    client.close();
+                }
             }
         }
+    }
+}
+
+// `run_on`'s future holds the client's, which is large: boxed here, it is a
+// pointer in every future that awaits a statement, so the IMAP session's
+// future stays small enough for a test thread's stack in a debug build.
+impl Executor for Pool {
+    async fn run(&self, statement: Statement) -> DbResult<QueryResult> {
+        Box::pin(run_on(self.raw()?, statement)).await
+    }
+}
+
+/// A named lock held on the server. Dropping it gives it up too, by
+/// closing its connection.
+pub struct Lock(hoie::LockGuard);
+
+impl Lock {
+    pub fn name(&self) -> &str {
+        self.0.name()
+    }
+
+    pub async fn unlock(self) -> DbResult<()> {
+        self.0.unlock().await.map_err(DbError::from)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Transactions
+// ---------------------------------------------------------------------------
+
+/// An exclusive transaction. See [`Pool::begin`] and [`with_transaction`].
+pub struct Tx {
+    transaction: hoie::Transaction,
+}
+
+impl Executor for Tx {
+    async fn run(&self, statement: Statement) -> DbResult<QueryResult> {
+        Box::pin(run_on(&self.transaction, statement)).await
+    }
+}
+
+impl Tx {
+    /// Makes the transaction's writes permanent; when this returns `Ok`
+    /// they are on disk. An error means it was rolled back.
+    pub async fn commit(self) -> DbResult<()> {
+        self.transaction.commit().await.map_err(DbError::from)
+    }
+
+    pub async fn rollback(self) -> DbResult<()> {
+        self.transaction.rollback().await.map_err(DbError::from)
+    }
+
+    /// The client's transaction, for savepoints and schema changes.
+    pub fn raw(&self) -> &hoie::Transaction {
+        &self.transaction
+    }
+}
+
+impl Executor for Option<&Tx> {
+    async fn run(&self, statement: Statement) -> DbResult<QueryResult> {
+        match self {
+            Some(tx) => tx.run(statement).await,
+            None => pool().run(statement).await,
+        }
+    }
+}
+
+impl<E: Executor> Executor for &E {
+    fn run(&self, statement: Statement) -> impl Future<Output = DbResult<QueryResult>> + Send {
+        (**self).run(statement)
+    }
+}
+
+/// Runs `work` in an exclusive transaction on the process-wide pool:
+/// commits when it succeeds, rolls back when it fails, and returns the
+/// work's error. Nothing else writes meanwhile, so `work` needs no locks of
+/// its own (no `FOR UPDATE`, no advisory lock) and must write through the
+/// transaction it is given only.
+///
+/// ```ignore
+/// let promoted = with_transaction(|tx| Box::pin(async move {
+///     let claim = tx.first(Query::table("domain_claims").filter(claims.eq("name", name))).await?;
+///     // … writes through `tx` …
+///     Ok::<_, DbError>(claim.is_some())
+/// })).await?;
+/// ```
+pub async fn with_transaction<T, E, F>(work: F) -> Result<T, E>
+where
+    E: From<DbError>,
+    F: for<'c> FnOnce(&'c Tx) -> BoxFuture<'c, Result<T, E>>,
+{
+    let tx = pool().begin().await?;
+    match work(&tx).await {
+        Ok(value) => {
+            tx.commit().await?;
+            Ok(value)
+        }
+        Err(error) => {
+            if let Err(rollback) = tx.rollback().await {
+                crate::logger::warn_with("Rolling back a failed transaction failed", serde_json::json!({}), &rollback);
+            }
+            Err(error)
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_database {
+    //! A database of the test process's own on the server
+    //! `TEST_DATABASE_URL` names (an administrator's URL,
+    //! `database://:<password>@<host>:5454`), installed as the process-wide
+    //! pool with the schema up to date. Tests that need it run on [`run`]'s
+    //! runtime and pass without doing anything when the variable is not set:
+    //!
+    //! ```ignore
+    //! #[test]
+    //! fn reads_back() {
+    //!     test_database::run(async {
+    //!         if !test_database::ready().await {
+    //!             return;
+    //!         }
+    //!         // … through pool() …
+    //!     })
+    //! }
+    //! ```
+
+    use std::future::Future;
+    use std::sync::LazyLock;
+
+    use tokio::sync::OnceCell;
+
+    static READY: OnceCell<bool> = OnceCell::const_new();
+
+    /// The pool's connections belong to the runtime that opened them: every
+    /// database test runs on this one.
+    static RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
+        tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a test runtime")
+    });
+
+    pub fn run<F: Future>(test: F) -> F::Output {
+        RUNTIME.block_on(test)
+    }
+
+    /// The URL of a new, empty database on the test server; `None` without
+    /// `TEST_DATABASE_URL`.
+    pub async fn new_database_url(prefix: &str) -> Option<String> {
+        let Ok(admin_url) = std::env::var("TEST_DATABASE_URL") else {
+            eprintln!("TEST_DATABASE_URL is not set: skipping a database test");
+            return None;
+        };
+        let admin = hoie_database_client::Client::connect_url(&admin_url).await.expect("TEST_DATABASE_URL connects");
+        let name = format!("{prefix}_{}_{}", std::process::id(), uuid::Uuid::new_v4().simple());
+        admin.admin().create_database(&name, "test").await.expect("the test database is created");
+        admin.close();
+        drop_at_exit(&name);
+        let server = admin_url.split_once('@').map(|(_, rest)| rest).unwrap_or(&admin_url);
+        let server = server.split('?').next().unwrap_or(server);
+        Some(format!("database://{name}:test@{server}?pool=8"))
+    }
+
+    /// The databases this process made, dropped when it exits.
+    static CREATED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    extern "C" {
+        fn atexit(callback: extern "C" fn()) -> std::os::raw::c_int;
+    }
+
+    fn drop_at_exit(name: &str) {
+        let mut created = CREATED.lock().expect("the list of test databases");
+        if created.is_empty() {
+            // SAFETY: registers a plain function with the C runtime.
+            unsafe { atexit(drop_created_databases) };
+        }
+        created.push(name.to_string());
+    }
+
+    /// Drops the databases this process made, on a thread and runtime of its
+    /// own: the test runtime may be winding down.
+    extern "C" fn drop_created_databases() {
+        let names = std::mem::take(&mut *CREATED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+        let Ok(admin_url) = std::env::var("TEST_DATABASE_URL") else {
+            return;
+        };
+        let dropped = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+            runtime.block_on(async {
+                let admin = hoie_database_client::Client::connect_url(&admin_url).await?;
+                for name in &names {
+                    admin.admin().drop_database_if_exists(name).await?;
+                }
+                admin.close();
+                Ok::<(), hoie_database_client::DbError>(())
+            })
+        })
+        .join();
+        if !matches!(dropped, Ok(Ok(()))) {
+            eprintln!("could not drop the test databases; drop them by hand");
+        }
+    }
+
+    /// Whether the process-wide pool points at a fresh database whose schema
+    /// is up to date.
+    pub async fn ready() -> bool {
+        *READY
+            .get_or_init(|| async {
+                let Some(url) = new_database_url("mail_unit").await else {
+                    return false;
+                };
+                super::use_config(super::config_from_url(Some(&url)).expect("a usable URL")).expect("the pool is set up once");
+                crate::postgres::migration::migrate().await.expect("the schema is created");
+                true
+            })
+            .await
     }
 }
 
@@ -569,25 +531,71 @@ impl Drop for Client {
 mod tests {
     use super::*;
 
-    #[test]
-    fn array_literals() {
-        assert_eq!(Param::array(&["a", "b c"]), Param::Text("{\"a\",\"b c\"}".into()));
-        assert_eq!(Param::array(&["q\"uote", "back\\slash"]), Param::Text("{\"q\\\"uote\",\"back\\\\slash\"}".into()));
-        assert_eq!(Param::array::<&str>(&[]), Param::Text("{}".into()));
+    fn refusal(url: Option<&str>) -> String {
+        config_from_url(url).unwrap_err().to_string()
     }
 
     #[test]
-    fn params_macro() {
-        let values = params!["a", 5, true, Option::<String>::None, 1.5];
+    fn refuses_a_missing_or_unusable_url() {
+        assert!(refusal(None).starts_with("The database is misconfigured:\n  - DATABASE_URL is not set"));
+        assert!(refusal(Some("  ")).contains("DATABASE_URL is not set"));
+        assert!(refusal(Some("postgres://postgres@localhost:5432/mail")).contains("must be a database:// URL"));
+        assert!(refusal(Some("database://:admin@db:5454")).contains("must name a database"));
+        assert!(refusal(Some("database://mail:pw@db:5454?pool=1")).contains("pool must be at least 2"));
+        assert!(refusal(Some("database://mail:pw@db:5454?pool=0")).contains("DATABASE_URL is not usable"));
+        assert!(refusal(Some("database://mail:pw@db:5454?nope=1")).contains("an unknown setting"));
+        let both = refusal(Some("database://:pw@db:5454?pool=1"));
+        assert!(both.contains("must name a database") && both.contains("pool must be at least 2"), "{both}");
+    }
+
+    #[test]
+    fn keeps_the_old_pool_and_timeouts_unless_the_url_says() {
+        let config = config_from_url(Some("database://mail:pw@db:5454")).unwrap();
+        assert_eq!((config.database.as_str(), config.password.as_str()), ("mail", "pw"));
+        assert_eq!((config.host.as_str(), config.port, config.pool_size), ("db", 5454, 10));
+        assert_eq!((config.connect_timeout, config.statement_timeout), (Duration::from_secs(2), Duration::from_secs(30)));
+        assert_eq!(config.name, "mail");
+        let tuned = config_from_url(Some("database://mail:pw@db:5454?pool=4&statement_timeout=5&connect_timeout=1")).unwrap();
         assert_eq!(
-            values,
-            vec![
-                Param::Text("a".into()),
-                Param::Text("5".into()),
-                Param::Text("true".into()),
-                Param::Null,
-                Param::Text("1.5".into()),
-            ]
+            (tuned.pool_size, tuned.statement_timeout, tuned.connect_timeout),
+            (4, Duration::from_secs(5), Duration::from_secs(1))
         );
+    }
+
+    #[test]
+    fn a_transaction_commits_its_work_or_none_of_it() {
+        use hoie_database_client::Query;
+
+        use crate::postgres::schema;
+
+        test_database::run(async {
+            if !test_database::ready().await {
+                return;
+            }
+            let users = schema::table("users");
+            let named = |name: &str| Query::table("users").filter(users.eq("username", name));
+            let failed: Result<(), DbError> = with_transaction(|tx| {
+                Box::pin(async move {
+                    tx.insert(users.insert(&[("username", "rolled-back".into())])).await?;
+                    Err(DbError::new("the work failed"))
+                })
+            })
+            .await;
+            assert_eq!(failed.unwrap_err().message, "the work failed");
+            assert!(pool().first(named("rolled-back")).await.unwrap().is_none());
+
+            let written = with_transaction(|tx| {
+                Box::pin(async move {
+                    let either: Option<&Tx> = Some(tx);
+                    either.insert(users.insert(&[("username", "committed".into())])).await?;
+                    // Read back inside: the transaction sees its own write.
+                    tx.first(named("committed")).await
+                })
+            })
+            .await
+            .unwrap();
+            assert!(written.is_some());
+            assert!(None::<&Tx>.first(named("committed")).await.unwrap().is_some());
+        })
     }
 }

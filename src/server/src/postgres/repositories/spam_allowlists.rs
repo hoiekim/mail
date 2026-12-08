@@ -3,26 +3,27 @@
 //! Per-user allowlist entries for trusted senders. A pattern is an exact
 //! address (`user@example.com`) or a domain wildcard (`*@example.com`), stored
 //! lowercased.
-//!
-//! The statements are pinned text for text by
-//! `tests/golden/spam/sql_allowlist.json`.
 
+use hoie_database_client::{col, count, Delete, KeyRange, Query};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
-use crate::postgres::{pool, DbError, DbResult, Param, Row};
-use crate::{logger, params};
+use crate::logger;
+use crate::postgres::schema::{self, INDEX_SPAM_ALLOWLIST_USER_LOWER, INDEX_SPAM_ALLOWLIST_USER_PATTERN};
+use crate::postgres::{pool, with_transaction, DbError, DbResult, Executor, Row};
 
 /// `pattern` is `TEXT`, so the column imposes no ceiling of its own. The cap is
 /// on bytes rather than characters because a non-ASCII character occupies up to
-/// four of them, and bytes are what the per-received-mail lookup pays. 320 is
-/// the longest address RFC 5321 permits (64-byte local part, `@`, 255-byte
-/// domain), so no legal address is refused.
+/// four of them, and bytes are what the per-received-mail lookup pays and what
+/// an index key is measured in (the pattern keys two indexes, which refuse a
+/// key over 1,900 bytes). 320 is the longest address RFC 5321 permits (64-byte
+/// local part, `@`, 255-byte domain), so no legal address is refused.
 pub const ALLOWLIST_PATTERN_MAX_BYTES: usize = 320;
 
-/// Ceiling on allowlist entries per user. The allowlist lookup runs on every
-/// received mail and no index covers `LOWER(pattern)`, so every row for that
-/// user is scanned — the row count is what bounds that scan.
+/// Ceiling on allowlist entries per user. The lookup every received mail makes
+/// reads the `(user_id, lower(pattern))` index, two keys at most; the ceiling
+/// bounds what one user can store, and the list `get_allowlist_for_user`
+/// returns whole.
 pub const ALLOWLIST_COUNT_MAX: i64 = 1000;
 
 /// A row of `spam_allowlist`. Serializes with its column names as keys.
@@ -74,60 +75,38 @@ impl AddAllowlistEntryResult {
     }
 }
 
-/// What a statement reported, each row as a column map.
-#[derive(Debug, Default)]
-struct Reply {
-    rows: Vec<Map<String, Value>>,
-    row_count: Option<u64>,
-}
-
-/// Where the table functions run their statements: the pool in production, a
-/// recorder in the unit tests.
-trait Database {
-    async fn query(&self, sql: &str, params: &[Param]) -> DbResult<Reply>;
-}
-
-struct PoolDatabase;
-
-impl Database for PoolDatabase {
-    async fn query(&self, sql: &str, params: &[Param]) -> DbResult<Reply> {
-        let result = pool().query(sql, params).await?;
-        Ok(Reply { row_count: result.row_count, rows: result.rows.into_iter().map(Row::into_map).collect() })
-    }
-}
-
-/// `COUNT(*) AS count` of the first row; zero when the row is missing.
-fn count_of(reply: &Reply) -> i64 {
-    match reply.rows.first().and_then(|row| row.get("count")) {
-        Some(Value::Number(count)) => count.as_i64().unwrap_or(0),
-        Some(Value::String(count)) => count.trim().parse().unwrap_or(0),
-        _ => 0,
-    }
-}
-
 /// All entries of a user, newest first.
-async fn all_for_user(db: &impl Database, user_id: &str) -> DbResult<Vec<SpamAllowlistModel>> {
-    let sql = "SELECT * FROM spam_allowlist WHERE user_id = $1 ORDER BY created_at DESC";
-    let reply = db.query(sql, &params![user_id]).await?;
-    Ok(reply.rows.iter().map(SpamAllowlistModel::from_map).collect())
+async fn all_for_user(user_id: &str) -> DbResult<Vec<SpamAllowlistModel>> {
+    let allowlist = schema::table("spam_allowlist");
+    let rows = pool()
+        .rows(
+            Query::table("spam_allowlist")
+                .index(INDEX_SPAM_ALLOWLIST_USER_PATTERN, KeyRange::eq([allowlist.val("user_id", user_id)]))
+                .order_by(col("created_at").desc()),
+        )
+        .await?;
+    Ok(rows.iter().map(SpamAllowlistModel::from_row).collect())
 }
 
-/// Whether the address matches an exact or a domain-wildcard entry of the user.
-async fn has_match(db: &impl Database, user_id: &str, email_address: &str) -> DbResult<bool> {
+/// Whether the address matches an exact or a domain-wildcard entry of the user,
+/// read through the `lower(pattern)` index: one key for each form.
+async fn has_match(user_id: &str, email_address: &str) -> DbResult<bool> {
     let normalized_email = email_address.to_lowercase();
     // `split("@")[1]`: the second component, so `a@b@c` reads as domain `b`,
     // and an address with no `@` interpolates JavaScript's `undefined`.
     let domain = normalized_email.split('@').nth(1).unwrap_or("undefined");
-    let sql = concat!(
-        "\n",
-        "      SELECT COUNT(*) AS count FROM spam_allowlist\n",
-        "      WHERE user_id = $1\n",
-        "        AND (LOWER(pattern) = $2 OR LOWER(pattern) = $3)\n",
-        "    ",
-    );
     let wildcard = format!("*@{domain}");
-    let reply = db.query(sql, &params![user_id, normalized_email.as_str(), wildcard]).await?;
-    Ok(count_of(&reply) > 0)
+    let allowlist = schema::table("spam_allowlist");
+    let mut forms = vec![normalized_email.as_str()];
+    if wildcard != normalized_email {
+        forms.push(wildcard.as_str());
+    }
+    let ranges = forms.into_iter().map(|form| KeyRange::eq([allowlist.val("user_id", user_id), allowlist.val("pattern", form)]));
+    let query = Query::table("spam_allowlist")
+        .index_ranges(INDEX_SPAM_ALLOWLIST_USER_LOWER, ranges)
+        .columns(["allowlist_id"])
+        .limit(1);
+    Ok(pool().query(query).await?.any())
 }
 
 /// Inserts a new entry, refusing a pattern over
@@ -135,71 +114,76 @@ async fn has_match(db: &impl Database, user_id: &str, email_address: &str) -> Db
 /// [`ALLOWLIST_COUNT_MAX`] rows.
 ///
 /// Both ceilings live here because this is the only write path to the table.
-/// The count is a subquery of the INSERT rather than a preceding SELECT so
-/// the row being counted and the row being written are decided together, and
-/// a zero-row result is disambiguated by probing for the pattern first — an
-/// entry that already exists reports as existing even at the ceiling.
-async fn add_entry(db: &impl Database, user_id: &str, pattern: &str) -> DbResult<AddAllowlistEntryResult> {
+/// The count and the insert are one exclusive transaction, so the row being
+/// counted and the row being written are decided together, and a write that
+/// added nothing is told apart by probing for the pattern: an entry that
+/// already exists reports as existing even at the ceiling.
+async fn add_entry(user_id: &str, pattern: &str) -> DbResult<AddAllowlistEntryResult> {
     let normalized_pattern = pattern.to_lowercase();
     if normalized_pattern.len() > ALLOWLIST_PATTERN_MAX_BYTES {
         return Ok(AddAllowlistEntryResult::TooLong);
     }
 
-    let sql = concat!(
-        "\n",
-        "      INSERT INTO spam_allowlist (user_id, pattern)\n",
-        "      SELECT $1, $2\n",
-        "      WHERE (SELECT COUNT(*) FROM spam_allowlist WHERE user_id = $1) < $3\n",
-        "      ON CONFLICT (user_id, pattern) DO NOTHING\n",
-        "      RETURNING *\n",
-        "    ",
-    );
-    let reply = db.query(sql, &params![user_id, normalized_pattern.as_str(), ALLOWLIST_COUNT_MAX]).await?;
-    if let Some(row) = reply.rows.first() {
-        return Ok(AddAllowlistEntryResult::Created(SpamAllowlistModel::from_map(row)));
-    }
-
-    let probe = db
-        .query(
-            "SELECT 1 FROM spam_allowlist WHERE user_id = $1 AND pattern = $2 LIMIT 1",
-            &params![user_id, normalized_pattern.as_str()],
-        )
-        .await?;
-    Ok(if probe.row_count.unwrap_or(0) > 0 {
-        AddAllowlistEntryResult::Exists
-    } else {
-        AddAllowlistEntryResult::AtLimit
+    let user_id = user_id.to_string();
+    with_transaction(|tx| {
+        Box::pin(async move {
+            let allowlist = schema::table("spam_allowlist");
+            let user = allowlist.val("user_id", user_id.as_str());
+            let held = tx
+                .first(
+                    Query::table("spam_allowlist")
+                        .index(INDEX_SPAM_ALLOWLIST_USER_PATTERN, KeyRange::eq([user.clone()]))
+                        .select("count", count()),
+                )
+                .await?
+                .map_or(0, |row| row.i64("count"));
+            if held < ALLOWLIST_COUNT_MAX {
+                let insert = allowlist
+                    .insert(&[("user_id", user_id.as_str().into()), ("pattern", normalized_pattern.as_str().into())])
+                    .on_conflict_do_nothing_on(INDEX_SPAM_ALLOWLIST_USER_PATTERN)
+                    .returning_all();
+                if let Some(row) = tx.first(insert).await? {
+                    return Ok(AddAllowlistEntryResult::Created(SpamAllowlistModel::from_row(&row)));
+                }
+            }
+            let probe = Query::table("spam_allowlist")
+                .index(
+                    INDEX_SPAM_ALLOWLIST_USER_PATTERN,
+                    KeyRange::eq([user, allowlist.val("pattern", normalized_pattern.as_str())]),
+                )
+                .columns(["allowlist_id"]);
+            Ok::<_, DbError>(if tx.query(probe).await?.any() {
+                AddAllowlistEntryResult::Exists
+            } else {
+                AddAllowlistEntryResult::AtLimit
+            })
+        })
     })
+    .await
 }
 
-/// Deletes the entry matching the user and pattern (case-insensitive).
-async fn remove_by_pattern(db: &impl Database, user_id: &str, pattern: &str) -> DbResult<bool> {
-    let normalized_pattern = pattern.to_lowercase();
-    let sql = concat!(
-        "\n",
-        "      DELETE FROM spam_allowlist\n",
-        "      WHERE user_id = $1 AND LOWER(pattern) = $2\n",
-        "    ",
+/// Deletes the entries matching the user and pattern (case-insensitive).
+async fn remove_by_pattern(user_id: &str, pattern: &str) -> DbResult<bool> {
+    let allowlist = schema::table("spam_allowlist");
+    let delete = Delete::from("spam_allowlist").index(
+        INDEX_SPAM_ALLOWLIST_USER_LOWER,
+        KeyRange::eq([allowlist.val("user_id", user_id), allowlist.val("pattern", pattern.to_lowercase())]),
     );
-    let reply = db.query(sql, &params![user_id, normalized_pattern]).await?;
-    Ok(reply.row_count.unwrap_or(0) > 0)
+    Ok(pool().delete(delete).await?.row_count.unwrap_or(0) > 0)
 }
 
 /// Deletes an entry by its primary key, scoped to the user for safety.
-async fn remove_by_id(db: &impl Database, user_id: &str, allowlist_id: &str) -> DbResult<bool> {
-    let sql = concat!(
-        "\n",
-        "      DELETE FROM spam_allowlist\n",
-        "      WHERE user_id = $1 AND allowlist_id = $2\n",
-        "    ",
-    );
-    let reply = db.query(sql, &params![user_id, allowlist_id]).await?;
-    Ok(reply.row_count.unwrap_or(0) > 0)
+async fn remove_by_id(user_id: &str, allowlist_id: &str) -> DbResult<bool> {
+    let allowlist = schema::table("spam_allowlist");
+    let delete = Delete::from("spam_allowlist")
+        .key(allowlist.key([allowlist_id]))
+        .filter(allowlist.eq("user_id", user_id));
+    Ok(pool().delete(delete).await?.row_count.unwrap_or(0) > 0)
 }
 
 /// All allowlist entries of a user, newest first.
 pub async fn get_allowlist_for_user(user_id: &str) -> Result<Vec<SpamAllowlistModel>, DbError> {
-    all_for_user(&PoolDatabase, user_id).await
+    all_for_user(user_id).await
 }
 
 /// Whether an address matches an allowlist entry of the user: the address
@@ -210,13 +194,13 @@ pub async fn get_allowlist_for_user(user_id: &str) -> Result<Vec<SpamAllowlistMo
 /// is_allowlisted(user_id, "Bob@Example.COM").await?; // true
 /// ```
 pub async fn is_allowlisted(user_id: &str, email_address: &str) -> Result<bool, DbError> {
-    has_match(&PoolDatabase, user_id, email_address).await
+    has_match(user_id, email_address).await
 }
 
 /// Adds an allowlist entry for a user, lowercased. Refuses a duplicate, an
 /// oversized pattern, or a user at the row ceiling.
 pub async fn add_allowlist_entry(user_id: &str, pattern: &str) -> Result<AddAllowlistEntryResult, DbError> {
-    match add_entry(&PoolDatabase, user_id, pattern).await {
+    match add_entry(user_id, pattern).await {
         Ok(result) => Ok(result),
         Err(error) => {
             logger::error_with("Error adding allowlist entry", json!({}), &error);
@@ -228,59 +212,20 @@ pub async fn add_allowlist_entry(user_id: &str, pattern: &str) -> Result<AddAllo
 /// Removes an allowlist entry by user and pattern (case-insensitive).
 /// Returns whether a row was deleted.
 pub async fn remove_allowlist_entry(user_id: &str, pattern: &str) -> Result<bool, DbError> {
-    remove_by_pattern(&PoolDatabase, user_id, pattern).await
+    remove_by_pattern(user_id, pattern).await
 }
 
 /// Removes an allowlist entry by id. Returns whether a row was deleted.
 pub async fn remove_allowlist_entry_by_id(user_id: &str, allowlist_id: &str) -> Result<bool, DbError> {
-    remove_by_id(&PoolDatabase, user_id, allowlist_id).await
+    remove_by_id(user_id, allowlist_id).await
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
-    use std::sync::Mutex;
+    use hoie_database_client::{val, Insert};
 
     use super::*;
-
-    /// Records every statement and answers from `planned`, in order; an
-    /// unplanned statement reports no rows and no count.
-    #[derive(Default)]
-    struct Recorder {
-        captured: Mutex<Vec<(String, Vec<Param>)>>,
-        planned: Mutex<VecDeque<Reply>>,
-    }
-
-    impl Recorder {
-        fn with(replies: Vec<Reply>) -> Recorder {
-            Recorder { captured: Mutex::default(), planned: Mutex::new(replies.into()) }
-        }
-
-        fn captured(&self) -> Vec<(String, Vec<Param>)> {
-            self.captured.lock().unwrap().clone()
-        }
-    }
-
-    impl Database for Recorder {
-        async fn query(&self, sql: &str, params: &[Param]) -> DbResult<Reply> {
-            self.captured.lock().unwrap().push((sql.to_string(), params.to_vec()));
-            Ok(self.planned.lock().unwrap().pop_front().unwrap_or_default())
-        }
-    }
-
-    fn rows(rows: Vec<Value>) -> Reply {
-        let rows: Vec<Map<String, Value>> =
-            rows.into_iter().map(|row| row.as_object().cloned().unwrap()).collect();
-        Reply { row_count: None, rows }
-    }
-
-    fn count(row_count: Option<u64>) -> Reply {
-        Reply { rows: Vec::new(), row_count }
-    }
-
-    fn text(values: &[&str]) -> Vec<Param> {
-        values.iter().map(|value| Param::Text(value.to_string())).collect()
-    }
+    use crate::postgres::pool::test_database;
 
     fn created_row(user_id: &str) -> Value {
         json!({
@@ -292,116 +237,15 @@ mod tests {
     }
 
     #[test]
-    fn the_table_declares_the_unique_constraint_add_entry_conflicts_on() {
-        let schema = crate::postgres::schema::schema();
-        let table =
-            schema.tables.iter().find(|table| table.name == "spam_allowlist").expect("the table exists");
-        assert!(table.create_sql.contains("UNIQUE(user_id, pattern)"));
-    }
-
-    mod add_entry {
-        use super::*;
-
-        const USER: &str = "11111111-1111-1111-1111-111111111111";
-
-        #[tokio::test]
-        async fn issues_an_insert_on_conflict_do_nothing() {
-            let db = Recorder::with(vec![rows(vec![created_row(USER)])]);
-            let result = add_entry(&db, USER, "alice@example.com").await.unwrap();
-            assert_eq!(result.status(), "created");
-            assert!(
-                matches!(&result, AddAllowlistEntryResult::Created(entry) if entry.pattern == "alice@example.com")
-            );
-            let captured = db.captured();
-            assert_eq!(captured.len(), 1);
-            assert!(captured[0].0.contains("INSERT INTO spam_allowlist"));
-            assert!(captured[0].0.contains("ON CONFLICT (user_id, pattern)"));
-            assert!(captured[0].0.contains("DO NOTHING"));
-            assert!(captured[0].0.contains("RETURNING *"));
-        }
-
-        #[tokio::test]
-        async fn lowercases_the_pattern_before_insertion() {
-            let db = Recorder::with(vec![rows(vec![created_row(USER)])]);
-            add_entry(&db, USER, "ALICE@Example.COM").await.unwrap();
-            assert_eq!(db.captured()[0].1, text(&[USER, "alice@example.com", "1000"]));
-        }
-
-        #[tokio::test]
-        async fn gates_the_insert_on_the_users_row_count() {
-            let db = Recorder::with(vec![rows(vec![created_row(USER)])]);
-            add_entry(&db, USER, "alice@example.com").await.unwrap();
-            let captured = db.captured();
-            assert!(captured[0].0.contains("SELECT COUNT(*)"));
-            assert!(captured[0].0.contains("WHERE user_id = $1) < $3"));
-            assert_eq!(captured[0].1[2], Param::Text(ALLOWLIST_COUNT_MAX.to_string()));
-        }
-
-        #[tokio::test]
-        async fn reports_exists_when_the_write_produced_no_row_and_the_pattern_is_present() {
-            let db = Recorder::with(vec![
-                count(Some(0)),
-                Reply { rows: rows(vec![json!({ "?column?": 1 })]).rows, row_count: Some(1) },
-            ]);
-            let result = add_entry(&db, USER, "alice@example.com").await.unwrap();
-            assert_eq!(result, AddAllowlistEntryResult::Exists);
-            let captured = db.captured();
-            assert_eq!(captured.len(), 2);
-            assert!(captured[1].0.contains("SELECT 1 FROM spam_allowlist"));
-        }
-
-        #[tokio::test]
-        async fn reports_at_limit_when_the_write_produced_no_row_and_the_pattern_is_absent() {
-            let db = Recorder::with(vec![count(Some(0)), count(Some(0))]);
-            let result = add_entry(&db, USER, "new@example.com").await.unwrap();
-            assert_eq!(result, AddAllowlistEntryResult::AtLimit);
-        }
-
-        #[tokio::test]
-        async fn probes_for_the_pattern_before_concluding_at_limit() {
-            let db = Recorder::with(vec![
-                count(Some(0)),
-                Reply { rows: rows(vec![json!({ "?column?": 1 })]).rows, row_count: Some(1) },
-            ]);
-            let result = add_entry(&db, USER, "alice@example.com").await.unwrap();
-            assert_ne!(result.status(), "at_limit");
-            assert_eq!(result.status(), "exists");
-        }
-
-        #[tokio::test]
-        async fn refuses_a_pattern_over_the_byte_ceiling_without_issuing_a_query() {
-            let db = Recorder::default();
-            let local_part = "a".repeat(ALLOWLIST_PATTERN_MAX_BYTES);
-            let result = add_entry(&db, USER, &format!("{local_part}@example.com")).await.unwrap();
-            assert_eq!(result, AddAllowlistEntryResult::TooLong);
-            assert!(db.captured().is_empty());
-        }
-
-        #[tokio::test]
-        async fn measures_the_ceiling_in_utf8_bytes_not_characters() {
-            // 200 two-byte characters count as 200 towards a character count
-            // and 400 towards the measure the column actually stores.
-            let db = Recorder::default();
-            let pattern = format!("{}@example.com", "é".repeat(200));
-            assert!(crate::js::utf16_len(&pattern) < ALLOWLIST_PATTERN_MAX_BYTES);
-            assert!(pattern.len() > ALLOWLIST_PATTERN_MAX_BYTES);
-            let result = add_entry(&db, USER, &pattern).await.unwrap();
-            assert_eq!(result, AddAllowlistEntryResult::TooLong);
-            assert!(db.captured().is_empty());
-        }
-
-        #[tokio::test]
-        async fn accepts_a_pattern_exactly_at_the_byte_ceiling() {
-            let local_part = "a".repeat(ALLOWLIST_PATTERN_MAX_BYTES - "@example.com".len());
-            let pattern = format!("{local_part}@example.com");
-            assert_eq!(pattern.len(), ALLOWLIST_PATTERN_MAX_BYTES);
-            let mut row = created_row(USER);
-            row["pattern"] = json!(pattern);
-            let db = Recorder::with(vec![rows(vec![row])]);
-            let result = add_entry(&db, USER, &pattern).await.unwrap();
-            assert_eq!(result.status(), "created");
-            assert_eq!(db.captured().len(), 1);
-        }
+    fn the_table_declares_the_unique_index_add_entry_conflicts_on() {
+        let table = schema::table("spam_allowlist").def();
+        let index = table
+            .indexes
+            .iter()
+            .find(|index| index.name == INDEX_SPAM_ALLOWLIST_USER_PATTERN)
+            .expect("the index is declared");
+        assert!(index.unique);
+        assert_eq!(index.keys.iter().map(|key| key.expr.clone()).collect::<Vec<_>>(), vec![col("user_id"), col("pattern")]);
     }
 
     #[test]
@@ -414,140 +258,6 @@ mod tests {
         assert_eq!(ALLOWLIST_COUNT_MAX, 1000);
     }
 
-    mod is_allowlisted {
-        use super::*;
-
-        const USER: &str = "22222222-2222-2222-2222-222222222222";
-
-        #[tokio::test]
-        async fn queries_with_both_exact_and_domain_wildcard_forms_lowercased() {
-            let db = Recorder::with(vec![rows(vec![json!({ "count": 1 })])]);
-            assert!(has_match(&db, USER, "BOB@Example.COM").await.unwrap());
-            let captured = db.captured();
-            assert_eq!(captured.len(), 1);
-            assert!(captured[0].0.contains("COUNT(*) AS count"));
-            assert_eq!(captured[0].1, text(&[USER, "bob@example.com", "*@example.com"]));
-        }
-
-        #[tokio::test]
-        async fn returns_false_when_the_count_is_zero() {
-            let db = Recorder::with(vec![rows(vec![json!({ "count": 0 })])]);
-            assert!(!has_match(&db, USER, "stranger@unknown.com").await.unwrap());
-        }
-
-        #[tokio::test]
-        async fn returns_false_when_the_count_row_is_missing() {
-            let db = Recorder::default();
-            assert!(!has_match(&db, USER, "x@y.com").await.unwrap());
-        }
-
-        #[tokio::test]
-        async fn reads_a_count_the_driver_left_as_text() {
-            // The count is planted as the string a raw driver returns.
-            let db = Recorder::with(vec![
-                rows(vec![json!({ "count": "1" })]),
-                rows(vec![json!({ "count": "0" })]),
-            ]);
-            assert!(has_match(&db, USER, "bob@example.com").await.unwrap());
-            assert!(!has_match(&db, USER, "bob@example.com").await.unwrap());
-        }
-
-        #[tokio::test]
-        async fn takes_the_second_component_as_the_domain() {
-            // `split("@")[1]`, quirks included: the middle of a multi-@ address,
-            // and the literal `undefined` for an address with no `@`.
-            let db = Recorder::default();
-            has_match(&db, USER, "a@B.example@c.example").await.unwrap();
-            has_match(&db, USER, "Postmaster").await.unwrap();
-            has_match(&db, USER, "trailing@").await.unwrap();
-            let captured = db.captured();
-            assert_eq!(captured[0].1, text(&[USER, "a@b.example@c.example", "*@b.example"]));
-            assert_eq!(captured[1].1, text(&[USER, "postmaster", "*@undefined"]));
-            assert_eq!(captured[2].1, text(&[USER, "trailing@", "*@"]));
-        }
-    }
-
-    mod remove_by_pattern {
-        use super::*;
-
-        const USER: &str = "33333333-3333-3333-3333-333333333333";
-
-        #[tokio::test]
-        async fn issues_a_delete_filtered_by_user_and_lower_pattern_and_lowercases_input() {
-            let db = Recorder::with(vec![count(Some(1))]);
-            assert!(remove_by_pattern(&db, USER, "Alice@Example.com").await.unwrap());
-            let captured = db.captured();
-            assert!(captured[0].0.contains("DELETE FROM spam_allowlist"));
-            assert!(captured[0].0.contains("LOWER(pattern) = $2"));
-            assert_eq!(captured[0].1, text(&[USER, "alice@example.com"]));
-        }
-
-        #[tokio::test]
-        async fn returns_false_when_no_row_matched() {
-            let db = Recorder::with(vec![count(Some(0))]);
-            assert!(!remove_by_pattern(&db, USER, "ghost@example.com").await.unwrap());
-        }
-
-        #[tokio::test]
-        async fn treats_a_missing_row_count_as_zero() {
-            let db = Recorder::with(vec![count(None)]);
-            assert!(!remove_by_pattern(&db, USER, "ghost@example.com").await.unwrap());
-        }
-    }
-
-    mod remove_by_id {
-        use super::*;
-
-        const USER: &str = "44444444-4444-4444-4444-444444444444";
-        const ALLOWLIST_ID: &str = "55555555-5555-5555-5555-555555555555";
-
-        #[tokio::test]
-        async fn scopes_the_delete_by_both_user_and_allowlist_id() {
-            let db = Recorder::with(vec![count(Some(1))]);
-            assert!(remove_by_id(&db, USER, ALLOWLIST_ID).await.unwrap());
-            let captured = db.captured();
-            assert!(captured[0].0.contains("DELETE FROM spam_allowlist"));
-            assert!(captured[0].0.contains("user_id = $1"));
-            assert!(captured[0].0.contains("allowlist_id = $2"));
-            assert_eq!(captured[0].1, text(&[USER, ALLOWLIST_ID]));
-        }
-
-        #[tokio::test]
-        async fn returns_false_when_no_row_matched() {
-            let db = Recorder::with(vec![count(Some(0))]);
-            assert!(!remove_by_id(&db, USER, ALLOWLIST_ID).await.unwrap());
-        }
-    }
-
-    mod all_for_user {
-        use super::*;
-
-        const USER: &str = "66666666-6666-6666-6666-666666666666";
-
-        #[tokio::test]
-        async fn selects_the_users_rows_newest_first() {
-            let db = Recorder::with(vec![rows(vec![
-                json!({ "allowlist_id": "z", "user_id": USER, "pattern": "p1", "created_at": "2026-05-14T00:00:00Z" }),
-                json!({ "allowlist_id": "y", "user_id": USER, "pattern": "p2", "created_at": "2026-05-13T00:00:00Z" }),
-            ])]);
-            let result = all_for_user(&db, USER).await.unwrap();
-            assert_eq!(result.len(), 2);
-            assert_eq!(result[0].allowlist_id, "z");
-            assert_eq!(result[1].pattern, "p2");
-            let captured = db.captured();
-            assert!(captured[0].0.contains("SELECT * FROM spam_allowlist"));
-            assert!(captured[0].0.contains("user_id = $1"));
-            assert!(captured[0].0.contains("ORDER BY created_at DESC"));
-            assert_eq!(captured[0].1, text(&[USER]));
-        }
-
-        #[tokio::test]
-        async fn returns_nothing_when_the_user_has_no_entries() {
-            let db = Recorder::default();
-            assert!(all_for_user(&db, USER).await.unwrap().is_empty());
-        }
-    }
-
     #[test]
     fn the_model_serializes_with_its_column_names() {
         let model = SpamAllowlistModel::from_map(created_row("u").as_object().unwrap());
@@ -557,44 +267,151 @@ mod tests {
         );
     }
 
-    /// The statements, as the fixture records them; it is edited by hand.
-    #[tokio::test]
-    async fn statements_match_the_fixture_text_for_text() {
-        let fixture: Value =
-            serde_json::from_str(include_str!("../../../tests/golden/spam/sql_allowlist.json"))
-                .expect("the fixture is JSON");
-        let cases = fixture["cases"].as_array().expect("cases");
-        assert!(!cases.is_empty());
-        for case in cases {
-            let user_id = case["userId"].as_str().unwrap();
-            let argument = case["argument"].as_str().unwrap();
-            // The recording answered every statement with no rows, so an add
-            // goes on to its probe, as it does here.
-            let db = Recorder::default();
-            let outcome = match case["call"].as_str().unwrap() {
-                "getAllForUser" => json!(all_for_user(&db, user_id).await.unwrap().len()),
-                "isAllowlisted" => json!(has_match(&db, user_id, argument).await.unwrap()),
-                "addEntry" => json!(add_entry(&db, user_id, argument).await.unwrap().status()),
-                "removeByPattern" => json!(remove_by_pattern(&db, user_id, argument).await.unwrap()),
-                "removeById" => json!(remove_by_id(&db, user_id, argument).await.unwrap()),
-                other => panic!("unknown call {other}"),
-            };
-            assert_eq!(outcome, case["outcome"], "{case}");
-            let expected: Vec<(String, Vec<Param>)> = case["statements"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|statement| {
-                    let values = statement["params"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|value| Param::Text(value.as_str().unwrap().to_string()))
-                        .collect();
-                    (statement["sql"].as_str().unwrap().to_string(), values)
-                })
-                .collect();
-            assert_eq!(db.captured(), expected, "{case}");
-        }
+    /// One argument of the cases the retired statement fixture
+    /// `tests/golden/spam/sql_allowlist.json` recorded: the text it is stored
+    /// and compared as (`lowered`, JavaScript's `toLowerCase` as recorded),
+    /// the wildcard an address check also looks for, and what an add gave.
+    struct Recorded {
+        argument: String,
+        lowered: String,
+        wildcard: &'static str,
+        /// The recording answered every statement with no rows: an add's
+        /// count was not under the ceiling and its probe found nothing.
+        add_on_a_full_list: &'static str,
+    }
+
+    fn case(argument: impl Into<String>, lowered: impl Into<String>, wildcard: &'static str, add: &'static str) -> Recorded {
+        Recorded { argument: argument.into(), lowered: lowered.into(), wildcard, add_on_a_full_list: add }
+    }
+
+    /// The recorded arguments, in the recording's order. The long ones sit
+    /// at either side of the 320-byte ceiling, which is measured on the
+    /// lowered text.
+    fn recorded() -> Vec<Recorded> {
+        let at = |prefix: String, suffix: &str| format!("{prefix}{suffix}");
+        vec![
+            case("alice@example.com", "alice@example.com", "*@example.com", "at_limit"),
+            case("ALICE@Example.COM", "alice@example.com", "*@example.com", "at_limit"),
+            case("*@example.com", "*@example.com", "*@example.com", "at_limit"),
+            case("*@EXAMPLE.com", "*@example.com", "*@example.com", "at_limit"),
+            case("BOB@Example.COM", "bob@example.com", "*@example.com", "at_limit"),
+            case("stranger@unknown.com", "stranger@unknown.com", "*@unknown.com", "at_limit"),
+            case("x@y.com", "x@y.com", "*@y.com", "at_limit"),
+            // No `@`: JavaScript's `split("@")[1]` is `undefined`.
+            case("postmaster", "postmaster", "*@undefined", "at_limit"),
+            case("trailing@", "trailing@", "*@", "at_limit"),
+            case("@leading.example", "@leading.example", "*@leading.example", "at_limit"),
+            // The second component, not the last.
+            case("a@B.example@c.example", "a@b.example@c.example", "*@b.example", "at_limit"),
+            case("", "", "*@undefined", "at_limit"),
+            case("@", "@", "*@", "at_limit"),
+            case("ÀLICE@ÉXAMPLE.COM", "àlice@éxample.com", "*@éxample.com", "at_limit"),
+            // The Kelvin sign lowers to an ASCII k.
+            case("user@\u{212A}elvin.example", "user@kelvin.example", "*@kelvin.example", "at_limit"),
+            // A dotted capital I lowers to two characters, i and a combining dot.
+            case("user@\u{130}stanbul.example", "user@i\u{307}stanbul.example", "*@i\u{307}stanbul.example", "at_limit"),
+            // A final sigma: before `@` it ends a word, before `.` it does not.
+            case("ΟΔΟΣ@ΟΔΟΣ.GR", "οδος@οδοσ.gr", "*@οδοσ.gr", "at_limit"),
+            case("ΟΔΟΣ@ΟΔΟΣ", "οδος@οδος", "*@οδος", "at_limit"),
+            case("STRAẞE@example.com", "straße@example.com", "*@example.com", "at_limit"),
+            case(" padded@example.com ", " padded@example.com ", "*@example.com ", "at_limit"),
+            case(at("a".repeat(308), "@example.com"), at("a".repeat(308), "@example.com"), "*@example.com", "at_limit"),
+            case(at("a".repeat(309), "@example.com"), at("a".repeat(309), "@example.com"), "*@example.com", "too_long"),
+            case(at("A".repeat(320), "@example.com"), at("a".repeat(320), "@example.com"), "*@example.com", "too_long"),
+            case(at("é".repeat(200), "@example.com"), at("é".repeat(200), "@example.com"), "*@example.com", "too_long"),
+            case(at("é".repeat(154), "@example.com"), at("é".repeat(154), "@example.com"), "*@example.com", "at_limit"),
+            case(at("é".repeat(155), "@example.com"), at("é".repeat(155), "@example.com"), "*@example.com", "too_long"),
+            // 216 bytes as given, 323 lowered.
+            case(at("\u{130}".repeat(107), "@x"), at("i\u{307}".repeat(107), "@x"), "*@x", "too_long"),
+            // 214 bytes as given, 320 lowered.
+            case(at("\u{130}".repeat(106), "@x"), at("i\u{307}".repeat(106), "@x"), "*@x", "at_limit"),
+            case(at("😀".repeat(79), "@xy"), at("😀".repeat(79), "@xy"), "*@xy", "at_limit"),
+            case(at("😀".repeat(80), "@xy"), at("😀".repeat(80), "@xy"), "*@xy", "too_long"),
+        ]
+    }
+
+    async fn new_user() -> String {
+        let username = format!("allowlist-{}", uuid::Uuid::new_v4());
+        let row = pool()
+            .first(schema::table("users").insert(&[("username", username.into())]).returning(["user_id"]))
+            .await
+            .expect("the user is created");
+        row.expect("a row").text("user_id")
+    }
+
+    /// Stores `pattern` as it is, as a writer that does not lower it would.
+    async fn store(user_id: &str, pattern: &str) {
+        let insert = schema::table("spam_allowlist").insert(&[("user_id", user_id.into()), ("pattern", pattern.into())]);
+        pool().insert(insert).await.expect("the pattern is stored");
+    }
+
+    async fn patterns(user_id: &str) -> Vec<String> {
+        get_allowlist_for_user(user_id).await.unwrap().into_iter().map(|entry| entry.pattern).collect()
+    }
+
+    #[test]
+    fn the_recorded_cases_give_their_recorded_outcomes() {
+        test_database::run(async {
+            if !test_database::ready().await {
+                return;
+            }
+            let cases = recorded();
+            assert_eq!(cases.len(), 30);
+
+            // A list at the ceiling, of entries none of the arguments match.
+            let full = new_user().await;
+            let allowlist = schema::table("spam_allowlist");
+            let user = allowlist.val("user_id", full.as_str());
+            let mut fill = Insert::into("spam_allowlist").columns(["user_id", "pattern"]);
+            for n in 0..ALLOWLIST_COUNT_MAX {
+                fill = fill.values([user.clone(), val(format!("filler-{n}@fill.invalid"))]);
+            }
+            pool().insert(fill).await.unwrap();
+            let empty = new_user().await;
+
+            for case in &cases {
+                let argument = case.argument.as_str();
+                // What the recording gave: an add on the full list, the
+                // rest on a list without entries.
+                let outcome = add_allowlist_entry(&full, argument).await.unwrap();
+                assert_eq!(outcome.status(), case.add_on_a_full_list, "{argument:?}");
+                assert!(!is_allowlisted(&empty, argument).await.unwrap(), "{argument:?}");
+                assert!(!is_allowlisted(&full, argument).await.unwrap(), "{argument:?}");
+                assert!(!remove_allowlist_entry(&empty, argument).await.unwrap(), "{argument:?}");
+
+                // What its statements carried: the lowered text, stored by
+                // an add and compared by the check and the removal, and the
+                // wildcard the check also looks for.
+                let user = new_user().await;
+                if case.add_on_a_full_list == "too_long" {
+                    assert_eq!(add_allowlist_entry(&user, argument).await.unwrap(), AddAllowlistEntryResult::TooLong);
+                } else {
+                    let AddAllowlistEntryResult::Created(entry) = add_allowlist_entry(&user, argument).await.unwrap() else {
+                        panic!("{argument:?} is not added");
+                    };
+                    assert_eq!(entry.pattern, case.lowered, "{argument:?}");
+                    assert_eq!(add_allowlist_entry(&user, argument).await.unwrap(), AddAllowlistEntryResult::Exists);
+                    assert_eq!(add_allowlist_entry(&user, &case.lowered).await.unwrap(), AddAllowlistEntryResult::Exists);
+                    assert!(is_allowlisted(&user, argument).await.unwrap(), "{argument:?}");
+                    assert!(remove_allowlist_entry(&user, argument).await.unwrap(), "{argument:?}");
+
+                    // Stored as given, the database's lower() of it is
+                    // the lowered text this side computes.
+                    store(&user, argument).await;
+                    assert!(is_allowlisted(&user, &case.lowered).await.unwrap(), "{argument:?}");
+                    assert!(remove_allowlist_entry(&user, &case.lowered).await.unwrap(), "{argument:?}");
+                }
+                assert!(patterns(&user).await.is_empty(), "{argument:?}");
+                store(&user, case.wildcard).await;
+                assert!(is_allowlisted(&user, argument).await.unwrap(), "{argument:?}");
+            }
+
+            // Nothing was added to the full list, and the empty one stayed
+            // empty, as `getAllForUser` recorded.
+            assert_eq!(patterns(&full).await.len() as i64, ALLOWLIST_COUNT_MAX);
+            assert!(patterns(&empty).await.is_empty());
+            // The recorded removal by an id nobody holds.
+            assert!(!remove_allowlist_entry_by_id(&empty, "55555555-5555-5555-5555-555555555555").await.unwrap());
+        })
     }
 }

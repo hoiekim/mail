@@ -9,9 +9,13 @@
 //! the client reads as an unreachable provider.
 //!
 //! The signing keys are generated per test; no key material is stored.
+//!
+//! [`database`] makes the databases the database tests run on.
 
 // Each test binary uses its own part of this module.
 #![allow(dead_code)]
+
+pub mod database;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};

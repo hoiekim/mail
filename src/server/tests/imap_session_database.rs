@@ -1,78 +1,90 @@
-//! The IMAP mailbox and message commands against a real PostgreSQL, spoken
+//! The IMAP mailbox and message commands against a real database, spoken
 //! over the wire to `serve_connection`: mailbox existence, a transient fault,
 //! a failed SELECT read, UIDNEXT, INBOX casing, the mailbox limits and the
 //! message commands.
 //!
-//! The store is the real one, and a backend fault is a table renamed away for
-//! the one command that must meet it.
+//! The store is the real one. The server connects as a role of the test
+//! database, and a backend fault is a table that role loses its rights on
+//! for the one command that must meet it.
 //!
-//! Runs when `MAIL_TEST_POSTGRES=1` and reports itself skipped otherwise:
+//! Runs when `TEST_DATABASE_URL` names the database server's administrator,
+//! and reports itself skipped otherwise:
 //!
 //! ```bash
-//! MAIL_TEST_POSTGRES=1 cargo test --manifest-path src/server/Cargo.toml --test imap_session_database
+//! TEST_DATABASE_URL='database://:admin@127.0.0.1:5454' cargo test --manifest-path src/server/Cargo.toml --test imap_session_database
 //! ```
 //!
-//! The server is `MAIL_TEST_POSTGRES_HOST`, `_PORT`, `_USER`, `_PASSWORD`
-//! (default `postgres:postgres@127.0.0.1:5432`). The database
-//! `imap_session_rs_<pid>` is created from `schema.json` and dropped at the end.
+//! The database `imap_session_<pid>_<random>` is created with the server's
+//! schema and dropped at the end.
+
+mod common;
 
 use std::panic::{resume_unwind, AssertUnwindSafe};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use futures_util::FutureExt;
+use hoie_database_client::{Db, Insert, KeyRange, Query, Rights};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf};
 
+use common::database::{TestDatabase, SKIPPED};
 use mail_server::imap::handler::serve_connection;
-use mail_server::params;
 use mail_server::postgres::repositories::mailboxes::MAILBOX_COUNT_MAX;
-use mail_server::postgres::schema::schema;
-use mail_server::postgres::{pool, Pool, PoolOptions, Row};
+use mail_server::postgres::schema::{self, INDEX_USERS_USERNAME};
+use mail_server::postgres::{pool, Executor};
 use mail_server::proxy_protocol::Peer;
 use mail_server::verify_password::hash_password;
 
 const PASSWORD: &str = "correct horse";
 
-fn setting(name: &str, default: &str) -> String {
-    std::env::var(format!("MAIL_TEST_POSTGRES_{name}")).unwrap_or_else(|_| default.to_string())
+/// The role the server connects as. The test database's own password
+/// grants and revokes its rights.
+const ROLE: &str = "imap_server";
+
+/// What the role may do to each table while nothing is failing: everything
+/// but change the schema.
+fn role_rights() -> Rights {
+    Rights::READ | Rights::WRITE
 }
 
-fn admin_pool() -> Pool {
-    Pool::new(PoolOptions {
-        host: setting("HOST", "127.0.0.1"),
-        port: setting("PORT", "5432").parse().expect("a port"),
-        user: setting("USER", "postgres"),
-        password: Some(setting("PASSWORD", "postgres")),
-        database: "postgres".to_string(),
-        max: 1,
-        connection_timeout: Duration::from_secs(5),
-        statement_timeout: Duration::from_secs(30),
-        query_timeout: Duration::from_secs(30),
-    })
+/// The test database's own URL, for the owner's client.
+static OWNER_URL: OnceLock<String> = OnceLock::new();
+
+/// A client on the test database as its owner, who may grant and revoke.
+async fn owner() -> hoie_database_client::Client {
+    let url = OWNER_URL.get().expect("the test database is created");
+    hoie_database_client::Client::connect_url(url).await.expect("the owner connects")
 }
 
-async fn admin(sql: &str) {
-    let pool = admin_pool();
-    pool.query(sql, &[]).await.expect("the admin statement runs");
-    pool.end();
+/// Makes the role the server connects as, with every right until the schema
+/// is in place, and returns the URL that connects as it.
+async fn create_role(database: &TestDatabase) -> String {
+    OWNER_URL.set(database.url.clone()).expect("one test database");
+    let owner = owner().await;
+    owner.roles().create(ROLE, "test").await.expect("the role is created");
+    owner.roles().grant_everywhere(ROLE, Rights::ALL).await.expect("the role may bring up the schema");
+    owner.close();
+    format!("{}?role={ROLE}", database.url)
 }
 
-async fn rows(sql: &str, values: Vec<mail_server::postgres::Param>) -> Vec<Row> {
-    pool().query(sql, &values).await.expect("the query runs").rows
-}
-
-async fn execute(sql: &str) {
-    pool().query(sql, &[]).await.expect("the statement runs");
+/// Narrows the role to reading and writing rows, table by table, so that a
+/// table can be taken from it alone.
+async fn narrow_role() {
+    let owner = owner().await;
+    owner.roles().revoke_everywhere(ROLE, Rights::ALL).await.expect("the role loses its rights everywhere");
+    for table in owner.describe().await.expect("the tables are listed") {
+        owner.roles().grant(ROLE, role_rights(), &table.name).await.expect("the role gets the table");
+    }
+    owner.close();
 }
 
 async fn new_user(username: &str) -> String {
     let digest = hash_password(PASSWORD).await;
     let email = format!("{username}@mail.test");
-    rows(
-        "INSERT INTO users (username, password, email) VALUES ($1, $2, $3) RETURNING user_id",
-        params![username, digest.as_str(), email.as_str()],
-    )
-    .await[0]
-    .text("user_id")
+    let insert = schema::table("users")
+        .insert(&[("username", username.into()), ("password", digest.as_str().into()), ("email", email.as_str().into())])
+        .returning(["user_id"]);
+    pool().first(insert).await.expect("the user is stored").expect("its id").text("user_id")
 }
 
 // ---------------------------------------------------------------------------
@@ -198,11 +210,18 @@ fn status_item(lines: &[String], item: &str) -> i64 {
     rest.split(|c: char| !c.is_ascii_digit()).next().unwrap().parse().unwrap()
 }
 
-/// Runs `body` with `table` renamed away, so every query on it fails.
-async fn with_table_gone<F: std::future::Future<Output = T>, T>(table: &str, body: F) -> T {
-    execute(&format!("ALTER TABLE {table} RENAME TO {table}_away")).await;
+/// Runs `body` with the server's role refused `tables`, so every statement
+/// that comes to read or change one of them fails.
+async fn with_tables_gone<F: std::future::Future<Output = T>, T>(tables: &[&str], body: F) -> T {
+    let owner = owner().await;
+    for table in tables {
+        owner.roles().revoke(ROLE, role_rights(), table).await.expect("the role loses the table");
+    }
     let outcome = AssertUnwindSafe(body).catch_unwind().await;
-    execute(&format!("ALTER TABLE {table}_away RENAME TO {table}")).await;
+    for table in tables {
+        owner.roles().grant(ROLE, role_rights(), table).await.expect("the role gets the table back");
+    }
+    owner.close();
     outcome.unwrap_or_else(|panic| resume_unwind(panic))
 }
 
@@ -283,11 +302,15 @@ async fn uidnext() {
 /// The repository absorbs a fault in the UID read into an empty listing, so
 /// with a real fault it is the UIDNEXT read that fails, and SELECT answers
 /// its generic failure. Nothing stays selected (RFC 3501 §6.3.1).
+///
+/// UIDNEXT is the counter row's, and the database refuses a table only when
+/// a statement comes to read it: the counter answers before the seed from
+/// `mails` is needed. So the fault takes the counters with the mails.
 async fn select_failed_read() {
     let mut client = Client::signed_in("failedread").await;
     assert!(client.append("INBOX", "()", &message("f1")).await.last().unwrap().contains(" OK "));
     assert!(client.run("SELECT INBOX").await.last().unwrap().contains("OK [READ-WRITE]"));
-    let answer = with_table_gone("mails", client.exchange("SELECT INBOX")).await;
+    let answer = with_tables_gone(&["mails", "mail_uid_counters"], client.exchange("SELECT INBOX")).await;
     assert_eq!(answer, ["NO SELECT failed\r\n"]);
     // Nothing is selected, rather than the stale mapping kept.
     assert_eq!(client.exchange("FETCH 1 FLAGS").await, ["BAD No mailbox selected\r\n"]);
@@ -299,7 +322,7 @@ async fn select_failed_read() {
 async fn mailbox_exists_transient() {
     let mut client = Client::signed_in("transient").await;
     assert_eq!(client.answer("CREATE Archive").await, "OK CREATE completed\r\n");
-    let (select, status, inbox, list) = with_table_gone("mailboxes", async {
+    let (select, status, inbox, list) = with_tables_gone(&["mailboxes"], async {
         let select = client.exchange("SELECT Archive").await;
         let status = client.exchange("STATUS Archive (MESSAGES)").await;
         // INBOX needs no listing.
@@ -335,11 +358,11 @@ async fn mailbox_limits() {
     assert_eq!(client.answer(&format!("RENAME {} {}", "a".repeat(255), "c".repeat(255))).await, "OK RENAME completed\r\n");
 
     // Fill the account to one below the ceiling.
-    rows(
-        "INSERT INTO mailboxes (user_id, name) SELECT $1, 'box-' || n FROM generate_series(1, $2::int - 3 - 1) AS n",
-        params![user_id.as_str(), MAILBOX_COUNT_MAX],
-    )
-    .await;
+    let mailboxes = schema::table("mailboxes");
+    let fill = (1..=MAILBOX_COUNT_MAX - 3 - 1).fold(Insert::into("mailboxes").columns(["user_id", "name"]), |insert, n| {
+        insert.values([mailboxes.val("user_id", user_id.as_str()), mailboxes.val("name", format!("box-{n}"))])
+    });
+    pool().rows(fill).await.expect("the mailboxes are stored");
     assert_eq!(client.answer("CREATE the-last-one").await, "OK CREATE completed\r\n");
     assert_eq!(client.answer("CREATE one-too-many").await, format!("NO [LIMIT] Mailbox limit of {MAILBOX_COUNT_MAX} reached\r\n"));
     // An existing name is still reported as existing at the ceiling.
@@ -364,8 +387,13 @@ async fn message_commands() {
         let first = client.append("INBOX", "(\\Seen)", &message("m1")).await;
         code_number(&first, "APPENDUID")
     };
-    let stored = rows("SELECT imap_uid_validity FROM users WHERE username = 'messages'", vec![]).await;
-    assert_eq!(stored[0].get("imap_uid_validity").as_i64(), Some(validity));
+    let users = schema::table("users");
+    let stored = pool()
+        .first(Query::table("users").index(INDEX_USERS_USERNAME, KeyRange::eq([users.val("username", "messages")])).columns(["imap_uid_validity"]))
+        .await
+        .expect("the user is read")
+        .expect("the user");
+    assert_eq!(stored.get("imap_uid_validity").as_i64(), Some(validity));
     client.append("INBOX", "()", &message("m2")).await;
     client.append("INBOX", "(\\Answered)", &message("m3")).await;
     // A \Draft APPEND to INBOX is filed in Drafts.
@@ -472,19 +500,11 @@ async fn scenario() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_mailbox_and_message_commands_run_on_the_store() {
-    if std::env::var("MAIL_TEST_POSTGRES").as_deref() != Ok("1") {
-        eprintln!("skipped: set MAIL_TEST_POSTGRES=1 to run against PostgreSQL");
+    let Some(database) = TestDatabase::create("imap_session").await else {
+        eprintln!("{SKIPPED}");
         return;
-    }
-    let database = format!("imap_session_rs_{}", std::process::id());
-    admin(&format!("DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE)")).await;
-    admin(&format!("CREATE DATABASE \"{database}\"")).await;
-    // The pool and the domain helpers read these on first use.
-    std::env::set_var("POSTGRES_HOST", setting("HOST", "127.0.0.1"));
-    std::env::set_var("POSTGRES_PORT", setting("PORT", "5432"));
-    std::env::set_var("POSTGRES_USER", setting("USER", "postgres"));
-    std::env::set_var("POSTGRES_PASSWORD", setting("PASSWORD", "postgres"));
-    std::env::set_var("POSTGRES_DATABASE", &database);
+    };
+    // The domain helpers read these on first use.
     std::env::set_var("EMAIL_DOMAIN", "mail.test");
     std::env::set_var("LOG_LEVEL", "error");
 
@@ -493,23 +513,17 @@ async fn the_mailbox_and_message_commands_run_on_the_store() {
     std::env::set_current_dir(work_directory.path()).expect("the working directory");
 
     let outcome = AssertUnwindSafe(async {
-        let schema = schema();
-        for table in &schema.tables {
-            pool().query(&table.create_sql, &[]).await.expect("the table is created");
-        }
-        for sql in &schema.search_vector_ddl {
-            pool().query(sql, &[]).await.expect("the search trigger is installed");
-        }
-        for index in &schema.indexes {
-            pool().query(&index.sql, &[]).await.expect("the index is created");
-        }
+        // The pool reads this on first use, and connects as the role.
+        std::env::set_var("DATABASE_URL", create_role(&database).await);
+        common::database::migrate().await;
+        narrow_role().await;
         scenario().await
     })
     .catch_unwind()
     .await;
 
     pool().end();
-    admin(&format!("DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE)")).await;
+    database.drop_now().await;
     if let Err(panic) = outcome {
         resume_unwind(panic);
     }

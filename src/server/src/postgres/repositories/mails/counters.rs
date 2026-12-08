@@ -2,41 +2,60 @@
 //!
 //! `mail_uid_counters` is the authority that assigns IMAP UIDs and
 //! mod-sequences: one row per (user, kind, scope, sent), incremented by an
-//! atomic `INSERT … ON CONFLICT DO UPDATE`, which is what makes concurrent
-//! mail receipt race-free. `mail_mailbox_uid` records the UID one mail holds
-//! in one mailbox.
+//! insert that updates the row on conflict. A statement is atomic and its
+//! write exclusive, which is what makes concurrent mail receipt race-free.
+//! `mail_mailbox_uid` records the UID one mail holds in one mailbox.
 //!
 //! ```ignore
 //! let uid = get_domain_uid_next(user_id, false).await?;                       // allocates
 //! let next = get_uid_next(user_id, &UidScope::Domain { sent: false }).await?; // only reads
 //! ```
 
+use hoie_database_client::{coalesce, col, greatest, max, scalar, val, Delete, Expr, Insert, KeyRange, Query, PRIMARY};
 use serde_json::{json, Value};
 
-use super::table::{run_query, PreparedQuery, Record};
-use super::views::{membership_condition, uses_domain_uid_space};
+use super::domain_scope::mail_in_domains;
+use super::table::{run, Record};
+use super::views::uses_domain_uid_space;
+use crate::logger;
+use crate::postgres::schema::{self, INDEX_MAIL_MAILBOX_UID_BOX_UID, INDEX_MAILS_USER_SENT_MODSEQ, INDEX_MAILS_USER_SENT_UID};
 use crate::postgres::{DbError, DbResult, Param};
-use crate::{logger, params};
 
-/// The seed a counter row starts from: a query for one past the highest value
-/// already assigned in the scope, and the parameters it binds from `$5` on.
+/// The highest `column` of `rows`, an index range whose last key part is
+/// `column`: read backwards, the first row holds it. NULL without rows.
+fn highest(rows: Query, column: &str) -> Expr {
+    scalar(rows.reverse().limit(1).select(column, col(column)))
+}
+
+/// The seed a counter row starts from: one past the highest value already
+/// assigned in the scope, the highest of each index range given.
 struct Seed {
-    sql: String,
-    params: Vec<Param>,
+    highest: Vec<Expr>,
 }
 
-fn counter_values(user_id: &str, kind: &str, scope: &str, sent: bool, seed_params: Vec<Param>) -> Vec<Param> {
-    let mut values = params![user_id, kind, scope, sent];
-    values.extend(seed_params);
-    values
+impl Seed {
+    /// The greatest of the ranges' highest values, an empty range counting
+    /// as 0, plus one.
+    fn value(self) -> Expr {
+        greatest(self.highest.into_iter().map(|highest| highest.or_else(0))) + 1
+    }
 }
 
-fn build_reserve_uid_query(user_id: &str, kind: &str, scope: &str, sent: bool, seed: Seed) -> PreparedQuery {
-    let sql = format!(
-        "\n    INSERT INTO mail_uid_counters (user_id, uid_kind, uid_scope, sent, last_uid)\n    VALUES ($1, $2, $3, $4, ({}))\n    ON CONFLICT (user_id, uid_kind, uid_scope, sent)\n    DO UPDATE SET last_uid = mail_uid_counters.last_uid + 1\n    RETURNING last_uid AS next_uid\n  ",
-        seed.sql
-    );
-    PreparedQuery { sql, values: counter_values(user_id, kind, scope, sent, seed.params) }
+/// The counter row's key, typed by its columns.
+fn counter_key(user_id: &str, kind: &str, scope: &str, sent: bool) -> Vec<hoie_database_client::Value> {
+    schema::table("mail_uid_counters").key([Param::from(user_id), kind.into(), scope.into(), sent.into()])
+}
+
+/// The reservation: the first one inserts the seed, read in the same
+/// statement; every later one finds the row and adds one. Either way the
+/// statement returns the value reserved, as `next_uid`.
+fn build_reserve_uid_query(user_id: &str, kind: &str, scope: &str, sent: bool, seed: Seed) -> Insert {
+    schema::table("mail_uid_counters")
+        .insert(&[("user_id", user_id.into()), ("uid_kind", kind.into()), ("uid_scope", scope.into()), ("sent", sent.into())])
+        .set("last_uid", seed.value())
+        .on_conflict_update(PRIMARY)
+        .update("last_uid", col("last_uid") + 1)
+        .returning_expr("next_uid", col("last_uid"))
 }
 
 /// The non-allocating counterpart of the reservation: what the NEXT
@@ -45,66 +64,67 @@ fn build_reserve_uid_query(user_id: &str, kind: &str, scope: &str, sent: bool, s
 /// scope and must never decrease, so it has to come from the counter that
 /// assigns UIDs, not from a `MAX(uid)` over surviving rows.
 ///
-/// `COALESCE` covers the pre-reservation state: a scope whose counter row
-/// does not exist yet answers with the very seed the first reservation would
-/// insert, so a peek and the allocation it predicts can never disagree.
-fn build_peek_uid_next_query(user_id: &str, kind: &str, scope: &str, sent: bool, seed: Seed) -> PreparedQuery {
-    let sql = format!(
-        "\n    SELECT COALESCE(\n      (\n        SELECT last_uid + 1 FROM mail_uid_counters\n        WHERE user_id = $1 AND uid_kind = $2\n          AND uid_scope = $3 AND sent = $4\n      ),\n      ({})\n    ) AS uid_next\n  ",
-        seed.sql
-    );
-    PreparedQuery { sql, values: counter_values(user_id, kind, scope, sent, seed.params) }
+/// The `coalesce` covers the pre-reservation state: a scope whose counter
+/// row does not exist yet answers with the very seed the first reservation
+/// would insert, so a peek and the allocation it predicts can never disagree.
+fn build_peek_uid_next_query(user_id: &str, kind: &str, scope: &str, sent: bool, seed: Seed) -> Query {
+    let counter = Query::table("mail_uid_counters").key(counter_key(user_id, kind, scope, sent)).select("next", col("last_uid") + 1);
+    Query::row().select("uid_next", coalesce([scalar(counter), seed.value()]))
 }
 
 /// Seed for the domain-wide sequence, shared by the reservation and the peek.
-fn domain_seed() -> Seed {
-    Seed {
-        sql: "\n      SELECT COALESCE(MAX(uid_domain), 0) + 1 FROM mails\n      WHERE user_id = $1 AND sent = $4\n    "
-            .to_string(),
-        params: Vec::new(),
-    }
+fn domain_seed(user_id: &str, sent: bool) -> Seed {
+    let user = schema::table("mails").val("user_id", user_id);
+    let rows = Query::table("mails").index(INDEX_MAILS_USER_SENT_UID, KeyRange::eq([user, val(sent)]));
+    Seed { highest: vec![highest(rows, "uid_domain")] }
 }
 
 /// Domain-wide UID-reservation query (kind `domain`, no scope).
-pub fn build_domain_uid_query(user_id: &str, sent: bool) -> PreparedQuery {
-    build_reserve_uid_query(user_id, "domain", "", sent, domain_seed())
+pub fn build_domain_uid_query(user_id: &str, sent: bool) -> Insert {
+    build_reserve_uid_query(user_id, "domain", "", sent, domain_seed(user_id, sent))
 }
 
 /// Domain-wide UIDNEXT peek: the same counter row as `build_domain_uid_query`.
-pub fn build_domain_uid_next_query(user_id: &str, sent: bool) -> PreparedQuery {
-    build_peek_uid_next_query(user_id, "domain", "", sent, domain_seed())
+pub fn build_domain_uid_next_query(user_id: &str, sent: bool) -> Query {
+    build_peek_uid_next_query(user_id, "domain", "", sent, domain_seed(user_id, sent))
+}
+
+/// The highest UID of each of these mailboxes, from their mapping rows.
+fn mailboxes_seed(user_id: &str, mailboxes: &[&str]) -> Seed {
+    let mapping = schema::table("mail_mailbox_uid");
+    let highest = mailboxes.iter().map(|mailbox| {
+        let range = KeyRange::eq([mapping.val("user_id", user_id), mapping.val("mailbox", *mailbox)]);
+        highest(Query::table("mail_mailbox_uid").index(INDEX_MAIL_MAILBOX_UID_BOX_UID, range), "uid")
+    });
+    Seed { highest: highest.collect() }
 }
 
 /// Seed for a per-account sequence, shared by the reservation and the peek.
 ///
 /// Sources from `mail_mailbox_uid.uid`, the authoritative per-mailbox UID
-/// store. The predicate matches the mailbox paths the write side derives
-/// from (address, sent): the per-account path `INBOX/accounts/<local>` or
+/// store. The mailboxes are the paths the write side derives from (address,
+/// sent): the per-account path `INBOX/accounts/<local>` or
 /// `Sent Messages/accounts/<local>`, plus the raw local part for
 /// user-created mailboxes, where the write side stores the box name
 /// unchanged.
-fn account_seed(account: &str, sent: bool) -> Seed {
+fn account_seed(user_id: &str, account: &str, sent: bool) -> Seed {
     let local_part = account.split('@').next().unwrap_or("");
     let per_account_path = if sent {
         format!("Sent Messages/accounts/{local_part}")
     } else {
         format!("INBOX/accounts/{local_part}")
     };
-    Seed {
-        sql: "\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1\n        AND mailbox IN ($5, $6)\n    "
-            .to_string(),
-        params: params![per_account_path, local_part],
-    }
+    mailboxes_seed(user_id, &[&per_account_path, local_part])
 }
 
 /// Per-account UID-reservation query (kind `account`, scope = address).
-pub fn build_account_uid_query(user_id: &str, account: &str, sent: bool) -> PreparedQuery {
-    build_reserve_uid_query(user_id, "account", account, sent, account_seed(account, sent))
+pub fn build_account_uid_query(user_id: &str, account: &str, sent: bool) -> Insert {
+    build_reserve_uid_query(user_id, "account", account, sent, account_seed(user_id, account, sent))
 }
 
 /// Per-account UIDNEXT peek: the same counter row as `build_account_uid_query`.
-pub fn build_account_uid_next_query(user_id: &str, account: &str, sent: bool) -> PreparedQuery {
-    build_peek_uid_next_query(user_id, "account", account, sent, account_seed(account, sent))
+pub fn build_account_uid_next_query(user_id: &str, account: &str, sent: bool) -> Query {
+    build_peek_uid_next_query(user_id, "account", account, sent, account_seed(user_id, account, sent))
 }
 
 /// Seed for a mapped-utility sequence, shared by the reservation and the peek.
@@ -112,22 +132,18 @@ pub fn build_account_uid_next_query(user_id: &str, account: &str, sent: bool) ->
 /// Scoped to the single `mail_mailbox_uid.mailbox` value the pivot rows
 /// carry, with no `sent` axis: `Starred` and `Trash` are one mailbox each,
 /// not a received/sent pair, so `(user, mailbox)` is the whole key.
-fn mailbox_seed(mailbox: &str) -> Seed {
-    Seed {
-        sql: "\n      SELECT COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid\n      WHERE user_id = $1 AND mailbox = $5\n    "
-            .to_string(),
-        params: params![mailbox],
-    }
+fn mailbox_seed(user_id: &str, mailbox: &str) -> Seed {
+    mailboxes_seed(user_id, &[mailbox])
 }
 
 /// Mapped-utility UID-reservation query (kind `mailbox`, scope = box name).
-pub fn build_mailbox_uid_query(user_id: &str, mailbox: &str) -> PreparedQuery {
-    build_reserve_uid_query(user_id, "mailbox", mailbox, false, mailbox_seed(mailbox))
+pub fn build_mailbox_uid_query(user_id: &str, mailbox: &str) -> Insert {
+    build_reserve_uid_query(user_id, "mailbox", mailbox, false, mailbox_seed(user_id, mailbox))
 }
 
 /// Mapped-utility UIDNEXT peek: the same counter row as `build_mailbox_uid_query`.
-pub fn build_mailbox_uid_next_query(user_id: &str, mailbox: &str) -> PreparedQuery {
-    build_peek_uid_next_query(user_id, "mailbox", mailbox, false, mailbox_seed(mailbox))
+pub fn build_mailbox_uid_next_query(user_id: &str, mailbox: &str) -> Query {
+    build_peek_uid_next_query(user_id, "mailbox", mailbox, false, mailbox_seed(user_id, mailbox))
 }
 
 /// A counter value as the statement returned it; a missing or zero value
@@ -139,11 +155,12 @@ fn counter_value(row: Option<&Record>, column: &str) -> i64 {
         .unwrap_or(1)
 }
 
-async fn reserve_next_uid(query: PreparedQuery) -> DbResult<i64> {
-    let result = run_query(&query).await?;
+async fn reserve_next_uid(query: Insert) -> DbResult<i64> {
+    let result = run(query).await?;
     Ok(counter_value(result.rows.first(), "next_uid"))
 }
 
+#[allow(clippy::result_large_err)] // `DbError` is the crate's error type, as large as it is.
 fn logged<T>(message: &str, context: Value, result: DbResult<T>) -> DbResult<T> {
     if let Err(error) = &result {
         logger::error_with(message, context, error);
@@ -194,7 +211,7 @@ pub enum UidScope {
 }
 
 /// The statement `get_uid_next` runs for `scope`.
-pub fn build_uid_next_query(user_id: &str, scope: &UidScope) -> PreparedQuery {
+pub fn build_uid_next_query(user_id: &str, scope: &UidScope) -> Query {
     match scope {
         UidScope::Domain { sent } => build_domain_uid_next_query(user_id, *sent),
         UidScope::Mailbox { mailbox } => build_mailbox_uid_next_query(user_id, mailbox),
@@ -210,18 +227,13 @@ pub fn build_uid_next_query(user_id: &str, scope: &UidScope) -> PreparedQuery {
 /// caller (SELECT / EXAMINE / STATUS) turns an `Err` into a retry-friendly
 /// tagged `NO`.
 pub async fn get_uid_next(user_id: &str, scope: &UidScope) -> DbResult<i64> {
-    let result = run_query(&build_uid_next_query(user_id, scope))
-        .await
-        .map(|result| counter_value(result.rows.first(), "uid_next"));
+    let result = run(build_uid_next_query(user_id, scope)).await.map(|result| counter_value(result.rows.first(), "uid_next"));
     logged("Error reading UIDNEXT", json!({}), result)
 }
 
 /// The statement `delete_mailbox_uid` runs.
-pub fn build_delete_mailbox_uid_query(user_id: &str, mailbox: &str, mail_id: &str) -> PreparedQuery {
-    PreparedQuery {
-        sql: "DELETE FROM mail_mailbox_uid\n       WHERE user_id = $1 AND mailbox = $2 AND mail_id = $3".to_string(),
-        values: params![user_id, mailbox, mail_id],
-    }
+pub fn build_delete_mailbox_uid_query(user_id: &str, mailbox: &str, mail_id: &str) -> Delete {
+    Delete::from("mail_mailbox_uid").key(schema::table("mail_mailbox_uid").key([user_id, mailbox, mail_id]))
 }
 
 /// Drops a `mail_mailbox_uid` mapping row. Used by the mapped-utility flag
@@ -234,7 +246,7 @@ pub fn build_delete_mailbox_uid_query(user_id: &str, mailbox: &str, mail_id: &st
 /// outright, so the UID it held is retired forever: a re-star draws a fresh
 /// higher UID.
 pub async fn delete_mailbox_uid(user_id: &str, mailbox: &str, mail_id: &str) -> DbResult<()> {
-    let result = run_query(&build_delete_mailbox_uid_query(user_id, mailbox, mail_id)).await.map(|_| ());
+    let result = run(build_delete_mailbox_uid_query(user_id, mailbox, mail_id)).await.map(|_| ());
     logged(
         "Failed to delete mail_mailbox_uid mapping",
         json!({ "user_id": user_id, "mailbox": mailbox, "mail_id": mail_id }),
@@ -264,16 +276,17 @@ pub async fn sync_mailbox_pivot(user_id: &str, mailbox: &str, mail_id: &str, is_
     }
 }
 
-/// Records a mail's per-mailbox UID. `DO UPDATE` rather than `DO NOTHING` so
-/// a row that already exists still comes back through `RETURNING`: under
-/// `DO NOTHING` a conflict returns no row and the caller cannot tell the
-/// persisted UID from the one it proposed.
-pub fn build_write_mailbox_uid_query(user_id: &str, mailbox: &str, mail_id: &str, uid: i64) -> PreparedQuery {
-    PreparedQuery {
-        sql: "INSERT INTO mail_mailbox_uid (user_id, mailbox, mail_id, uid)\n       VALUES ($1, $2, $3, $4)\n       ON CONFLICT (user_id, mailbox, mail_id)\n         DO UPDATE SET uid = mail_mailbox_uid.uid\n       RETURNING uid"
-            .to_string(),
-        values: params![user_id, mailbox, mail_id, uid],
-    }
+/// Records a mail's per-mailbox UID. On a conflict on the primary key the
+/// row's own `uid` is written back, so a row that already exists still comes
+/// back through `returning`: skipping the conflict would return no row, and
+/// the caller could not tell the persisted UID from the one it proposed. A
+/// UID already taken in the mailbox is still a unique violation.
+pub fn build_write_mailbox_uid_query(user_id: &str, mailbox: &str, mail_id: &str, uid: i64) -> Insert {
+    schema::table("mail_mailbox_uid")
+        .insert(&[("user_id", user_id.into()), ("mailbox", mailbox.into()), ("mail_id", mail_id.into()), ("uid", uid.into())])
+        .on_conflict_update(PRIMARY)
+        .update("uid", col("uid"))
+        .returning(["uid"])
 }
 
 /// Records a UID assignment in the per-(user, mailbox, mail) mapping.
@@ -288,7 +301,7 @@ pub fn build_write_mailbox_uid_query(user_id: &str, mailbox: &str, mail_id: &str
 /// UID source, so a swallowed fault would leave the mail invisible in its
 /// destination.
 pub async fn write_mailbox_uid(user_id: &str, mailbox: &str, mail_id: &str, uid: i64) -> DbResult<i64> {
-    let result = run_query(&build_write_mailbox_uid_query(user_id, mailbox, mail_id, uid)).await.map(|result| {
+    let result = run(build_write_mailbox_uid_query(user_id, mailbox, mail_id, uid)).await.map(|result| {
         result
             .rows
             .first()
@@ -303,13 +316,16 @@ pub async fn write_mailbox_uid(user_id: &str, mailbox: &str, mail_id: &str, uid:
     )
 }
 
-/// Mod-sequence reservation query (kind `modseq`; scope and `sent` unused).
-pub fn build_modseq_query(user_id: &str) -> PreparedQuery {
-    let seed = Seed {
-        sql: "\n      SELECT COALESCE(MAX(modseq), 0) + 1 FROM mails\n      WHERE user_id = $1\n    ".to_string(),
-        params: Vec::new(),
-    };
-    build_reserve_uid_query(user_id, "modseq", "", false, seed)
+/// Mod-sequence reservation query (kind `modseq`; scope and `sent` unused),
+/// seeded from the highest `modseq` of the user's mail on either side of
+/// `sent`.
+pub fn build_modseq_query(user_id: &str) -> Insert {
+    let user = schema::table("mails").val("user_id", user_id);
+    let highest = [false, true].map(|sent| {
+        let rows = Query::table("mails").index(INDEX_MAILS_USER_SENT_MODSEQ, KeyRange::eq([user.clone(), val(sent)]));
+        highest(rows, "modseq")
+    });
+    build_reserve_uid_query(user_id, "modseq", "", false, Seed { highest: highest.to_vec() })
 }
 
 /// Reserves the next mod-sequence for a user's next mailbox mutation. Every
@@ -319,32 +335,37 @@ pub async fn get_next_modseq(user_id: &str) -> DbResult<i64> {
     logged("Error reserving next modseq", json!({}), reserve_next_uid(build_modseq_query(user_id)).await)
 }
 
-/// The statement `get_highest_modseq` runs.
+/// The statement `get_highest_modseq` runs: one row, `highest`, or none for
+/// a domain view with no mail.
 ///
 /// A scoped login's HIGHESTMODSEQ covers only its domains' mail. Unscoped it
 /// stays the box-wide maximum, membership aside, as before.
-pub fn build_highest_modseq_query(
-    user_id: &str,
-    mailbox: Option<&str>,
-    sent: bool,
-    domains: Option<&[String]>,
-) -> PreparedQuery {
-    let scope = |prefix: &str| domains.map(|domains| membership_condition(None, true, prefix, Some(domains))).unwrap_or_default();
+pub fn build_highest_modseq_query(user_id: &str, mailbox: Option<&str>, sent: bool, domains: Option<&[String]>) -> Query {
+    let scope = |query: Query| match domains {
+        Some(domains) => query.filter(mail_in_domains(domains)),
+        None => query,
+    };
+    let user = schema::table("mails").val("user_id", user_id);
     match mailbox.filter(|name| !uses_domain_uid_space(Some(name))) {
-        None => PreparedQuery {
-            sql: format!(
-                "\n        SELECT COALESCE(MAX(modseq), 1) AS highest FROM mails\n        WHERE user_id = $1 AND sent = $2{}\n      ",
-                scope("")
-            ),
-            values: params![user_id, sent],
-        },
-        Some(mailbox) => PreparedQuery {
-            sql: format!(
-                "\n        SELECT COALESCE(MAX(m.modseq), 1) AS highest FROM mails m\n        JOIN mail_mailbox_uid x\n          ON x.user_id = m.user_id\n          AND x.mailbox = $3\n          AND x.mail_id = m.mail_id\n        WHERE m.user_id = $1 AND m.sent = $2{}\n      ",
-                scope("m.")
-            ),
-            values: params![user_id, sent, mailbox],
-        },
+        // Read backwards along (user, sent, modseq): the first row in scope
+        // holds the highest.
+        None => scope(Query::table("mails").index(INDEX_MAILS_USER_SENT_MODSEQ, KeyRange::eq([user, val(sent)])))
+            .reverse()
+            .limit(1)
+            .select("highest", col("modseq")),
+        Some(mailbox) => {
+            let mapping = schema::table("mail_mailbox_uid");
+            let mails = Query::table("mails")
+                .alias("m")
+                .key([col("x.mail_id")])
+                .filter(col("m.user_id").eq(col("x.user_id")))
+                .filter(col("m.sent").eq(sent));
+            Query::table("mail_mailbox_uid")
+                .alias("x")
+                .index(INDEX_MAIL_MAILBOX_UID_BOX_UID, KeyRange::eq([user, mapping.val("mailbox", mailbox)]))
+                .join(scope(mails))
+                .select("highest", max(col("m.modseq")).or_else(1))
+        }
     }
 }
 
@@ -352,15 +373,14 @@ pub fn build_highest_modseq_query(
 /// routed to it. A database fault reads as 1, the floor every row starts at,
 /// never as 0, which would signal "no persistent mod-sequences".
 pub async fn get_highest_modseq(user_id: &str, mailbox: Option<&str>, sent: bool, domains: Option<&[String]>) -> i64 {
-    let result: Result<i64, DbError> =
-        run_query(&build_highest_modseq_query(user_id, mailbox, sent, domains)).await.map(|result| {
-            result
-                .rows
-                .first()
-                .and_then(|row| row.get("highest"))
-                .and_then(|value| value.as_i64().or_else(|| value.as_f64().map(|number| number as i64)))
-                .unwrap_or(1)
-        });
+    let result: Result<i64, DbError> = run(build_highest_modseq_query(user_id, mailbox, sent, domains)).await.map(|result| {
+        result
+            .rows
+            .first()
+            .and_then(|row| row.get("highest"))
+            .and_then(|value| value.as_i64().or_else(|| value.as_f64().map(|number| number as i64)))
+            .unwrap_or(1)
+    });
     result.unwrap_or_else(|error| {
         logger::error_with("Failed to get highest modseq", json!({}), &error);
         1
@@ -369,265 +389,219 @@ pub async fn get_highest_modseq(user_id: &str, mailbox: Option<&str>, sent: bool
 
 #[cfg(test)]
 mod tests {
+    use hoie_database_client::Type;
+    use serde_json::json;
+
+    use super::super::table::script::{fault, with_script};
     use super::*;
-    use crate::postgres::repositories::mails::model::{mail_uid_counters_table, mails_table};
-    use crate::postgres::schema::schema;
+    use crate::postgres::pool::test_database;
+    use crate::postgres::{pool, Executor};
 
     const USER_ID: &str = "11111111-1111-1111-1111-111111111111";
 
-    fn contains_true(values: &[Param]) -> bool {
-        values.contains(&Param::from(true))
+    async fn new_user(username: &str) -> String {
+        let insert = schema::table("users").insert(&[("username", username.into())]).returning(["user_id"]);
+        pool().first(insert).await.unwrap().unwrap().text("user_id")
     }
 
-    // build_mailbox_uid_query — the mailbox counter row's seed and key
-
-    #[test]
-    fn mailbox_seed_does_not_carry_the_sent_column() {
-        let query = build_mailbox_uid_query("user-1", "Starred");
-        let lowered = query.sql.to_lowercase();
-        let seed_fragment = lowered.split("on conflict").next().unwrap();
-        assert!(seed_fragment.contains("mail_mailbox_uid"));
-        let sent_predicate = regex::Regex::new(r"(?-u:\b)sent(?-u:\b)\s*=\s*\$").unwrap();
-        assert!(!sent_predicate.is_match(seed_fragment));
+    /// A mail with these numbers, received unless `sent`, delivered to `to`.
+    async fn new_mail(user_id: &str, number: u32, sent: bool, uid_domain: i64, modseq: i64, to: &str) -> String {
+        let insert = schema::table("mails")
+            .insert(&[
+                ("user_id", user_id.into()),
+                ("message_id", format!("<{number}@counters.test>").into()),
+                ("sent", sent.into()),
+                ("uid_domain", uid_domain.into()),
+                ("modseq", modseq.into()),
+                ("to_address", Param::json(&json!([{ "address": to }]))),
+                // The key of its empty subject, as a writer stores it.
+                ("thread_subject_key", schema::thread_subject_key("").into()),
+            ])
+            .returning(["mail_id"]);
+        pool().first(insert).await.unwrap().unwrap().text("mail_id")
     }
 
-    #[test]
-    fn mailbox_counter_row_is_keyed_with_a_fixed_false_sent() {
-        let first = build_mailbox_uid_query("user-1", "Starred");
-        let second = build_mailbox_uid_query("user-1", "Starred");
-        assert_eq!(first.values, second.values);
-        assert!(first.values.contains(&Param::from(false)));
-        assert!(!contains_true(&first.values));
+    async fn mapped_uid(user_id: &str, mailbox: &str, mail_id: &str) -> Option<i64> {
+        let mapping = schema::table("mail_mailbox_uid");
+        let row = pool().first(Query::table("mail_mailbox_uid").key(mapping.key([user_id, mailbox, mail_id]))).await.unwrap();
+        row.map(|row| row.i64("uid"))
     }
 
+    /// Reservations and peeks against a real database: each counter starts
+    /// one past the highest number its scope's data holds, reads that seed
+    /// once, and counts up from there; a peek allocates nothing.
     #[test]
-    fn mailbox_counter_row_is_scoped_by_the_mailbox_name() {
-        let starred = build_mailbox_uid_query("user-1", "Starred");
-        let trash = build_mailbox_uid_query("user-1", "Trash");
-        assert!(starred.values.contains(&Param::from("Starred")));
-        assert!(trash.values.contains(&Param::from("Trash")));
-        assert!(!starred.values.contains(&Param::from("Trash")));
-        assert!(!trash.values.contains(&Param::from("Starred")));
-    }
+    fn a_counter_is_seeded_from_the_data_once_and_then_counts_up() {
+        test_database::run(async {
+            if !test_database::ready().await {
+                return;
+            }
+            // A user with no mail: every counter starts at one.
+            let bob = new_user("counters-seed-bob").await;
+            assert_eq!(get_uid_next(&bob, &UidScope::Domain { sent: false }).await.unwrap(), 1);
+            assert_eq!(get_domain_uid_next(&bob, false).await.unwrap(), 1);
+            assert_eq!(get_domain_uid_next(&bob, false).await.unwrap(), 2);
+            assert_eq!(get_next_modseq(&bob).await.unwrap(), 1);
 
-    // build_write_mailbox_uid_query
+            let ann = new_user("counters-seed-ann").await;
+            let first = new_mail(&ann, 1, false, 5, 40, "a@one.test").await;
+            let second = new_mail(&ann, 2, false, 9, 42, "b@two.test").await;
+            new_mail(&ann, 3, true, 3, 7, "c@one.test").await;
+            write_mailbox_uid(&ann, "INBOX/accounts/sales", &first, 7).await.unwrap();
+            write_mailbox_uid(&ann, "sales", &second, 12).await.unwrap();
+            write_mailbox_uid(&ann, "INBOX/accounts/info", &first, 30).await.unwrap();
 
-    #[test]
-    fn write_returns_the_persisted_uid_even_when_the_mapping_row_exists() {
-        let query = build_write_mailbox_uid_query(
-            "11111111-1111-1111-1111-111111111111",
-            "Archive",
-            "22222222-2222-2222-2222-222222222222",
-            7,
-        );
-        assert!(query.sql.contains("INSERT INTO mail_mailbox_uid"));
-        assert!(regex::Regex::new(r"ON CONFLICT\s*\([^)]+\)\s+DO UPDATE").unwrap().is_match(&query.sql));
-        assert!(!regex::Regex::new(r"ON CONFLICT\s*\([^)]+\)\s+DO NOTHING").unwrap().is_match(&query.sql));
-        assert!(query.sql.contains("RETURNING uid"));
-        assert_eq!(
-            query.values,
-            params![
-                "11111111-1111-1111-1111-111111111111",
-                "Archive",
-                "22222222-2222-2222-2222-222222222222",
-                7
-            ]
-        );
-    }
+            // Received mail continues after the highest UID given; the peek
+            // before the counter exists answers the seed, and allocates nothing.
+            let received = UidScope::Domain { sent: false };
+            assert_eq!(get_uid_next(&ann, &received).await.unwrap(), 10);
+            assert_eq!(get_uid_next(&ann, &received).await.unwrap(), 10);
+            assert_eq!(get_domain_uid_next(&ann, false).await.unwrap(), 10);
+            assert_eq!(get_domain_uid_next(&ann, false).await.unwrap(), 11);
+            assert_eq!(get_uid_next(&ann, &received).await.unwrap(), 12);
+            // Sent mail has a counter of its own.
+            assert_eq!(get_domain_uid_next(&ann, true).await.unwrap(), 4);
+            // An account is seeded from the mapping rows under both its names.
+            assert_eq!(get_account_uid_next(&ann, "sales@example.com", false).await.unwrap(), 13);
+            assert_eq!(get_account_uid_next(&ann, "sales@example.com", false).await.unwrap(), 14);
+            let sales = UidScope::Account { account: "sales@example.com".into(), sent: false };
+            assert_eq!(get_uid_next(&ann, &sales).await.unwrap(), 15);
+            assert_eq!(get_account_uid_next(&ann, "sales@example.com", true).await.unwrap(), 13);
+            assert_eq!(get_account_uid_next(&ann, "info@example.com", false).await.unwrap(), 31);
+            // A mapped-utility box has no sent axis, and no rows yet.
+            assert_eq!(get_mailbox_uid_next(&ann, "Starred").await.unwrap(), 1);
+            assert_eq!(get_uid_next(&ann, &UidScope::Mailbox { mailbox: "Starred".into() }).await.unwrap(), 2);
+            assert_eq!(get_uid_next(&ann, &UidScope::Mailbox { mailbox: "Trash".into() }).await.unwrap(), 1);
+            // One mod-sequence counter per user, over all of the user's mail.
+            assert_eq!(get_next_modseq(&ann).await.unwrap(), 43);
 
-    #[test]
-    fn write_keys_the_conflict_on_the_mappings_identity() {
-        let query = build_write_mailbox_uid_query("u", "Archive", "m", 7);
-        assert!(query.sql.contains("ON CONFLICT (user_id, mailbox, mail_id)"));
-    }
-
-    // build_modseq_query
-
-    #[test]
-    fn modseq_reserves_atomically_on_mail_uid_counters() {
-        let query = build_modseq_query(USER_ID);
-        assert!(query.sql.contains("INSERT INTO mail_uid_counters"));
-        assert!(query.sql.contains("ON CONFLICT (user_id, uid_kind, uid_scope, sent)"));
-        assert!(query.sql.contains("DO UPDATE SET last_uid = mail_uid_counters.last_uid + 1"));
-        assert!(query.sql.contains("RETURNING last_uid AS next_uid"));
-    }
-
-    #[test]
-    fn modseq_seeds_once_from_the_live_max() {
-        assert!(build_modseq_query(USER_ID).sql.contains("COALESCE(MAX(modseq), 0) + 1"));
-    }
-
-    #[test]
-    fn modseq_does_not_issue_the_racy_bare_max_read() {
-        assert!(!build_modseq_query(USER_ID).sql.contains("AS next_uid FROM mails"));
+            // The seed is read when the counter row is made and never again.
+            new_mail(&ann, 4, false, 500, 900, "d@one.test").await;
+            assert_eq!(get_domain_uid_next(&ann, false).await.unwrap(), 12);
+            assert_eq!(get_next_modseq(&ann).await.unwrap(), 44);
+        })
     }
 
     #[test]
-    fn modseq_keys_the_counter_kind_modseq() {
-        assert_eq!(build_modseq_query(USER_ID).values, params![USER_ID, "modseq", "", false]);
+    fn twenty_tasks_reserving_at_once_get_distinct_consecutive_numbers() {
+        test_database::run(async {
+            if !test_database::ready().await {
+                return;
+            }
+            let carol = new_user("counters-race-carol").await;
+            new_mail(&carol, 1, false, 7, 1, "a@one.test").await;
+            let tasks: Vec<_> = (0..20)
+                .map(|_| {
+                    let carol = carol.clone();
+                    tokio::spawn(async move {
+                        let mut mine = Vec::new();
+                        for _ in 0..10 {
+                            mine.push(get_domain_uid_next(&carol, false).await.unwrap());
+                        }
+                        mine
+                    })
+                })
+                .collect();
+            let mut all = Vec::new();
+            for task in tasks {
+                let mine = task.await.unwrap();
+                assert!(mine.windows(2).all(|pair| pair[0] < pair[1]), "{mine:?}");
+                all.extend(mine);
+            }
+            all.sort();
+            assert_eq!(all, (8..=207).collect::<Vec<i64>>());
+        })
     }
-
-    // mails.modseq column (CONDSTORE groundwork)
 
     #[test]
-    fn modseq_column_is_bigint_not_null_default_1() {
-        let table = schema().tables.iter().find(|table| table.name == mails_table().name).unwrap();
-        let definition = table.columns.iter().find(|(column, _)| column == "modseq").map(|(_, definition)| definition.as_str());
-        assert_eq!(definition, Some("BIGINT NOT NULL DEFAULT 1"));
+    fn a_mapping_keeps_its_first_uid_and_a_pivot_follows_its_flag() {
+        test_database::run(async {
+            if !test_database::ready().await {
+                return;
+            }
+            let dan = new_user("counters-mapping-dan").await;
+            let first = new_mail(&dan, 1, false, 1, 1, "a@one.test").await;
+            let second = new_mail(&dan, 2, false, 2, 2, "a@one.test").await;
+
+            // A second write of the same mapping reports the UID it holds.
+            assert_eq!(write_mailbox_uid(&dan, "Archive", &first, 3).await.unwrap(), 3);
+            assert_eq!(write_mailbox_uid(&dan, "Archive", &first, 8).await.unwrap(), 3);
+            // A UID another mail holds in the box is a unique violation.
+            let taken = write_mailbox_uid(&dan, "Archive", &second, 3).await.unwrap_err();
+            assert!(taken.is_unique_violation(), "{taken:?}");
+            // Deleting is idempotent, and retires the UID.
+            delete_mailbox_uid(&dan, "Archive", &first).await.unwrap();
+            delete_mailbox_uid(&dan, "Archive", &first).await.unwrap();
+            assert_eq!(mapped_uid(&dan, "Archive", &first).await, None);
+            assert_eq!(write_mailbox_uid(&dan, "Archive", &first, 8).await.unwrap(), 8);
+
+            // Starring files the mail at a fresh UID, a repeat keeps it, and
+            // a re-star after an unstar draws a higher one.
+            sync_mailbox_pivot(&dan, "Starred", &first, true).await.unwrap();
+            assert_eq!(mapped_uid(&dan, "Starred", &first).await, Some(1));
+            sync_mailbox_pivot(&dan, "Starred", &first, true).await.unwrap();
+            assert_eq!(mapped_uid(&dan, "Starred", &first).await, Some(1));
+            sync_mailbox_pivot(&dan, "Starred", &first, false).await.unwrap();
+            assert_eq!(mapped_uid(&dan, "Starred", &first).await, None);
+            sync_mailbox_pivot(&dan, "Starred", &first, true).await.unwrap();
+            assert_eq!(mapped_uid(&dan, "Starred", &first).await, Some(3));
+        })
     }
 
     #[test]
-    fn modseq_column_is_indexed() {
-        assert!(schema().indexes.iter().any(|index| index.sql.ends_with("ON mails (modseq)")));
+    fn highest_modseq_covers_the_box_and_the_logins_domains_only() {
+        test_database::run(async {
+            if !test_database::ready().await {
+                return;
+            }
+            let eve = new_user("counters-modseq-eve").await;
+            assert_eq!(get_highest_modseq(&eve, None, false, None).await, 1);
+            let first = new_mail(&eve, 1, false, 1, 40, "a@one.test").await;
+            new_mail(&eve, 2, false, 2, 42, "b@two.test").await;
+            new_mail(&eve, 3, true, 1, 7, "c@two.test").await;
+            write_mailbox_uid(&eve, "INBOX/accounts/sales", &first, 1).await.unwrap();
+
+            assert_eq!(get_highest_modseq(&eve, None, false, None).await, 42);
+            assert_eq!(get_highest_modseq(&eve, None, true, None).await, 7);
+            // The utility views read the domain space.
+            assert_eq!(get_highest_modseq(&eve, Some("Junk"), false, None).await, 42);
+            let one = ["one.test".to_string()];
+            assert_eq!(get_highest_modseq(&eve, None, false, Some(&one[..])).await, 40);
+            let none = ["none.test".to_string()];
+            assert_eq!(get_highest_modseq(&eve, None, false, Some(&none[..])).await, 1);
+            // A mapped box: its mails only.
+            assert_eq!(get_highest_modseq(&eve, Some("INBOX/accounts/sales"), false, None).await, 40);
+            assert_eq!(get_highest_modseq(&eve, Some("INBOX/accounts/sales"), false, Some(&one[..])).await, 40);
+            let two = ["two.test".to_string()];
+            assert_eq!(get_highest_modseq(&eve, Some("INBOX/accounts/sales"), false, Some(&two[..])).await, 1);
+            assert_eq!(get_highest_modseq(&eve, Some("Trash"), false, None).await, 1);
+        })
     }
 
-    // mail_uid_counters table
+    #[tokio::test]
+    async fn a_fault_fails_a_reservation_and_a_peek_but_reads_as_the_floor_for_highestmodseq() {
+        let (reserved, _) = with_script(vec![fault("57014")], get_domain_uid_next(USER_ID, false)).await;
+        assert_eq!(reserved.unwrap_err().code.as_deref(), Some("57014"));
+        let (peeked, _) = with_script(vec![fault("57014")], get_uid_next(USER_ID, &UidScope::Domain { sent: false })).await;
+        assert_eq!(peeked.unwrap_err().code.as_deref(), Some("57014"));
+        let (written, _) = with_script(vec![fault("57014")], write_mailbox_uid(USER_ID, "Archive", USER_ID, 1)).await;
+        assert!(written.is_err());
+        let (highest, _) = with_script(vec![fault("57014")], get_highest_modseq(USER_ID, None, false, None)).await;
+        assert_eq!(highest, 1);
+    }
+
+    // The schema the counters rely on
+
+    #[test]
+    fn modseq_column_is_an_integer_not_null_default_1() {
+        let mails = schema::table("mails");
+        let modseq = mails.def().columns.iter().find(|column| column.name == "modseq").unwrap();
+        assert_eq!((&modseq.ty, modseq.nullable), (&Type::Int, false));
+        assert_eq!(modseq.default, Some(val(1)));
+    }
 
     #[test]
     fn counters_table_declares_the_composite_primary_key() {
-        let table = schema().tables.iter().find(|table| table.name == mail_uid_counters_table().name).unwrap();
-        assert!(table.create_sql.contains("PRIMARY KEY (user_id, uid_kind, uid_scope, sent)"));
-    }
-
-    // build_domain_uid_query
-
-    #[test]
-    fn domain_reserves_atomically_on_mail_uid_counters() {
-        let query = build_domain_uid_query(USER_ID, false);
-        assert!(query.sql.contains("INSERT INTO mail_uid_counters"));
-        assert!(query.sql.contains("ON CONFLICT (user_id, uid_kind, uid_scope, sent)"));
-        assert!(query.sql.contains("DO UPDATE SET last_uid = mail_uid_counters.last_uid + 1"));
-        assert!(query.sql.contains("RETURNING last_uid AS next_uid"));
-        assert!(query.sql.contains("COALESCE(MAX(uid_domain), 0) + 1"));
-        assert_eq!(query.values, params![USER_ID, "domain", "", false]);
-    }
-
-    #[test]
-    fn domain_does_not_issue_the_racy_bare_max_read() {
-        assert!(!build_domain_uid_query(USER_ID, false).sql.contains("AS next_uid FROM mails"));
-    }
-
-    #[test]
-    fn domain_passes_sent_through_to_the_counter_sequence() {
-        assert_eq!(build_domain_uid_query(USER_ID, true).values, params![USER_ID, "domain", "", true]);
-    }
-
-    // build_account_uid_query
-
-    #[test]
-    fn account_reserves_atomically_keyed_by_kind_and_address() {
-        let query = build_account_uid_query(USER_ID, "user@hoie.kim", false);
-        assert!(query.sql.contains("INSERT INTO mail_uid_counters"));
-        assert!(query.sql.contains("DO UPDATE SET last_uid = mail_uid_counters.last_uid + 1"));
-        assert!(query.sql.contains("COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid"));
-        assert_eq!(query.values[1], Param::from("account"));
-        assert_eq!(query.values[2], Param::from("user@hoie.kim"));
-        assert_eq!(query.values[3], Param::from(false));
-    }
-
-    #[test]
-    fn account_seeds_the_received_sequence_from_the_inbox_path_and_the_local_part() {
-        let query = build_account_uid_query(USER_ID, "user@hoie.kim", false);
-        assert!(query.sql.contains("mailbox IN ($5, $6)"));
-        assert_eq!(query.values[4], Param::from("INBOX/accounts/user"));
-        assert_eq!(query.values[5], Param::from("user"));
-    }
-
-    #[test]
-    fn account_seeds_the_sent_sequence_from_the_sent_path_and_the_local_part() {
-        let query = build_account_uid_query(USER_ID, "user@hoie.kim", true);
-        assert!(query.sql.contains("mailbox IN ($5, $6)"));
-        assert_eq!(query.values[4], Param::from("Sent Messages/accounts/user"));
-        assert_eq!(query.values[5], Param::from("user"));
-        assert_eq!(query.values[3], Param::from(true));
-        assert!(!query.sql.contains("to_address @>"));
-        assert!(!query.sql.contains("from_address @>"));
-    }
-
-    // UIDNEXT peek
-
-    #[test]
-    fn peek_reads_the_counter_row_without_allocating() {
-        for query in [
-            build_domain_uid_next_query(USER_ID, false),
-            build_account_uid_next_query(USER_ID, "user@hoie.kim", false),
-        ] {
-            assert!(query.sql.contains("FROM mail_uid_counters"));
-            assert!(!query.sql.contains("INSERT"));
-            assert!(!query.sql.contains("DO UPDATE"));
-            assert!(query.sql.contains("SELECT last_uid + 1"));
-        }
-    }
-
-    #[test]
-    fn peek_targets_the_same_counter_row_the_reservation_writes() {
-        let peek = build_domain_uid_next_query(USER_ID, true);
-        let reserve = build_domain_uid_query(USER_ID, true);
-
-        // The peek's WHERE predicate as a whole, not column by column: the
-        // seed subquery carries its own `sent = $4`.
-        let collapsed = regex::Regex::new(r"\s+").unwrap().replace_all(&peek.sql, " ").into_owned();
-        let predicate = regex::Regex::new(r"WHERE ([^)]*?) \)").unwrap();
-        let captured = predicate.captures(&collapsed).map(|found| found[1].to_string());
-        assert_eq!(
-            captured.as_deref(),
-            Some("user_id = $1 AND uid_kind = $2 AND uid_scope = $3 AND sent = $4")
-        );
-
-        assert_eq!(peek.values[..4], reserve.values[..4]);
-
-        let account_peek = build_account_uid_next_query(USER_ID, "user@hoie.kim", false);
-        let account_reserve = build_account_uid_query(USER_ID, "user@hoie.kim", false);
-        assert_eq!(account_peek.values, account_reserve.values);
-    }
-
-    #[test]
-    fn peek_falls_back_to_the_reservations_own_seed() {
-        let domain = build_domain_uid_next_query(USER_ID, false);
-        assert!(domain.sql.contains("COALESCE("));
-        assert!(domain.sql.contains("COALESCE(MAX(uid_domain), 0) + 1"));
-
-        let account = build_account_uid_next_query(USER_ID, "user@hoie.kim", false);
-        assert!(account.sql.contains("COALESCE(MAX(uid), 0) + 1 FROM mail_mailbox_uid"));
-        assert_eq!(account.values[4], Param::from("INBOX/accounts/user"));
-        assert_eq!(account.values[5], Param::from("user"));
-    }
-
-    #[test]
-    fn peek_keeps_the_seed_fallback_unfiltered() {
-        for query in [
-            build_domain_uid_next_query(USER_ID, false),
-            build_account_uid_next_query(USER_ID, "user@hoie.kim", false),
-        ] {
-            assert!(!query.sql.contains("expunged"));
-        }
-    }
-
-    // build_mailbox_uid_next_query
-
-    #[test]
-    fn mailbox_peek_targets_the_same_counter_row_the_reservation_writes() {
-        let peek = build_mailbox_uid_next_query(USER_ID, "Starred");
-        let reserve = build_mailbox_uid_query(USER_ID, "Starred");
-        assert_eq!(peek.values, reserve.values);
-        assert_eq!(peek.values[..4], params![USER_ID, "mailbox", "Starred", false]);
-    }
-
-    #[test]
-    fn mailbox_peek_reads_the_counter_never_a_max_over_surviving_pivot_rows() {
-        let query = build_mailbox_uid_next_query(USER_ID, "Trash");
-        assert!(query.sql.contains("FROM mail_uid_counters"));
-        assert!(query.sql.contains("SELECT last_uid + 1"));
-        assert!(!query.sql.contains("INSERT"));
-        assert!(!query.sql.contains("DO UPDATE"));
-        assert!(!query.sql.contains("expunged"));
-    }
-
-    #[test]
-    fn mailbox_peek_carries_no_sent_axis() {
-        let starred = build_mailbox_uid_next_query(USER_ID, "Starred");
-        assert_eq!(starred.values[3], Param::from(false));
-        let trash = build_mailbox_uid_next_query(USER_ID, "Trash");
-        assert_ne!(starred.values[2], trash.values[2]);
+        assert_eq!(schema::table("mail_uid_counters").primary_key(), ["user_id", "uid_kind", "uid_scope", "sent"]);
     }
 }

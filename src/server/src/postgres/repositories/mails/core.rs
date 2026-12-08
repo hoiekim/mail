@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{bail, Result};
 use futures_util::future::join_all;
+use md5::{Digest, Md5};
 use serde_json::{json, Value};
 
 use super::core_query::{build_mail_exists_query, build_mark_mail_spam_query};
@@ -30,8 +31,8 @@ use super::model::{
     mails_table, MailModel, ENVELOPE_TO, MAIL_ID, MESSAGE_ID, MODSEQ, READ, RFC822_SIZE, SAVED, UPDATED, USER_ID,
 };
 use super::rfc822_size::{compute_full_message_size, MailForSize};
-use super::table::{run_query, Filter, Record, SelectFilter, SetValue};
-use crate::postgres::{DbError, DbResult, Param};
+use super::table::{run, Filter, Record, SelectFilter, SetValue};
+use crate::postgres::{schema, DbError, DbResult, Param};
 use crate::{js, logger};
 
 pub use super::pivot_decisions::{decide_mapped_pivots, MappedPivotDecision};
@@ -259,6 +260,7 @@ fn insert_data(
         ("user_id", Param::from(&input.user_id)),
         ("message_id", Param::from(&input.message_id)),
         ("subject", text(&input.subject)),
+        ("thread_subject_key", Param::from(schema::thread_subject_key(input.subject.as_deref().unwrap_or("")))),
         ("date", Param::from(date)),
         ("html", text(&input.html)),
         ("text", text(&input.text)),
@@ -515,10 +517,11 @@ fn strip_nul_json(value: &mut Value) {
 }
 
 /// `input` with the NUL characters taken out of every text and JSON document
-/// it holds. PostgreSQL text cannot hold one and JSONB refuses `\u0000`, so a
-/// single NUL anywhere in a message fails its INSERT, and a sender retrying
-/// the delivery meets the same failure every time. The character carries
-/// nothing a reader would miss.
+/// it holds. No stored mail has ever held one: PostgreSQL text could not and
+/// JSONB refused `\u0000`, so a single NUL anywhere in a message failed its
+/// INSERT, and a sender retrying the delivery met the same failure every
+/// time. Rows stay as they were. The character carries nothing a reader
+/// would miss.
 pub fn without_nul(input: &SaveMailInput) -> SaveMailInput {
     let mut input = input.clone();
     for text in [&mut input.user_id, &mut input.message_id] {
@@ -557,6 +560,106 @@ pub fn without_nul(input: &SaveMailInput) -> SaveMailInput {
     input
 }
 
+/// The most bytes of text a Message-ID or an address may put in an index
+/// key. The database refuses a key over 1,900 bytes (`54000`), and the key
+/// holds more than the text: measured, the Message-ID indexes
+/// (`mails_user_message_unique`, `mails_user_in_reply_to`, `mails_reference`)
+/// take 1,863 bytes of it and the address indexes (`mails_recipient`,
+/// `mails_sender`) 1,837.
+pub const INDEX_KEY_TEXT_BYTES: usize = 1800;
+
+/// The characters `message_id` and `in_reply_to` hold (`VARCHAR(512)`).
+const MESSAGE_ID_CHARS: usize = 512;
+
+/// The hex MD5 of `text`, `~`, and as much of its end, in whole characters,
+/// as fits beside them in `max_bytes` and `max_chars`.
+fn digest_and_tail(text: &str, max_bytes: usize, max_chars: usize) -> String {
+    let digest = hex::encode(Md5::digest(text.as_bytes()));
+    let (room_bytes, room_chars) = (max_bytes - digest.len() - 1, max_chars - digest.len() - 1);
+    let mut start = text.len();
+    for (taken, (index, _)) in text.char_indices().rev().enumerate() {
+        if taken == room_chars || text.len() - index > room_bytes {
+            break;
+        }
+        start = index;
+    }
+    format!("{digest}~{}", &text[start..])
+}
+
+/// A Message-ID as an index key holds it: unchanged when it fits, else its
+/// text inside any angle brackets becomes [`digest_and_tail`]'s, the
+/// brackets kept. The result fits [`INDEX_KEY_TEXT_BYTES`] and 512
+/// characters.
+///
+/// Threading matches a stored id in either spelling, `<id>` and `id`
+/// (`stored_id_forms`), so the choice is made on the text inside the
+/// brackets: both spellings of one id stay the two spellings of one key.
+/// The result fits, so a second pass leaves it as it is. Every writer of
+/// `message_id`, `in_reply_to` and `reference_ids`, and every read of those
+/// indexes by id, goes through this.
+pub fn fit_message_id(id: &str) -> String {
+    let open = if id.starts_with('<') { "<" } else { "" };
+    let rest = &id[open.len()..];
+    let close = if rest.ends_with('>') { ">" } else { "" };
+    let inner = &rest[..rest.len() - close.len()];
+    // The brackets' room is kept whether or not this spelling has them.
+    let (max_bytes, max_chars) = (INDEX_KEY_TEXT_BYTES - 2, MESSAGE_ID_CHARS - 2);
+    if inner.len() <= max_bytes {
+        return id.to_string();
+    }
+    format!("{open}{}{close}", digest_and_tail(inner, max_bytes, max_chars))
+}
+
+/// An address as the address indexes hold it: unchanged when it fits, else
+/// [`digest_and_tail`]'s form. The tail keeps the domain, so the mail still
+/// belongs to it (`domain_scope`). Every writer of an address list, and
+/// every read of those indexes by address, goes through this.
+pub fn fit_address(address: &str) -> String {
+    if address.len() <= INDEX_KEY_TEXT_BYTES {
+        return address.to_string();
+    }
+    digest_and_tail(address, INDEX_KEY_TEXT_BYTES, usize::MAX)
+}
+
+/// Each `address` of an address list, fitted ([`fit_address`]). Only a list's
+/// entries are indexed, so nothing else is touched.
+fn fit_addresses(document: &mut Value) {
+    if let Value::Array(entries) = document {
+        for entry in entries {
+            if let Some(Value::String(address)) = entry.get_mut("address") {
+                if address.len() > INDEX_KEY_TEXT_BYTES {
+                    *address = fit_address(address);
+                }
+            }
+        }
+    }
+}
+
+/// `input` with every value an index key holds fitted to it, so that no mail
+/// fails its insert on a key over the database's limit: each address of
+/// the address lists, each entry of `reference_ids`, and `message_id` and
+/// `in_reply_to`. Those two are left as they are past 512 characters, which
+/// `VARCHAR(512)` refused before and still does (`22001`).
+///
+/// Only values over the limit change, and nothing a reader matches on is
+/// lost: a Message-ID and every reference to it change alike, as do an
+/// address and its lookups. What is lost is the exact text of a value over
+/// about 1.8 KB.
+pub fn fitted_to_index_keys(input: &SaveMailInput) -> SaveMailInput {
+    let mut input = input.clone();
+    for id in [Some(&mut input.message_id), input.in_reply_to.as_mut()].into_iter().flatten() {
+        if id.chars().count() <= MESSAGE_ID_CHARS {
+            *id = fit_message_id(id);
+        }
+    }
+    for id in input.reference_ids.iter_mut().flatten() {
+        *id = fit_message_id(id);
+    }
+    let lists = [&mut input.from_address, &mut input.to_address, &mut input.cc_address, &mut input.bcc_address, &mut input.envelope_to];
+    lists.into_iter().flatten().for_each(fit_addresses);
+    input
+}
+
 /// Stores a mail and files it into its mailboxes. `None` when the INSERT
 /// returned no row, or when the Message-ID was refused as a duplicate and the
 /// row that holds it could not be read back.
@@ -567,7 +670,7 @@ pub fn without_nul(input: &SaveMailInput) -> SaveMailInput {
 /// row it did not write.
 pub async fn save_mail(input: &SaveMailInput) -> Result<Option<SavedMail>> {
     // Every mail row is written here, whichever protocol it came in by.
-    let input = &without_nul(input);
+    let input = &fitted_to_index_keys(&without_nul(input));
     match insert_mail(input).await {
         Ok(saved) => Ok(saved),
         Err(error) if is_unique_violation(&error) => merge_into_existing(input).await,
@@ -581,6 +684,7 @@ pub async fn save_mail(input: &SaveMailInput) -> Result<Option<SavedMail>> {
 /// The user's mail with this Message-ID, the row a duplicate delivery
 /// conflicts with.
 pub async fn get_mail_by_message_id(user_id: &str, message_id: &str) -> Result<Option<MailModel>> {
+    let message_id = fit_message_id(message_id);
     let rows = mails_table().query(&[(USER_ID, SelectFilter::from(user_id)), (MESSAGE_ID, SelectFilter::from(message_id))]).await?;
     let models = rows.iter().map(MailModel::from_record).collect::<Result<Vec<_>, _>>()?;
     Ok(models.into_iter().next())
@@ -621,9 +725,9 @@ pub async fn mark_mail_read(user_id: &str, mail_id: &str) -> DbResult<bool> {
     let table = mails_table();
     let one_mail = [(MAIL_ID, SelectFilter::from(mail_id)), (USER_ID, SelectFilter::from(user_id))];
     // Probe the current flag before reserving a mod-sequence: the reservation
-    // takes the per-user counter lock and burns a value, so a re-mark must
-    // not reserve. The probe projects only the flag; the full row would
-    // detoast the body columns for a boolean.
+    // writes the user's counter and burns a value, so a re-mark must not
+    // reserve. The probe projects only the flag; the full row would read the
+    // body columns for a boolean.
     let Some(current) = table.query_one(&one_mail, Some(&[READ])).await? else {
         return Ok(false);
     };
@@ -706,39 +810,44 @@ pub struct MarkMailSpamResult {
 /// stamped only when the flag changes.
 pub async fn mark_mail_spam(user_id: &str, mail_id: &str, is_spam: bool) -> DbResult<MarkMailSpamResult> {
     let update = build_mark_mail_spam_query(user_id, mail_id, is_spam, get_next_modseq(user_id).await?);
-    let result = run_query(&update).await?;
+    let result = run(update).await?;
     if result.row_count.unwrap_or(0) > 0 {
         return Ok(MarkMailSpamResult { found: true, changed: true });
     }
-    let exists = run_query(&build_mail_exists_query(user_id, mail_id)).await?;
+    let exists = run(build_mail_exists_query(user_id, mail_id)).await?;
     Ok(MarkMailSpamResult { found: exists.row_count.unwrap_or(0) > 0, changed: false })
 }
 
 #[cfg(test)]
 mod tests {
+    use hoie_database_client::{KeyRange, Query};
+
+    use super::super::domain_scope::mail_in_domains;
     use super::super::table::script::{affected, fault, rows, with_script};
     use super::super::table::Rows;
+    use super::super::thread::{get_thread_candidates, get_thread_seed};
     use super::*;
+    use crate::mails::threading::{linked_ids, stored_id_forms, ThreadCandidate};
+    use crate::postgres::pool::test_database;
+    use crate::postgres::schema::INDEX_MAILS_USER_DATE;
+    use crate::postgres::{pool, Executor};
 
     const USER: &str = "11111111-1111-1111-1111-111111111111";
     const MAIL: &str = "22222222-2222-2222-2222-222222222222";
-    const OTHER_MAIL: &str = "33333333-3333-3333-3333-333333333333";
     const INBOX: &str = "INBOX";
     const ACCOUNT_BOX: &str = "INBOX/accounts/admin";
 
     const UNIQUE_VIOLATION: &str = "23505";
     const ADMIN_SHUTDOWN: &str = "57P01";
 
+    #[allow(clippy::result_large_err)] // A scripted answer: `DbError` is as large as it is.
     fn none() -> DbResult<Rows> {
         rows(json!([]))
     }
 
+    #[allow(clippy::result_large_err)]
     fn reserved(value: i64) -> DbResult<Rows> {
         rows(json!([{ "next_uid": value }]))
-    }
-
-    fn sql(trace: &[super::super::table::PreparedQuery]) -> Vec<&str> {
-        trace.iter().map(|query| query.sql.as_str()).collect()
     }
 
     fn duplicate() -> DbError {
@@ -843,24 +952,8 @@ mod tests {
         assert_eq!(*finished.lock().unwrap(), vec![INBOX.to_string(), ACCOUNT_BOX.to_string()]);
     }
 
-    // save_mail forwards the caller's domain view on both branches
 
-    fn mail_row(overrides: Value) -> Value {
-        let mut row = json!({
-            "mail_id": OTHER_MAIL, "user_id": USER, "message_id": "<dup@example.com>", "subject": "", "date": "2024-01-02T03:04:05.000Z",
-            "html": "", "text": "", "from_address": null, "from_text": null, "to_address": null, "to_text": null,
-            "cc_address": null, "cc_text": null, "bcc_address": null, "bcc_text": null, "reply_to_address": null,
-            "reply_to_text": null, "envelope_from": null, "envelope_to": null, "attachments": null, "read": false,
-            "saved": false, "sent": false, "deleted": false, "draft": false, "answered": false, "expunged": false,
-            "insight": null, "uid_domain": 5, "modseq": 2, "spam_score": 0, "spam_reasons": null, "is_spam": false,
-            "rfc822_size": null, "text_line_count": null, "html_line_count": null, "in_reply_to": null,
-            "reference_ids": null, "updated": "2024-01-02T03:04:05.000Z", "search_vector": null,
-        });
-        for (key, value) in overrides.as_object().unwrap() {
-            row[key] = value.clone();
-        }
-        row
-    }
+    // save_mail, against a real database
 
     fn received(message_id: &str) -> SaveMailInput {
         SaveMailInput {
@@ -872,82 +965,95 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn save_mail_forwards_the_callers_domain_view_on_both_branches() {
-        let inserted = vec![reserved(31), rows(json!([{ "mail_id": MAIL }])), rows(json!([{ "uid": 9 }]))];
-        let (saved, trace) = with_script(inserted, save_mail(&received("<new@example.com>"))).await;
-        assert_eq!(saved.unwrap().unwrap().uid_domain, Some(9));
-        assert_eq!(trace[2].values, crate::params![USER, INBOX, MAIL, 9]);
-
-        // On the merge branch the view is filed at the surviving row's UID.
-        let merged = vec![reserved(31), fault(UNIQUE_VIOLATION), rows(json!([mail_row(json!({}))])), rows(json!([{ "uid": 5 }]))];
-        let (saved, trace) = with_script(merged, save_mail(&received("<dup@example.com>"))).await;
-        assert_eq!(saved.unwrap().unwrap().uid_domain, Some(5));
-        assert_eq!(trace[3].values, crate::params![USER, INBOX, OTHER_MAIL, 5]);
+    async fn new_user(username: &str) -> String {
+        let insert = schema::table("users").insert(&[("username", username.into())]).returning(["user_id"]);
+        pool().first(insert).await.unwrap().unwrap().text("user_id")
     }
 
-    // save_mail — utility placement on the INSERT branch
-
-    #[tokio::test]
-    async fn save_mail_carries_the_placement_into_the_insert() {
-        let input = SaveMailInput { placement: Some(Placement { draft: Some(true), ..Default::default() }), ..received("<draft@example.com>") };
-        let script = vec![reserved(31), rows(json!([{ "mail_id": MAIL }])), rows(json!([{ "uid": 9 }]))];
-        let (_, trace) = with_script(script, save_mail(&input)).await;
-        let insert = &trace[1];
-        let columns: Vec<&str> = insert.sql["INSERT INTO mails (".len()..insert.sql.find(") VALUES").unwrap()].split(", ").collect();
-        // `updated` is stamped by the statement and binds no value.
-        let draft = columns.iter().position(|column| *column == "draft").unwrap() - 1;
-        assert_eq!(insert.values[draft], Param::from(true));
+    /// The user's row for this Message-ID, whole.
+    async fn stored(user_id: &str, message_id: &str) -> MailModel {
+        get_mail_by_message_id(user_id, message_id).await.unwrap().expect("the row")
     }
 
-    #[tokio::test]
-    async fn save_mail_inserts_the_row_and_returns_its_id() {
-        let script = vec![reserved(31), rows(json!([{ "mail_id": MAIL }]))];
-        let input = SaveMailInput { user_id: USER.into(), message_id: "<m@example.com>".into(), ..Default::default() };
-        let (saved, trace) = with_script(script, save_mail(&input)).await;
-        assert!(trace[1].sql.starts_with("INSERT INTO mails (updated, mail_id, user_id, message_id,"));
-        assert!(trace[1].sql.ends_with(" RETURNING mail_id"));
-        assert_eq!(saved.unwrap(), Some(SavedMail { id: MAIL.into(), uid_mailbox: None, uid_domain: None }));
+    /// The UID `mail_id` holds in `mailbox`, if it is filed there.
+    async fn filed(user_id: &str, mailbox: &str, mail_id: &str) -> Option<i64> {
+        let mapping = schema::table("mail_mailbox_uid");
+        let query = Query::table("mail_mailbox_uid").key(mapping.key([user_id, mailbox, mail_id]));
+        pool().first(query).await.unwrap().map(|row| row.i64("uid"))
     }
 
-    // save_mail — utility placement on the 23505 merge branch
+    #[test]
+    fn a_save_files_the_mail_and_a_second_delivery_merges_into_it() {
+        test_database::run(async {
+            if !test_database::ready().await {
+                return;
+            }
+            let user = new_user("core-save").await;
+            let first = SaveMailInput {
+                user_id: user.clone(),
+                subject: Some("Re: Quarterly report".into()),
+                text: Some("body".into()),
+                envelope_to: Some(json!([{ "address": "admin@example.com" }])),
+                mailbox: Some(ACCOUNT_BOX.into()),
+                uid_mailbox: Some(7),
+                ..received("<dup@example.com>")
+            };
+            let saved = save_mail(&first).await.unwrap().unwrap();
+            assert_eq!((saved.uid_mailbox, saved.uid_domain), (Some(7), Some(9)));
+            let row = stored(&user, "<dup@example.com>").await;
+            assert_eq!(row.mail_id, saved.id);
+            // The subject's threading key is written with it.
+            assert_eq!(row.thread_subject_key, Some(schema::thread_subject_key("quarterly report")));
+            assert!(row.rfc822_size.is_some_and(|size| size > 0));
+            assert_eq!((row.uid_domain, row.modseq), (9, 1));
+            assert_eq!(filed(&user, INBOX, &saved.id).await, Some(9));
+            assert_eq!(filed(&user, ACCOUNT_BOX, &saved.id).await, Some(7));
 
-    #[tokio::test]
-    async fn merge_issues_no_membership_update_without_a_placement() {
-        let script = vec![reserved(31), fault(UNIQUE_VIOLATION), rows(json!([mail_row(json!({}))])), rows(json!([{ "uid": 5 }]))];
-        let (_, trace) = with_script(script, save_mail(&received("<dup@example.com>"))).await;
-        // No UPDATE, and so no second mod-sequence reservation either.
-        assert!(sql(&trace).iter().all(|statement| !statement.starts_with("UPDATE")));
-        assert_eq!(sql(&trace).iter().filter(|statement| statement.contains("INSERT INTO mail_uid_counters")).count(), 1);
-    }
+            // A second delivery merges its envelope into the row that holds
+            // the Message-ID, and files that row at its own `uid_domain`; with
+            // no placement it touches no flag and stamps no mod-sequence.
+            let second = SaveMailInput {
+                user_id: user.clone(),
+                uid_domain: Some(31),
+                envelope_to: Some(json!([{ "address": "admin@example.com" }, { "address": "sales@example.com" }])),
+                mailbox: Some("INBOX/accounts/sales".into()),
+                uid_mailbox: Some(3),
+                ..received("<dup@example.com>")
+            };
+            let merged = save_mail(&second).await.unwrap().unwrap();
+            assert_eq!(merged, SavedMail { id: saved.id.clone(), uid_mailbox: Some(3), uid_domain: Some(9) });
+            let row = stored(&user, "<dup@example.com>").await;
+            let envelope = json!([{ "address": "admin@example.com" }, { "address": "sales@example.com" }]);
+            assert_eq!(row.envelope_to, Some(envelope));
+            assert_eq!((row.modseq, row.is_spam), (1, false));
+            assert_eq!(filed(&user, "INBOX/accounts/sales", &saved.id).await, Some(3));
+            assert_eq!(filed(&user, INBOX, &saved.id).await, Some(9));
 
-    #[tokio::test]
-    async fn merge_applies_the_placement_with_a_fresh_mod_sequence() {
-        let input = SaveMailInput { placement: Some(Placement { is_spam: Some(true), ..Default::default() }), ..received("<dup@example.com>") };
-        let script = vec![
-            reserved(31),
-            fault(UNIQUE_VIOLATION),
-            rows(json!([mail_row(json!({}))])),
-            reserved(32),
-            affected(1),
-            rows(json!([{ "uid": 5 }])),
-        ];
-        let (_, trace) = with_script(script, save_mail(&input)).await;
-        assert_eq!(
-            trace[4].sql,
-            "UPDATE mails SET is_spam = $1, modseq = $2, updated = CURRENT_TIMESTAMP WHERE user_id = $3 AND message_id = $4"
-        );
-        assert_eq!(trace[4].values, crate::params![true, 32, USER, "<dup@example.com>"]);
-    }
+            // A placement on the merge sets its flags with a fresh mod-sequence.
+            // Every save reserves one for its INSERT first, so the two
+            // deliveries burned 2 and 3, and the flip stamps 4.
+            let placement = Placement { is_spam: Some(true), saved: Some(true), ..Default::default() };
+            let junk = SaveMailInput { user_id: user.clone(), placement: Some(placement), ..received("<dup@example.com>") };
+            assert_eq!(save_mail(&junk).await.unwrap().unwrap().id, saved.id);
+            let row = stored(&user, "<dup@example.com>").await;
+            assert!(row.is_spam && row.saved && row.modseq == 4, "{row:?}");
+            assert!(filed(&user, "Starred", &saved.id).await.is_some());
 
-    #[tokio::test]
-    async fn merge_rereads_the_existing_row_after_the_unique_violation() {
-        let script = vec![reserved(31), fault(UNIQUE_VIOLATION), rows(json!([mail_row(json!({}))])), rows(json!([{ "uid": 5 }]))];
-        let (saved, trace) = with_script(script, save_mail(&received("<dup@example.com>"))).await;
-        assert_eq!(trace[2].sql, "SELECT * FROM mails WHERE user_id = $1 AND message_id = $2");
-        assert_eq!(trace[2].values, crate::params![USER, "<dup@example.com>"]);
-        // The caller gets the id of the row that was there first.
-        assert_eq!(saved.unwrap().unwrap().id, OTHER_MAIL);
+            // A placement on the insert overrides the flag it names. The
+            // domain view's UID 9 is taken, so that marker row is dropped
+            // and the mail saved all the same.
+            let draft = SaveMailInput {
+                user_id: user.clone(),
+                deleted: true,
+                placement: Some(Placement { draft: Some(true), ..Default::default() }),
+                ..received("<draft@example.com>")
+            };
+            let saved = save_mail(&draft).await.unwrap().unwrap();
+            let row = stored(&user, "<draft@example.com>").await;
+            assert!(row.draft && row.deleted);
+            assert_eq!(filed(&user, INBOX, &saved.id).await, None);
+            assert!(filed(&user, "Trash", &saved.id).await.is_some());
+        })
     }
 
     // without_nul
@@ -988,141 +1094,243 @@ mod tests {
         assert_eq!(without_nul(&stored), stored);
     }
 
-    #[tokio::test]
-    async fn save_mail_binds_no_nul_character_and_merges_under_the_id_without_it() {
-        let input = SaveMailInput {
-            subject: Some("nu\0l".into()),
-            text: Some("a\0b".into()),
-            from_address: Some(json!([{ "address": "jo@remote.example", "name": "Jo\0e" }])),
-            envelope_to: Some(json!([{ "address": "admin@example.com" }])),
-            ..received("<id\0@example.com>")
-        };
-        let script = vec![
-            reserved(31),
-            fault(UNIQUE_VIOLATION),
-            rows(json!([mail_row(json!({}))])),
-            affected(1),
-            rows(json!([{ "uid": 5 }])),
-        ];
-        let (saved, trace) = with_script(script, save_mail(&input)).await;
-        assert_eq!(saved.unwrap().unwrap().id, OTHER_MAIL);
-        for value in trace.iter().flat_map(|query| &query.values) {
-            if let Param::Text(text) = value {
-                assert!(!text.contains('\0') && !text.contains("\\u0000"), "{text:?}");
+    #[test]
+    fn a_nul_character_is_taken_out_before_the_row_is_written() {
+        test_database::run(async {
+            if !test_database::ready().await {
+                return;
             }
-        }
-        assert_eq!(trace[2].values, crate::params![USER, "<id@example.com>"]);
+            let user = new_user("core-nul").await;
+            let input = SaveMailInput {
+                user_id: user.clone(),
+                subject: Some("nu\0l".into()),
+                text: Some("a\0b".into()),
+                from_address: Some(json!([{ "address": "jo@remote.example", "name": "Jo\0e" }])),
+                ..received("<id\0@example.com>")
+            };
+            let saved = save_mail(&input).await.unwrap().unwrap();
+            let row = stored(&user, "<id@example.com>").await;
+            assert_eq!((row.mail_id.as_str(), row.subject.as_str(), row.text.as_str()), (saved.id.as_str(), "nul", "ab"));
+            assert_eq!(row.from_address, Some(json!([{ "address": "jo@remote.example", "name": "Joe" }])));
+            // A second delivery with the character merges under the id without it.
+            assert_eq!(save_mail(&input).await.unwrap().unwrap().id, saved.id);
+        })
+    }
+
+    // The index key rule
+
+    #[test]
+    fn a_value_too_long_for_an_index_key_keeps_its_digest_and_its_end() {
+        let short = "<a@example.com>";
+        assert_eq!(fit_message_id(short), short);
+        assert_eq!(fit_address("a@example.com"), "a@example.com");
+
+        // 490 four-byte characters: 504 characters, 1,973 bytes.
+        let inner = format!("{}@example.com", "\u{1d538}".repeat(490));
+        let bare = fit_message_id(&inner);
+        let bracketed = fit_message_id(&format!("<{inner}>"));
+        // Both spellings of one id stay the two spellings of one key.
+        assert_eq!(bracketed, format!("<{bare}>"));
+        assert!(bracketed.len() <= INDEX_KEY_TEXT_BYTES && bracketed.chars().count() <= 512);
+        assert!(bare.starts_with(&format!("{}~", hex::encode(Md5::digest(inner.as_bytes())))));
+        assert!(bare.ends_with("\u{1d538}@example.com"));
+        assert_eq!(fit_message_id(&bracketed), bracketed);
+        // A long ASCII id keeps 477 characters of its end.
+        let ascii = fit_message_id(&"r".repeat(5000));
+        assert_eq!(ascii.chars().count(), 32 + 1 + 477);
+
+        let address = format!("{}@example.com", "\u{fc}".repeat(1000));
+        let fitted = fit_address(&address);
+        assert!(fitted.len() <= INDEX_KEY_TEXT_BYTES && fitted.ends_with("\u{fc}@example.com"));
+        assert_eq!(fit_address(&fitted), fitted);
+
+        let input = SaveMailInput {
+            message_id: format!("<{inner}>"),
+            in_reply_to: Some(format!("<{}>", "x".repeat(600))),
+            reference_ids: Some(vec!["<short@x>".into(), "y".repeat(3000)]),
+            to_address: Some(json!([{ "address": address, "name": "n".repeat(3000) }, { "address": "b@x" }])),
+            cc_address: Some(json!({ "address": address })),
+            ..Default::default()
+        };
+        let fitted_input = fitted_to_index_keys(&input);
+        assert_eq!(fitted_input.message_id, bracketed);
+        // Past 512 characters the column refuses it, as before.
+        assert_eq!(fitted_input.in_reply_to, input.in_reply_to);
+        assert_eq!(fitted_input.reference_ids, Some(vec!["<short@x>".into(), fit_message_id(&"y".repeat(3000))]));
+        assert_eq!(
+            fitted_input.to_address,
+            Some(json!([{ "address": fitted, "name": "n".repeat(3000) }, { "address": "b@x" }]))
+        );
+        // A document that is not a list is in no index.
+        assert_eq!(fitted_input.cc_address, input.cc_address);
+        assert_eq!(fitted_to_index_keys(&fitted_input), fitted_input);
+    }
+
+    /// A mail whose ids and address are far too long for an index key is
+    /// stored, merges a second delivery, belongs to its domain, and threads
+    /// with its reply by the fitted ids.
+    #[test]
+    fn a_hostile_mail_is_stored_and_threads_by_its_fitted_ids() {
+        test_database::run(async {
+            if !test_database::ready().await {
+                return;
+            }
+            let user = new_user("core-hostile").await;
+            let parent_id = format!("<{}@example.com>", "\u{1d538}".repeat(490));
+            let long_reference = format!("<{}@example.com>", "r".repeat(5000));
+            let address = format!("{}@example.com", "a".repeat(3000));
+            let parent = SaveMailInput {
+                user_id: user.clone(),
+                message_id: parent_id.clone(),
+                subject: Some("Hostile".into()),
+                from_address: Some(json!([{ "address": address }])),
+                to_address: Some(json!([{ "address": address }])),
+                envelope_to: Some(json!([{ "address": address }])),
+                ..Default::default()
+            };
+            let parent_mail = save_mail(&parent).await.unwrap().unwrap().id;
+            assert_eq!(save_mail(&parent).await.unwrap().unwrap().id, parent_mail);
+            let reply = SaveMailInput {
+                user_id: user.clone(),
+                message_id: "<reply@example.com>".into(),
+                subject: Some("Re: Hostile".into()),
+                in_reply_to: Some(parent_id.clone()),
+                reference_ids: Some(vec![long_reference.clone(), parent_id.clone()]),
+                ..Default::default()
+            };
+            let reply_mail = save_mail(&reply).await.unwrap().unwrap().id;
+
+            let row = stored(&user, &parent_id).await;
+            assert_eq!(row.message_id, fit_message_id(&parent_id));
+            assert_eq!(row.to_address, Some(json!([{ "address": fit_address(&address) }])));
+            // The address keeps its domain.
+            let mails = schema::table("mails");
+            let in_domain = Query::table("mails")
+                .index(INDEX_MAILS_USER_DATE, KeyRange::eq([mails.val("user_id", user.as_str())]))
+                .filter(mail_in_domains(&["example.com".to_string()]))
+                .columns(["mail_id"]);
+            let found: Vec<String> = pool().rows(in_domain).await.unwrap().iter().map(|row| row.text("mail_id")).collect();
+            assert_eq!(found, [parent_mail.as_str()]);
+
+            // Each finds the other by the ids it names.
+            let seed = get_thread_seed(&user, &parent_mail).await.unwrap().unwrap();
+            let found = get_thread_candidates(&user, &stored_id_forms(linked_ids(&seed)), false).await.unwrap();
+            let mut ids: Vec<&str> = found.iter().map(|row| row.mail_id()).collect();
+            ids.sort();
+            let mut both = vec![parent_mail.as_str(), reply_mail.as_str()];
+            both.sort();
+            assert_eq!(ids, both);
+            let seed = get_thread_seed(&user, &reply_mail).await.unwrap().unwrap();
+            let found = get_thread_candidates(&user, &stored_id_forms(linked_ids(&seed)), false).await.unwrap();
+            assert!(found.iter().any(|row| row.mail_id() == parent_mail));
+            // Looked up by the id as sent, the mail is found too.
+            assert_eq!(stored(&user, &parent_id).await.mail_id, parent_mail);
+
+            // A Message-ID over 512 characters is refused, as `VARCHAR(512)` refused it.
+            let refused = save_mail(&SaveMailInput { user_id: user.clone(), message_id: long_reference, ..Default::default() }).await;
+            let refused = refused.unwrap_err();
+            assert_eq!(refused.downcast_ref::<DbError>().and_then(|error| error.code.as_deref()), Some("22001"));
+        })
     }
 
     // save_mail — 23505 code narrows the merge branch
 
     #[tokio::test]
     async fn only_a_unique_violation_takes_the_merge_path() {
-        let (saved, trace) = with_script(vec![reserved(31), fault(ADMIN_SHUTDOWN)], save_mail(&received("<m@example.com>"))).await;
+        // The script holds no answer for a merge: taking it would fail the test.
+        let (saved, _) = with_script(vec![reserved(31), fault(ADMIN_SHUTDOWN)], save_mail(&received("<m@example.com>"))).await;
         let error = saved.unwrap_err();
         assert_eq!(error.downcast_ref::<DbError>().and_then(|error| error.code.as_deref()), Some(ADMIN_SHUTDOWN));
-        assert_eq!(trace.len(), 2);
     }
 
-    // mark-mail mutations — mod-sequence reservation
+    // Marks, against a real database
 
-    #[tokio::test]
-    async fn mark_mail_spam_stamps_a_freshly_reserved_mod_sequence_rather_than_a_constant() {
-        let script = vec![reserved(4711), rows(json!([{ "mail_id": MAIL }]))];
-        let (_, trace) = with_script(script, mark_mail_spam(USER, MAIL, true)).await;
-        assert!(trace[0].sql.contains("INSERT INTO mail_uid_counters"));
-        assert!(trace[1].sql.contains("modseq = $4"));
-        assert_eq!(trace[1].values[3], Param::from(4711));
+    async fn mail_row(user_id: &str, mail_id: &str) -> MailModel {
+        get_mail_by_id(user_id, mail_id).await.unwrap().expect("the mail")
     }
 
-    #[tokio::test]
-    async fn mark_mail_read_stamps_a_freshly_reserved_mod_sequence_rather_than_a_constant() {
-        let script = vec![rows(json!([{ "read": false }])), reserved(4711), rows(json!([{ "mail_id": MAIL }]))];
-        let (marked, trace) = with_script(script, mark_mail_read(USER, MAIL)).await;
-        assert!(marked.unwrap());
-        assert!(trace[2].sql.contains("modseq = $2"));
-        assert_eq!(trace[2].values[1], Param::from(4711));
-    }
+    #[test]
+    fn a_mark_changes_its_flag_once_and_stamps_a_fresh_mod_sequence() {
+        test_database::run(async {
+            if !test_database::ready().await {
+                return;
+            }
+            let user = new_user("core-marks").await;
+            let other = new_user("core-marks-other").await;
+            let mail = save_mail(&SaveMailInput { user_id: user.clone(), ..received("<mark@example.com>") }).await;
+            let mail = mail.unwrap().unwrap().id;
+            assert_eq!(mail_row(&user, &mail).await.modseq, 1);
 
-    #[tokio::test]
-    async fn mark_mail_saved_stamps_a_freshly_reserved_mod_sequence_rather_than_a_constant() {
-        let script = vec![rows(json!([{ "saved": true }])), reserved(4711), rows(json!([{ "mail_id": MAIL }])), affected(1)];
-        let (marked, trace) = with_script(script, mark_mail_saved(USER, MAIL, false)).await;
-        assert!(marked.unwrap());
-        assert!(trace[2].sql.contains("modseq = $2"));
-        assert_eq!(trace[2].values[1], Param::from(4711));
-    }
+            assert!(mark_mail_read(&user, &mail).await.unwrap());
+            let row = mail_row(&user, &mail).await;
+            assert!(row.read && row.modseq == 2);
+            // A re-mark is a success that reserves nothing: the next change
+            // stamps the very next value.
+            assert!(mark_mail_read(&user, &mail).await.unwrap());
+            assert!(mark_mail_saved(&user, &mail, true).await.unwrap());
+            let row = mail_row(&user, &mail).await;
+            assert!(row.saved && row.modseq == 3);
+            let starred = filed(&user, "Starred", &mail).await;
+            assert!(starred.is_some());
+            assert!(mark_mail_saved(&user, &mail, true).await.unwrap());
+            assert_eq!(mail_row(&user, &mail).await.modseq, 3);
+            assert_eq!(filed(&user, "Starred", &mail).await, starred);
+            assert!(mark_mail_saved(&user, &mail, false).await.unwrap());
+            let row = mail_row(&user, &mail).await;
+            assert!(!row.saved && row.modseq == 4);
+            assert_eq!(filed(&user, "Starred", &mail).await, None);
 
-    #[tokio::test]
-    async fn mark_mail_read_guards_the_update_to_rows_that_do_not_already_hold_the_target_flag() {
-        let script = vec![rows(json!([{ "read": false }])), reserved(8), rows(json!([{ "mail_id": MAIL }]))];
-        let (_, trace) = with_script(script, mark_mail_read(USER, MAIL)).await;
-        assert!(trace[2].sql.ends_with("WHERE mail_id = $3 AND user_id = $4 AND read = $5 RETURNING mail_id"));
-        assert_eq!(trace[2].values[2..], crate::params![MAIL, USER, false]);
-    }
+            // Another user has no such mail.
+            assert!(!mark_mail_read(&other, &mail).await.unwrap());
+            assert!(!mark_mail_saved(&other, &mail, true).await.unwrap());
+            assert_eq!(get_mail_by_id(&other, &mail).await.unwrap(), None);
+            assert_eq!(mark_mail_spam(&other, &mail, true).await.unwrap(), MarkMailSpamResult { found: false, changed: false });
 
-    #[tokio::test]
-    async fn mark_mail_saved_guards_the_update_to_rows_that_do_not_already_hold_the_target_flag() {
-        let script =
-            vec![rows(json!([{ "saved": false }])), reserved(8), rows(json!([{ "mail_id": MAIL }])), reserved(1), rows(json!([{ "uid": 1 }]))];
-        let (_, trace) = with_script(script, mark_mail_saved(USER, MAIL, true)).await;
-        assert!(trace[2].sql.ends_with("WHERE mail_id = $3 AND user_id = $4 AND saved = $5 RETURNING mail_id"));
-        // The guard is the opposite of the value being written.
-        assert_eq!(trace[2].values, crate::params![true, 8, MAIL, USER, false]);
-    }
+            // A spam mark reserves up front and stamps only a change.
+            let changed = MarkMailSpamResult { found: true, changed: true };
+            assert_eq!(mark_mail_spam(&user, &mail, true).await.unwrap(), changed);
+            let row = mail_row(&user, &mail).await;
+            assert!(row.is_spam && row.modseq == 5);
+            let unchanged = MarkMailSpamResult { found: true, changed: false };
+            assert_eq!(mark_mail_spam(&user, &mail, true).await.unwrap(), unchanged);
+            assert_eq!(mail_row(&user, &mail).await.modseq, 5);
 
-    #[tokio::test]
-    async fn mark_mail_read_probes_the_current_flag_before_reserving_a_mod_sequence() {
-        // The no-op path reserves nothing: one statement, the probe.
-        let (marked, trace) = with_script(vec![rows(json!([{ "read": true }]))], mark_mail_read(USER, MAIL)).await;
-        assert!(marked.unwrap());
-        assert_eq!(trace.len(), 1);
+            // The size is derived metadata: it leaves `updated` alone.
+            update_rfc822_size(&user, &mail, 1234).await.unwrap();
+            let sized = mail_row(&user, &mail).await;
+            assert_eq!((sized.rfc822_size, &sized.updated), (Some(1234), &row.updated));
 
-        // The changing path probes first, then reserves, then writes.
-        let script = vec![rows(json!([{ "read": false }])), reserved(8), rows(json!([{ "mail_id": MAIL }]))];
-        let (_, trace) = with_script(script, mark_mail_read(USER, MAIL)).await;
-        assert!(trace[0].sql.starts_with("SELECT"));
-        assert!(trace[1].sql.contains("INSERT INTO mail_uid_counters"));
-        assert!(trace[2].sql.starts_with("UPDATE mails"));
-    }
+            // An expunged mail is as missing as one that never existed.
+            let mails = schema::table("mails");
+            let expunge = mails.assign(hoie_database_client::Update::table("mails").key(mails.key([mail.as_str()])), &[("expunged", true.into())]);
+            pool().update(expunge).await.unwrap();
+            assert_eq!(mark_mail_spam(&user, &mail, false).await.unwrap(), MarkMailSpamResult { found: false, changed: false });
 
-    #[tokio::test]
-    async fn mark_mail_saved_probes_the_current_flag_before_reserving_a_mod_sequence() {
-        // The no-op path reserves no mod-sequence; it still syncs the pivot.
-        let (marked, trace) =
-            with_script(vec![rows(json!([{ "saved": false }])), affected(0)], mark_mail_saved(USER, MAIL, false)).await;
-        assert!(marked.unwrap());
-        assert!(trace[0].sql.starts_with("SELECT"));
-        assert!(trace[1].sql.starts_with("DELETE FROM mail_mailbox_uid"));
-        assert_eq!(trace.len(), 2);
-
-        let script = vec![rows(json!([{ "saved": true }])), reserved(8), rows(json!([{ "mail_id": MAIL }])), affected(1)];
-        let (_, trace) = with_script(script, mark_mail_saved(USER, MAIL, false)).await;
-        assert!(trace[0].sql.starts_with("SELECT"));
-        assert!(trace[1].sql.contains("INSERT INTO mail_uid_counters"));
-        assert!(trace[2].sql.starts_with("UPDATE mails"));
+            assert!(!delete_mail(&other, &mail).await.unwrap());
+            assert!(delete_mail(&user, &mail).await.unwrap());
+            assert!(!delete_mail(&user, &mail).await.unwrap());
+            assert_eq!(get_mail_by_id(&user, &mail).await.unwrap(), None);
+        })
     }
 
     #[tokio::test]
-    async fn mark_mail_read_projects_only_the_flag_in_the_probe_never_the_full_row() {
-        // Both the probe and the re-probe after a lost race.
+    async fn a_mark_that_loses_a_race_with_another_writer_still_answers_for_the_mail() {
+        // The probe says unread, then the update matches nothing: the flag
+        // flipped in between. An existing mail is a success, a missing one not.
         let script = vec![rows(json!([{ "read": false }])), reserved(8), none(), rows(json!([{ "read": true }]))];
-        let (marked, trace) = with_script(script, mark_mail_read(USER, MAIL)).await;
-        assert!(marked.unwrap());
-        let probe = "SELECT read FROM mails WHERE mail_id = $1 AND user_id = $2 LIMIT $3";
-        assert_eq!(trace[0].sql, probe);
-        assert_eq!(trace[3].sql, probe);
-    }
+        assert!(with_script(script, mark_mail_read(USER, MAIL)).await.0.unwrap());
+        let script = vec![rows(json!([{ "read": false }])), reserved(8), none(), none()];
+        assert!(!with_script(script, mark_mail_read(USER, MAIL)).await.0.unwrap());
 
-    #[tokio::test]
-    async fn mark_mail_saved_projects_only_the_flag_in_the_probe_never_the_full_row() {
+        // The same for saved, where an existing mail still has its pivot synced.
         let script = vec![rows(json!([{ "saved": true }])), reserved(8), none(), rows(json!([{ "saved": false }])), affected(0)];
         let (marked, trace) = with_script(script, mark_mail_saved(USER, MAIL, false)).await;
         assert!(marked.unwrap());
-        let probe = "SELECT saved FROM mails WHERE mail_id = $1 AND user_id = $2 LIMIT $3";
-        assert_eq!(trace[0].sql, probe);
-        assert_eq!(trace[3].sql, probe);
+        assert_eq!(trace.len(), 5, "the pivot sync ran");
+        let script = vec![rows(json!([{ "saved": true }])), reserved(8), none(), none()];
+        assert!(!with_script(script, mark_mail_saved(USER, MAIL, false)).await.0.unwrap());
     }
+
 
     // A database fault is not reported as not-found
 

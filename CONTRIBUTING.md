@@ -91,7 +91,7 @@ Before committing, verify:
 ## Environment Variables
 
 Required for full functionality:
-- `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DATABASE` — PostgreSQL connection
+- `DATABASE_URL` — the database, `database://mail:<password>@<host>:5454` (required; see `.env.example` for its settings)
 - `SECRET` — Signs session cookies; the server refuses to boot without a private one
 - `EMAIL_DOMAIN` — The served zone: each account receives mail at `*@<username>.<EMAIL_DOMAIN>`
 

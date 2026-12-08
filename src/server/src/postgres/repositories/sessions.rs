@@ -1,12 +1,14 @@
 //! The `sessions` table and the session store built on it.
 
 use chrono::{DateTime, Utc};
+use hoie_database_client::{now, Bound, Delete, KeyRange, Query, PRIMARY};
 use serde_json::json;
 
 use crate::models::{RuntimeCookie, RuntimeSession, SignedUser, SsoSession};
 use crate::postgres::repositories::users::find_user_model_by_id;
-use crate::postgres::{pool, DbError, Param, Row};
-use crate::{js, logger, params};
+use crate::postgres::schema::{self, INDEX_SESSIONS_AUTH_SID, INDEX_SESSIONS_COOKIE_EXPIRES, INDEX_SESSIONS_USER};
+use crate::postgres::{pool, DbError, Executor, Param, Row};
+use crate::{js, logger};
 
 /// A row of `sessions`.
 #[derive(Debug, Clone)]
@@ -61,22 +63,21 @@ impl SessionModel {
 /// The row with this id, or `None`. A failed read is an error, so a store
 /// fault is never mistaken for a session that does not exist.
 pub async fn search_session(session_id: &str) -> Result<Option<SessionModel>, DbError> {
-    let result = pool()
-        .query("SELECT * FROM sessions WHERE session_id = $1 LIMIT $2", &params![session_id, 1])
-        .await?;
-    Ok(result.rows.first().map(SessionModel::from_row))
+    let sessions = schema::table("sessions");
+    let row = pool().first(Query::table("sessions").key(sessions.key([session_id])).limit(1)).await?;
+    Ok(row.as_ref().map(SessionModel::from_row))
 }
 
 /// What a `cookie_secure` or `cookie_same_site` column holds: JSON text, read
 /// with `JSON.parse`. NULL and the empty string are no value at all. Text
 /// that is not JSON is a fault of the store, and the request carrying that
-/// session fails.
-fn parse_cookie_json(column: &str, stored: Option<&str>) -> Result<Option<serde_json::Value>, DbError> {
+/// session fails with this message.
+fn parse_cookie_json(column: &str, stored: Option<&str>) -> Result<Option<serde_json::Value>, String> {
     match stored.filter(|text| !text.is_empty()) {
         None => Ok(None),
         Some(text) => js::json_parse(text)
             .map(Some)
-            .ok_or_else(|| DbError::new(format!("JSON Parse error: {column} holds {text:?}, which is not JSON"))),
+            .ok_or_else(|| format!("JSON Parse error: {column} holds {text:?}, which is not JSON")),
     }
 }
 
@@ -116,54 +117,51 @@ pub async fn update_session(session_id: &str, session: &RuntimeSession) -> Resul
     optional("cookie_secure", cookie.secure.as_ref().map(|secure| Param::from(js::json_stringify(secure))));
     optional("cookie_same_site", cookie.same_site.as_ref().map(|value| Param::from(js::json_stringify(value))));
 
-    let names: Vec<&str> = columns.iter().map(|(name, _)| *name).collect();
-    let placeholders: Vec<String> = (1..=columns.len()).map(|i| format!("${i}")).collect();
-    let mut updates: Vec<String> = names
-        .iter()
-        .filter(|name| **name != "session_id")
-        .map(|name| format!("{name} = EXCLUDED.{name}"))
-        .collect();
-    updates.push("updated = CURRENT_TIMESTAMP".to_string());
-    let sql = format!(
-        "INSERT INTO sessions (updated, {}) VALUES (CURRENT_TIMESTAMP, {}) ON CONFLICT (session_id) DO UPDATE SET {} RETURNING *",
-        names.join(", "),
-        placeholders.join(", "),
-        updates.join(", ")
-    );
-    let values: Vec<Param> = columns.into_iter().map(|(_, value)| value).collect();
-    pool().query(&sql, &values).await?;
+    let updates: Vec<&str> = columns.iter().map(|(name, _)| *name).filter(|name| *name != "session_id").collect();
+    let upsert = schema::table("sessions")
+        .insert(&columns)
+        .set("updated", now())
+        .on_conflict_update(PRIMARY)
+        .update_excluded(updates)
+        .update("updated", now());
+    pool().insert(upsert).await?;
     Ok(())
 }
 
 /// Returns whether a row was deleted.
 pub async fn delete_session(session_id: &str) -> Result<bool, DbError> {
-    let result = pool()
-        .query("DELETE FROM sessions WHERE session_id = $1 RETURNING session_id", &params![session_id])
-        .await?;
-    Ok(result.any())
+    let sessions = schema::table("sessions");
+    Ok(pool().delete(Delete::from("sessions").key(sessions.key([session_id]))).await?.any())
 }
 
-async fn delete_where(condition: &str, values: &[Param]) -> Result<u64, DbError> {
-    let sql = format!("DELETE FROM sessions WHERE {condition} RETURNING session_id");
-    Ok(pool().query(&sql, values).await?.row_count.unwrap_or(0))
+/// How many rows a delete removed.
+async fn delete_where(delete: Delete) -> Result<u64, DbError> {
+    Ok(pool().delete(delete).await?.row_count.unwrap_or(0))
 }
 
-/// Deletes every expired session and returns how many there were.
+/// Deletes every expired session and returns how many there were: those
+/// whose `cookie_expires` is at or before this process's clock. Rows
+/// without one are not in the index and stay.
 pub async fn purge_sessions() -> Result<u64, DbError> {
-    delete_where("cookie_expires IS NOT NULL AND cookie_expires <= $1", &params![js::now_iso()]).await
+    let sessions = schema::table("sessions");
+    let expired = KeyRange::new(Bound::Unbounded, Bound::included([sessions.val("cookie_expires", js::now_iso())]));
+    delete_where(Delete::from("sessions").index(INDEX_SESSIONS_COOKIE_EXPIRES, expired)).await
 }
 
 /// Deletes every session issued to a user, whichever credential minted it.
 pub async fn delete_sessions_for_user(user_id: &str) -> Result<u64, DbError> {
-    delete_where("session_user_id = $1", &params![user_id]).await
+    let sessions = schema::table("sessions");
+    delete_where(Delete::from("sessions").index(INDEX_SESSIONS_USER, KeyRange::eq([sessions.val("session_user_id", user_id)])))
+        .await
 }
 
 /// Deletes every session started through the single sign-on session `sid`.
 pub async fn delete_sessions_by_auth_sid(sid: &str) -> Result<u64, DbError> {
-    delete_where("auth_sid = $1", &params![sid]).await
+    let sessions = schema::table("sessions");
+    delete_where(Delete::from("sessions").index(INDEX_SESSIONS_AUTH_SID, KeyRange::eq([sessions.val("auth_sid", sid)]))).await
 }
 
-/// Persists HTTP sessions in PostgreSQL.
+/// Persists HTTP sessions in the database.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PostgresSessionStore;
 
@@ -190,7 +188,7 @@ impl PostgresSessionStore {
             return Ok(None);
         };
 
-        let expired = model.cookie_expires.map_or(true, |expires| expires < Utc::now());
+        let expired = model.cookie_expires.is_none_or(|expires| expires < Utc::now());
         if expired {
             let id = session_id.to_string();
             tokio::spawn(async move {
@@ -258,8 +256,8 @@ impl PostgresSessionStore {
             http_only: model.cookie_http_only,
             path: model.cookie_path,
             domain: model.cookie_domain,
-            secure: parse_cookie_json("cookie_secure", model.cookie_secure.as_deref())?,
-            same_site: parse_cookie_json("cookie_same_site", model.cookie_same_site.as_deref())?,
+            secure: parse_cookie_json("cookie_secure", model.cookie_secure.as_deref()).map_err(DbError::new)?,
+            same_site: parse_cookie_json("cookie_same_site", model.cookie_same_site.as_deref()).map_err(DbError::new)?,
         };
 
         let auth = match (model.auth_sid, model.auth_recheck_at) {

@@ -1,43 +1,36 @@
-//! Boot-time database work: wait for PostgreSQL, bring the schema to the
-//! state this code expects, and bring the domain rows up to date.
+//! Boot-time database work: check `DATABASE_URL`, wait for the database,
+//! bring the schema to what this code expects, and bring the domain rows up
+//! to date.
 
 use std::time::Duration;
 
 use anyhow::{bail, Result};
 use serde_json::json;
-use tokio_util::sync::CancellationToken;
 
-use super::maintenance::{run_boot_maintenance, MaintenanceResult, MaintenanceWork};
-use super::migration::{check_schema_at_target, run_migrations, write_schema_marker, MarkerKey};
+use super::migration::migrate;
+use super::pool::{configure_pool, pool};
 use super::repositories::domains::{backfill_account_domains, find_domain};
 use super::repositories::users::find_user_by_username;
-use super::schema::schema;
-use super::pool;
-use crate::alarm::send_alarm;
-use crate::util::{get_domain, with_timeout};
+use crate::util::get_domain;
 use crate::{env, logger};
 
-/// The app version the login route reports.
+/// The app version the login route reports. The web client clears its
+/// caches when it changes; it is not the schema's version.
 pub const VERSION: &str = "1";
 
-/// Ceiling on alarm delivery, so a wedged webhook cannot delay a stop.
-const MAINTENANCE_ALARM_TIMEOUT_MS: u64 = 5_000;
-
-pub async fn postgres_is_available() -> Result<()> {
+/// Waits for the database to answer: 30 tries, 2 seconds apart.
+pub async fn database_is_available() -> Result<()> {
     const MAX_RETRIES: u32 = 30;
     for attempt in 1..=MAX_RETRIES {
-        match pool().connect().await {
-            Ok(_) => {
-                logger::info("PostgreSQL connection established.", json!({}));
+        match pool().ping().await {
+            Ok(()) => {
+                logger::info("Database connection established.", json!({}));
                 return Ok(());
             }
             Err(error) => {
-                logger::info(
-                    format!("PostgreSQL connection attempt {attempt}/{MAX_RETRIES} failed: {error}"),
-                    json!({}),
-                );
+                logger::info(format!("Database connection attempt {attempt}/{MAX_RETRIES} failed: {error}"), json!({}));
                 if attempt == MAX_RETRIES {
-                    bail!("Failed to connect to PostgreSQL after maximum retries");
+                    bail!("Failed to connect to the database after maximum retries");
                 }
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
@@ -46,67 +39,27 @@ pub async fn postgres_is_available() -> Result<()> {
     unreachable!("the loop returns or bails")
 }
 
-async fn apply_schema() -> Result<()> {
-    let schema = schema();
-    for table in &schema.tables {
-        pool().query(&table.create_sql, &[]).await?;
+/// Refuses a missing or unusable `DATABASE_URL`, waits for the database,
+/// and creates the tables, columns and indexes it lacks.
+pub async fn initialize_database() -> Result<()> {
+    configure_pool()?;
+    logger::info("Database initialization started.", json!({}));
+    database_is_available().await?;
+    let migration = match migrate().await {
+        Ok(migration) => migration,
+        Err(error) => {
+            logger::error_with("Failed to bring the schema up to date", json!({}), &format!("{error:#}"));
+            return Err(error.context("Failed to set up the database tables."));
+        }
+    };
+    for line in &migration.added {
+        logger::info(format!("[Migration] {line}"), json!({}));
     }
-    // Before any index: new columns must exist before an index names them.
-    run_migrations(&schema.tables).await?;
-    for sql in &schema.search_vector_ddl {
-        pool().query(sql, &[]).await?;
+    for warning in &migration.warnings {
+        logger::warn(format!("[Migration] {warning}"), json!({}));
     }
-    // Written only after every statement above succeeded.
-    write_schema_marker(&schema.schema_hash, MarkerKey::Schema).await?;
-    Ok(())
-}
-
-/// Creates the tables, adds missing columns and installs the search trigger,
-/// unless the database already carries this code's schema hash.
-pub async fn initialize_postgres() -> Result<()> {
-    logger::info("PostgreSQL initialization started.", json!({}));
-    postgres_is_available().await?;
-
-    if check_schema_at_target(&schema().schema_hash, MarkerKey::Schema).await {
-        logger::info("[Fast-path] Schema already at target — skipping DDL.", json!({}));
-    } else if let Err(error) = apply_schema().await {
-        logger::error_with("Failed to create tables", json!({}), &error);
-        bail!("Failed to setup PostgreSQL tables.");
-    }
-
     logger::info("Database tables created/verified successfully.", json!({}));
     Ok(())
-}
-
-/// The row-count-scaled half of the boot DDL: index builds and the
-/// search-vector reindex. Not fatal and not awaited by the listeners; it
-/// carries its own marker so a steady-state boot skips it entirely.
-pub async fn boot_maintenance(cancel: CancellationToken) {
-    let schema = schema();
-    if check_schema_at_target(&schema.maintenance_hash, MarkerKey::Maintenance).await {
-        logger::info("[Maintenance] Already at target — skipping.", json!({}));
-        return;
-    }
-    let work = MaintenanceWork { indexes: schema.indexes.clone(), statements: schema.statements.clone() };
-    match run_boot_maintenance(&work, &cancel).await {
-        MaintenanceResult::Complete => {
-            if let Err(error) = write_schema_marker(&schema.maintenance_hash, MarkerKey::Maintenance).await {
-                logger::error_with("[Maintenance] Phase failed unexpectedly.", json!({}), &error);
-            }
-        }
-        // Another instance is doing the work, or shutdown cancelled it.
-        MaintenanceResult::Skipped => {}
-        MaintenanceResult::Incomplete => {
-            let message = "Boot maintenance did not complete — an index or the search-vector reindex \
-                           is outstanding. The maintenance marker is withheld, so the next boot retries.";
-            logger::warn(format!("[Maintenance] {message}"), json!({}));
-            with_timeout(
-                send_alarm("Boot Maintenance Incomplete", message, None),
-                MAINTENANCE_ALARM_TIMEOUT_MS,
-            )
-            .await;
-        }
-    }
 }
 
 /// Brings the domain rows to what this version expects, at every boot and

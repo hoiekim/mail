@@ -11,10 +11,9 @@ services:
     ports:
       - "3004:3004"
       - "25:2525"
-    links:
-      - postgres
     depends_on:
-      - postgres
+      database-setup:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "/app/healthcheck.sh"]
       interval: 30s
@@ -39,25 +38,31 @@ services:
     volumes:
       - attachments:/app/attachments
     environment:
-      - POSTGRES_HOST=postgres
-      - POSTGRES_PORT=5432
-      - POSTGRES_USER=postgres
-      - POSTGRES_PASSWORD=inbox
-      - POSTGRES_DATABASE=mail
+      - DATABASE_URL=database://mail:inbox@database:5454
       - SMTP_PORT=2525
 
-  postgres:
-    image: postgres:16-alpine
+  database:
+    image: hoie/database:0.1.5
     environment:
-      - POSTGRES_USER=postgres
-      - POSTGRES_PASSWORD=inbox
-      - POSTGRES_DB=mail
+      - DATABASE_ADMIN_PASSWORD=inbox_admin
     restart: always
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - database_data:/data
+
+  # Makes mail's database on the first start, and nothing after.
+  database-setup:
+    image: hoie/database:0.1.5
+    environment:
+      - DATABASE_HOST=database
+      - DATABASE_ADMIN_PASSWORD=inbox_admin
+      - DATABASE_PASSWORD=inbox
+    command: database create --if-not-exists mail
+    depends_on:
+      database:
+        condition: service_healthy
 
 volumes:
-  pgdata:
+  database_data:
     driver: local
   attachments:
     driver: local

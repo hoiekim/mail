@@ -17,10 +17,12 @@
 //! and the unified `Sent Messages`.
 //!
 //! ```ignore
-//! let filter = membership_condition(Some("Junk"), false, "m."); // " AND m.is_spam = TRUE"
+//! let filter = membership_expr(Some("Junk"), false, None); // is_spam = TRUE
 //! ```
 
-use super::domain_scope::{domains_array_literal, mail_in_domains_expression};
+use hoie_database_client::{all, col, Expr};
+
+use super::domain_scope::mail_in_domains;
 
 pub const INBOX_ACCOUNTS_PREFIX: &str = "INBOX/accounts/";
 
@@ -99,57 +101,38 @@ pub fn membership_filter(mailbox: Option<&str>, sent: bool) -> MembershipFilter 
     Vec::new()
 }
 
-/// The rule as a boolean SQL expression, `TRUE` for a box that filters
-/// nothing. `prefix` qualifies each column, such as `"m."`.
+/// The rule as a condition on `mails` rows, true for a box that filters
+/// nothing. Its columns are unqualified (`draft`, `is_spam`, …), so it reads
+/// the `mails` row in a query that joins `mails` with a table of none of
+/// those columns.
 ///
 /// With `domains`, the box additionally shows only the mail of those of the
-/// owner's domains (`mail_in_domains_expression`): an IMAP login scoped to one
-/// domain sees that domain's mail in every box. The names are validated and
-/// inlined, so the fragment stays free of placeholders and appends to any query.
-pub fn membership_expression(mailbox: Option<&str>, sent: bool, prefix: &str, domains: Option<&[String]>) -> String {
-    let mut terms: Vec<String> = membership_filter(mailbox, sent)
-        .into_iter()
-        .map(|(column, value)| format!("{prefix}{column} = {}", if value { "TRUE" } else { "FALSE" }))
-        .collect();
+/// owner's domains ([`mail_in_domains`]): an IMAP login scoped to one domain
+/// sees that domain's mail in every box.
+pub fn membership_expr(mailbox: Option<&str>, sent: bool, domains: Option<&[String]>) -> Expr {
+    let mut terms: Vec<Expr> =
+        membership_filter(mailbox, sent).into_iter().map(|(column, value)| col(column).eq(value)).collect();
     if let Some(domains) = domains {
-        terms.push(mail_in_domains_expression(&domains_array_literal(domains), prefix));
+        terms.push(mail_in_domains(domains));
     }
-    if terms.is_empty() {
-        "TRUE".to_string()
-    } else {
-        terms.join(" AND ")
-    }
-}
-
-/// The same rule as a suffix for an existing `WHERE`, empty when the box
-/// filters nothing so it appends cleanly to any clause.
-pub fn membership_condition(mailbox: Option<&str>, sent: bool, prefix: &str, domains: Option<&[String]>) -> String {
-    let expression = membership_expression(mailbox, sent, prefix, domains);
-    if expression == "TRUE" {
-        String::new()
-    } else {
-        format!(" AND {expression}")
-    }
+    all(terms)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The condition a box with these `(column, value)` terms reads by.
+    fn rule(terms: &[(&str, bool)]) -> Expr {
+        all(terms.iter().map(|&(column, value)| col(column).eq(value)))
+    }
+
     // utility views
 
     #[test]
     fn utility_views_select_their_rows_by_flag() {
-        assert_eq!(membership_expression(Some(DRAFTS_VIEW), false, "", None), "draft = TRUE");
-        assert_eq!(membership_expression(Some(JUNK_VIEW), false, "", None), "is_spam = TRUE");
-        assert_eq!(membership_condition(Some(DRAFTS_VIEW), false, "", None), " AND draft = TRUE");
-        assert_eq!(membership_condition(Some(JUNK_VIEW), false, "", None), " AND is_spam = TRUE");
-    }
-
-    #[test]
-    fn utility_views_qualify_the_column_with_the_callers_alias() {
-        assert_eq!(membership_expression(Some(DRAFTS_VIEW), false, "m.", None), "m.draft = TRUE");
-        assert_eq!(membership_condition(Some(JUNK_VIEW), false, "m.", None), " AND m.is_spam = TRUE");
+        assert_eq!(membership_expr(Some(DRAFTS_VIEW), false, None), rule(&[("draft", true)]));
+        assert_eq!(membership_expr(Some(JUNK_VIEW), false, None), rule(&[("is_spam", true)]));
     }
 
     #[test]
@@ -173,7 +156,7 @@ mod tests {
     fn utility_views_do_not_inherit_a_prototype_key_as_a_view_name() {
         assert!(!is_utility_view(Some("constructor")));
         assert!(!is_utility_view(Some("toString")));
-        assert_eq!(membership_expression(Some("constructor"), false, "", None), "TRUE");
+        assert_eq!(membership_expr(Some("constructor"), false, None), rule(&[]));
     }
 
     #[test]
@@ -181,25 +164,23 @@ mod tests {
         assert!(is_utility_view(Some("drafts")));
         assert!(is_utility_view(Some("JUNK")));
         assert!(uses_domain_uid_space(Some("drafts")));
-        assert_eq!(membership_expression(Some("drafts"), false, "", None), "draft = TRUE");
-        assert_eq!(membership_expression(Some("JUNK"), false, "", None), "is_spam = TRUE");
+        assert_eq!(membership_expr(Some("drafts"), false, None), rule(&[("draft", true)]));
+        assert_eq!(membership_expr(Some("JUNK"), false, None), rule(&[("is_spam", true)]));
     }
 
     // INBOX
 
     #[test]
     fn inbox_hides_spam_and_drafts() {
-        assert_eq!(membership_expression(None, false, "", None), "is_spam = FALSE AND draft = FALSE");
-        assert_eq!(
-            membership_expression(Some("INBOX/accounts/alice"), false, "m.", None),
-            "m.is_spam = FALSE AND m.draft = FALSE"
-        );
+        let inbox = rule(&[("is_spam", false), ("draft", false)]);
+        assert_eq!(membership_expr(None, false, None), inbox);
+        assert_eq!(membership_expr(Some("INBOX/accounts/alice"), false, None), inbox);
     }
 
     #[test]
     fn inbox_stops_at_the_accounts_prefix_boundary() {
-        assert_eq!(membership_expression(Some("INBOX/accounts"), false, "", None), "TRUE");
-        assert_eq!(membership_expression(Some("INBOX/accountsish"), false, "", None), "TRUE");
+        assert_eq!(membership_expr(Some("INBOX/accounts"), false, None), rule(&[]));
+        assert_eq!(membership_expr(Some("INBOX/accountsish"), false, None), rule(&[]));
     }
 
     #[test]
@@ -210,10 +191,24 @@ mod tests {
 
     #[test]
     fn inbox_leaves_sent_mail_and_user_created_boxes_unfiltered() {
-        assert_eq!(membership_expression(None, true, "", None), "TRUE");
-        assert_eq!(membership_expression(Some("Sent Messages/accounts/alice"), true, "", None), "TRUE");
-        assert_eq!(membership_expression(Some("Archive"), false, "", None), "TRUE");
-        assert_eq!(membership_condition(Some("Archive"), false, "", None), "");
+        assert_eq!(membership_expr(None, true, None), rule(&[]));
+        assert_eq!(membership_expr(Some("Sent Messages/accounts/alice"), true, None), rule(&[]));
+        assert_eq!(membership_expr(Some("Archive"), false, None), rule(&[]));
+    }
+
+    #[test]
+    fn a_login_scoped_to_domains_sees_only_their_mail_in_every_box() {
+        let domains = vec!["a.example".to_string()];
+        let scoped = |terms: &[(&str, bool)]| match rule(terms) {
+            Expr::And(mut parts) => {
+                parts.push(mail_in_domains(&domains));
+                Expr::And(parts)
+            }
+            other => panic!("not a conjunction: {other:?}"),
+        };
+        assert_eq!(membership_expr(Some(JUNK_VIEW), false, Some(&domains)), scoped(&[("is_spam", true)]));
+        assert_eq!(membership_expr(None, false, Some(&domains)), scoped(&[("is_spam", false), ("draft", false)]));
+        assert_eq!(membership_expr(Some("Archive"), false, Some(&domains)), scoped(&[]));
     }
 
     // the IMAP-side folder table agrees with the predicate

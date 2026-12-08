@@ -222,7 +222,7 @@ fn opt_json(record: &Record, column: &str) -> Option<Value> {
 }
 
 /// The type every field of a `mails` row must hold. `updated` and
-/// `search_vector` are part of the row though not of its JSON form.
+/// `thread_subject_key` are part of the row though not of its JSON form.
 pub const MAIL_TYPE_CHECKER: [(&str, FieldType); 40] = [
     ("mail_id", FieldType::String),
     ("user_id", FieldType::String),
@@ -266,7 +266,9 @@ pub const MAIL_TYPE_CHECKER: [(&str, FieldType); 40] = [
     ("in_reply_to", FieldType::OptionalNullableString),
     ("reference_ids", FieldType::OptionalNullableArray),
     ("updated", FieldType::NullableString),
-    ("search_vector", FieldType::NullableString),
+    // Optional as well: rows built in code don't carry it, and only subject
+    // threading reads it, from the database.
+    ("thread_subject_key", FieldType::OptionalNullableString),
 ];
 
 /// A row of `mails`. JSONB columns are kept as the documents they store;
@@ -313,7 +315,10 @@ pub struct MailModel {
     pub in_reply_to: Option<String>,
     pub reference_ids: Option<Value>,
     pub updated: Option<String>,
-    pub search_vector: Option<String>,
+    /// The digest of the normalized subject that subject threading finds
+    /// this mail by (`schema::thread_subject_key`). Every stored row has
+    /// one; `None` on a model built in code, or read without the column.
+    pub thread_subject_key: Option<String>,
 }
 
 impl MailModel {
@@ -370,11 +375,11 @@ impl MailModel {
             in_reply_to: opt_text(record, "in_reply_to"),
             reference_ids: opt_json(record, "reference_ids"),
             updated: opt_text(record, "updated"),
-            search_vector: opt_text(record, "search_vector"),
+            thread_subject_key: opt_text(record, "thread_subject_key"),
         })
     }
 
-    /// The row's JSON form: every column but `updated` and `search_vector`,
+    /// The row's JSON form: every column but `updated` and `thread_subject_key`,
     /// in declaration order.
     pub fn to_json(&self) -> Value {
         json!({
@@ -550,7 +555,7 @@ impl PartialMailModel {
 
     partial_accessors! {
         text: mail_id, user_id, message_id, subject, date, html, text, from_text, to_text, cc_text,
-            bcc_text, reply_to_text, in_reply_to, updated, search_vector;
+            bcc_text, reply_to_text, in_reply_to, updated, thread_subject_key;
         flag: read, saved, sent, deleted, draft, answered, expunged, is_spam;
         number: uid_domain, uid_mailbox, text_octets, html_octets, modseq, spam_score, rfc822_size,
             text_line_count, html_line_count;
@@ -691,7 +696,7 @@ mod tests {
             "text_line_count": null,
             "html_line_count": null,
             "updated": "2024-01-01T00:00:00+00:00",
-            "search_vector": null,
+            "thread_subject_key": null,
         });
         for (key, value) in overrides.as_object().expect("overrides is an object") {
             data[key] = value.clone();
@@ -871,8 +876,12 @@ mod tests {
     }
 
     #[test]
-    fn mail_json_leaves_out_search_vector() {
-        assert!(mail(json!({})).unwrap().to_json().get("search_vector").is_none());
+    fn mail_json_leaves_out_the_thread_subject_key() {
+        let key = crate::postgres::schema::thread_subject_key("Hello");
+        let model = mail(json!({ "thread_subject_key": key })).unwrap();
+        assert_eq!(model.thread_subject_key, Some(key));
+        assert!(model.to_json().get("thread_subject_key").is_none());
+        assert!(mail(json!({ "thread_subject_key": 1 })).is_err());
     }
 
     // PartialMailModel
@@ -980,5 +989,51 @@ mod tests {
         let data = mail_data(json!({}));
         let record = data.as_object().unwrap();
         assert_eq!(MailModel::from_record(record).unwrap(), MailModel::from_value(&data).unwrap());
+    }
+
+    /// A whole row as the database returns it, defaults and all, is a model,
+    /// and so is every field a partial row may select from it.
+    #[test]
+    fn a_whole_row_read_from_the_database_is_a_model() {
+        use hoie_database_client::Query;
+
+        use crate::postgres::pool::test_database;
+        use crate::postgres::{pool, schema, Executor, Param};
+
+        test_database::run(async {
+            if !test_database::ready().await {
+                return;
+            }
+            let users = schema::table("users");
+            let user = pool().first(users.insert(&[("username", "model-row-owner".into())]).returning(["user_id"])).await;
+            let user = user.unwrap().unwrap().text("user_id");
+            let mails = schema::table("mails");
+            let insert = mails
+                .insert(&[
+                    ("user_id", user.as_str().into()),
+                    ("message_id", "<model@example.com>".into()),
+                    ("subject", "Re: Hello".into()),
+                    ("thread_subject_key", schema::thread_subject_key("Re: Hello").into()),
+                    ("to_address", Param::json(&json!([{ "address": "a@example.com", "name": "" }]))),
+                    ("spam_reasons", Param::json(&json!(["SPAM_WORD"]))),
+                    ("reference_ids", Param::json(&json!(["<a@example.com>"]))),
+                ])
+                .returning(["mail_id"]);
+            let mail_id = pool().first(insert).await.unwrap().unwrap().text("mail_id");
+            let row = pool().first(Query::table("mails").key(mails.key([mail_id.as_str()]))).await.unwrap().unwrap();
+
+            let model = MailModel::from_row(&row).unwrap();
+            assert_eq!((model.mail_id.as_str(), model.user_id.as_str()), (mail_id.as_str(), user.as_str()));
+            assert_eq!(model.thread_subject_key, Some(schema::thread_subject_key("hello")));
+            assert_eq!(model.reference_ids, Some(json!(["<a@example.com>"])));
+            assert_eq!((model.modseq, model.uid_domain, model.read), (1, 0, false));
+            assert!(model.updated.is_some() && !model.date.is_empty());
+            let columns = schema::table("mails").columns();
+            assert_eq!(MAIL_TYPE_CHECKER.map(|(name, _)| name).to_vec(), columns);
+
+            let partial = PartialMailModel::from_row(&columns, &row).unwrap();
+            assert_eq!(partial.thread_subject_key(), model.thread_subject_key.as_deref());
+            assert_eq!(partial.subject(), Some("Re: Hello"));
+        })
     }
 }
