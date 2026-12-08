@@ -62,6 +62,13 @@ export interface AccountsGetResponse {
    * user's own.
    */
   shared: SharedDomainAccounts[];
+  /**
+   * The user's own unread mail, counted once per message. Summing the
+   * accounts' `unread_doc_count` counts a mail once per own address it names,
+   * so the app badge and the all-accounts totals read this instead. It is the
+   * count the new-mail push sends as its badge, from the same query.
+   */
+  unread_mail_count: number;
 }
 
 export interface SharedDomainAccounts {
