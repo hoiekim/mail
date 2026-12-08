@@ -1,10 +1,12 @@
 //! The session a request carries, persisted in PostgreSQL and keyed by a
 //! signed `connect.sid` cookie.
 //!
-//! Every request that arrives with a live session saves it again and gets
-//! the cookie back with a renewed expiry, so a session lasts seven days past
-//! its last use. A request without one gets neither a row nor a cookie until
-//! a route attaches a user.
+//! A session lasts seven days past its last use. A request that arrives with
+//! a live session slides that expiry once it lags a full window by
+//! [`SESSION_RENEW_INTERVAL_MS`], or by half the window when that is shorter,
+//! writing only the expiry and returning the cookie; otherwise an unchanged
+//! session writes nothing. A request without one gets neither a row nor a
+//! cookie until a route attaches a user.
 
 use base64::Engine;
 use chrono::{DateTime, Duration, Utc};
@@ -20,6 +22,9 @@ use crate::postgres::DbError;
 pub const SESSION_COOKIE_NAME: &str = "connect.sid";
 
 const SESSION_MAX_AGE_MS: i64 = 1000 * 60 * 60 * 24 * 7;
+
+/// How long a live session's expiry may lag a full window before a request slides it; at most half the window.
+pub const SESSION_RENEW_INTERVAL_MS: i64 = 1000 * 60 * 60;
 
 fn sign(value: &str, secret: &str) -> String {
     let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("HMAC takes a key of any length");
@@ -161,6 +166,22 @@ impl HttpSession {
         self.original_id != self.id || self.original_fingerprint != (self.user.clone(), self.auth.clone())
     }
 
+    fn max_age_ms(&self) -> i64 {
+        self.cookie.original_max_age.unwrap_or(SESSION_MAX_AGE_MS)
+    }
+
+    fn is_due_for_renewal(&self) -> bool {
+        let Some(expires) = self.cookie.expires else { return true };
+        let max_age = self.max_age_ms();
+        expires < Utc::now() + Duration::milliseconds(max_age - SESSION_RENEW_INTERVAL_MS.min(max_age / 2))
+    }
+
+    fn slide_expiry(&mut self) -> DateTime<Utc> {
+        let expires = Utc::now() + Duration::milliseconds(self.max_age_ms());
+        self.cookie.expires = Some(expires);
+        expires
+    }
+
     /// Deletes the stored session and continues under a new, empty one.
     pub async fn regenerate(&mut self) -> Result<(), DbError> {
         let previous = std::mem::replace(&mut self.id, generate_session_id());
@@ -189,14 +210,15 @@ impl HttpSession {
         if self.destroyed {
             return (None, None);
         }
-        let arrived_with_this_id = self.arrived_with_id.as_deref() == Some(self.id.as_str());
-        if !(arrived_with_this_id || self.is_modified()) {
+        let save_error = if self.is_modified() {
+            self.slide_expiry();
+            self.save().await.err()
+        } else if self.arrived_with_id.as_deref() == Some(self.id.as_str()) && self.is_due_for_renewal() {
+            let expires = self.slide_expiry();
+            self.store.touch(&self.id, expires).await.err()
+        } else {
             return (None, None);
-        }
-
-        let max_age = self.cookie.original_max_age.unwrap_or(SESSION_MAX_AGE_MS);
-        self.cookie.expires = Some(Utc::now() + Duration::milliseconds(max_age));
-        let save_error = self.save().await.err();
+        };
 
         if self.cookie.is_secure() && !secure_request {
             return (None, save_error);

@@ -745,10 +745,8 @@ describe("GET /api/auth/callback", () => {
       const started = await startSignIn(client);
       const done = await callback(client, { error: "access_denied", state: started.state });
       expect(done.headers.get("location")).toBe("/sign-in?sso_error=access_denied");
-      // The login cookie is deleted; the live session's cookie is renewed as on any request.
-      expect(done.setCookies).toHaveLength(2);
-      expect(done.setCookies[0]).toBe(CLEAR_LOGIN_COOKIE);
-      expect(done.setCookies[1]).toMatch(SESSION_COOKIE);
+      // The login cookie is deleted; the live session is not due for renewal.
+      expect(done.setCookies).toEqual([CLEAR_LOGIN_COOKIE]);
 
       const rows = await sessionRows(server);
       expect(rows.map((row) => [row.session_id, row.session_username, row.auth_sid])).toEqual([

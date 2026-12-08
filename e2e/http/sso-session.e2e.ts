@@ -136,8 +136,8 @@ describe("the ten-minute re-check of a single sign-on session", () => {
     expect(issuer.calls).toEqual([]);
   });
 
-  test("is made by whichever request comes first, whatever it asks for", async () => {
-    for (const path of ["/api/ping", "/", "/api/mails/accounts", "/api/auth/login", "/api/nowhere"]) {
+  test("is made by whichever /api request reads the session first, whatever it asks for", async () => {
+    for (const path of ["/api/mails/accounts", "/api/auth/login", "/api/nowhere"]) {
       await server.db.query("DELETE FROM sessions");
       const { client } = await signedIn(server, issuer);
       await makeRecheckDue(server);
@@ -146,6 +146,17 @@ describe("the ten-minute re-check of a single sign-on session", () => {
       expect({ path, calls: issuer.seen("/oauth/token").length }).toEqual({ path, calls: 1 });
       expect(await whoAmI(client)).toBe("alice");
     }
+  });
+
+  test("is not made by the ping or a request outside /api, which never read the session", async () => {
+    await server.db.query("DELETE FROM sessions");
+    const { client } = await signedIn(server, issuer);
+    await makeRecheckDue(server);
+    issuer.clearCalls();
+    for (const path of ["/api/ping", "/", "/some/client/route"]) await client.get(path);
+    expect(issuer.seen("/oauth/token")).toEqual([]);
+    expect(await whoAmI(client)).toBe("alice");
+    expect(issuer.seen("/oauth/token")).toHaveLength(1);
   });
 
   test("stores the refresh token the provider rotated to", async () => {

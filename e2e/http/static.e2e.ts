@@ -322,13 +322,20 @@ describe("files of the built client", () => {
     }
   });
 
-  test("renews a session cookie like any other response", async () => {
+  test("never reads or renews a session, even one due for renewal", async () => {
     const client = server.client();
     await client.login("admin", ADMIN_PASSWORD);
+    const id = sessionIdOf(client);
+    const due = "UPDATE sessions SET cookie_expires = NOW() + INTERVAL '1 hour' WHERE session_id = $1 RETURNING cookie_expires";
+    const [{ cookie_expires: before }] = await server.db.query(due, [id]);
     const page = await client.get("/");
     expect(page.status).toBe(200);
-    expect(page.setCookies).toHaveLength(1);
-    expect(sessionIdOfValue(parseSetCookie(page.setCookies[0]!).value)).toBe(sessionIdOf(client));
+    expect(page.setCookies).toEqual([]);
+    const [{ cookie_expires: after }] = await server.db.query("SELECT cookie_expires FROM sessions WHERE session_id = $1", [id]);
+    expect(after).toEqual(before);
+    // The next /api request is the one that renews it.
+    const api = await client.get("/api/users/login");
+    expect(sessionIdOfValue(parseSetCookie(api.setCookies[0]!).value)).toBe(id);
   });
 });
 

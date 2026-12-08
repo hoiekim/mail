@@ -222,8 +222,8 @@ describe("GET /api/auth/login", () => {
     const result = await client.get("/api/auth/login?returnTo=%2Fmail");
     expect(result.status).toBe(302);
     expect(new URL(result.headers.get("location")!).origin).toBe(ISSUER);
-    // The login cookie, then the session cookie every request of a live session renews.
-    expect(result.setCookies.map((cookie) => cookie.split("=")[0])).toEqual([LOGIN_COOKIE, "connect.sid"]);
+    // Only the login cookie: the live session is not due for renewal.
+    expect(result.setCookies.map((cookie) => cookie.split("=")[0])).toEqual([LOGIN_COOKIE]);
 
     const rows = await server.db.query("SELECT session_id, session_username, auth_sid FROM sessions");
     expect(rows).toEqual([{ session_id: before!.session_id, session_username: "admin", auth_sid: null }]);
