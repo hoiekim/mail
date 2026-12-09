@@ -104,6 +104,7 @@ pub async fn delete_mailbox(tag: &str, mailbox: &str, store: &Store, session: &I
             session.write(&format!("{tag} NO [CANNOT] Cannot delete system mailbox\r\n"));
         }
         Ok(DeleteMailboxResult::Deleted) => {
+            store.forget_recent_listing();
             logger::info("Mailbox deleted", json!({ "component": "imap", "mailbox": clean_name }));
             session.write(&format!("{tag} OK DELETE completed\r\n"));
         }
@@ -158,6 +159,7 @@ pub async fn rename_mailbox(tag: &str, old_name: &str, new_name: &str, store: &S
             session.write(&format!("{tag} NO [ALREADYEXISTS] Target mailbox already exists\r\n"));
         }
         Ok(RenameMailboxResult::Renamed) => {
+            store.forget_recent_listing();
             logger::info("Mailbox renamed", json!({ "component": "imap", "from": clean_old, "to": clean_new }));
             session.write(&format!("{tag} OK RENAME completed\r\n"));
         }
@@ -217,7 +219,9 @@ async fn status_of(
     store: &Store,
     session: &ImapSession,
 ) -> anyhow::Result<()> {
-    if !store.mailbox_exists(mailbox).await? {
+    // A polling client sends STATUS for every mailbox it knows, one after
+    // another: the listing that answers the first answers the rest.
+    if !store.mailbox_exists_recently_listed(mailbox).await? {
         session.write(&format!("{tag} NO Mailbox does not exist\r\n"));
         return Ok(());
     }

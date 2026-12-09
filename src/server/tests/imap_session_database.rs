@@ -1,7 +1,7 @@
 //! The IMAP mailbox and message commands against a real PostgreSQL, spoken
-//! over the wire to `serve_connection`: mailbox existence, a transient fault,
-//! a failed SELECT read, UIDNEXT, INBOX casing, the mailbox limits and the
-//! message commands.
+//! over the wire to `serve_connection`: mailbox existence, STATUS after the
+//! mailboxes change, a transient fault, a failed SELECT read, UIDNEXT, INBOX
+//! casing, the mailbox limits and the message commands.
 //!
 //! The store is the real one, and a backend fault is a table renamed away for
 //! the one command that must meet it.
@@ -232,6 +232,36 @@ async fn mailbox_existence() {
     assert_eq!(lines[0], "* STATUS \"a\\\"b\\\\\" (MESSAGES 0)\r\n");
 }
 
+/// STATUS answers a sweep from one listing, and the session's own DELETE and
+/// RENAME are seen at once.
+async fn status_after_changes() {
+    let mut client = Client::signed_in("statuschanges").await;
+    for name in ["Gone", "Before"] {
+        assert_eq!(client.answer(&format!("CREATE {name}")).await, "OK CREATE completed\r\n");
+    }
+    for name in ["Gone", "Before", "INBOX"] {
+        assert_eq!(client.answer(&format!("STATUS {name} (MESSAGES)")).await, "OK STATUS completed\r\n", "{name}");
+    }
+
+    assert_eq!(client.answer("DELETE Gone").await, "OK DELETE completed\r\n");
+    assert_eq!(client.exchange("STATUS Gone (MESSAGES)").await, ["NO Mailbox does not exist\r\n"]);
+
+    assert_eq!(client.answer("RENAME Before After").await, "OK RENAME completed\r\n");
+    assert_eq!(client.exchange("STATUS Before (MESSAGES)").await, ["NO Mailbox does not exist\r\n"]);
+    assert_eq!(
+        client.exchange("STATUS After (MESSAGES)").await,
+        ["* STATUS \"After\" (MESSAGES 0)\r\n", "OK STATUS completed\r\n"]
+    );
+
+    // A box another session creates after this one listed is found.
+    let mut other = Client::signed_in("statuschanges").await;
+    assert_eq!(other.answer("CREATE Later").await, "OK CREATE completed\r\n");
+    assert_eq!(
+        client.exchange("STATUS Later (MESSAGES)").await,
+        ["* STATUS \"Later\" (MESSAGES 0)\r\n", "OK STATUS completed\r\n"]
+    );
+}
+
 /// SELECT and STATUS canonicalize INBOX.
 async fn inbox_case() {
     let mut client = Client::signed_in("casing").await;
@@ -458,10 +488,13 @@ async fn message_commands() {
 }
 
 async fn scenario() {
-    for username in ["existence", "casing", "uidnext", "failedread", "transient", "messages", "limits-other"] {
+    for username in
+        ["existence", "statuschanges", "casing", "uidnext", "failedread", "transient", "messages", "limits-other"]
+    {
         new_user(username).await;
     }
     mailbox_existence().await;
+    status_after_changes().await;
     inbox_case().await;
     uidnext().await;
     select_failed_read().await;

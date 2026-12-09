@@ -19,10 +19,13 @@
 //! theirs, because their callers must not mistake a fault for an answer.
 
 use std::collections::HashSet;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use anyhow::Result;
 use futures_util::future::{BoxFuture, FutureExt};
 use serde_json::{json, Map, Value};
+use tokio::time::Instant;
 
 use crate::imap::types::{FetchMailInput, MailAddress, MailUid as FetchMailUid, SearchCriterion};
 use crate::imap::util::{
@@ -471,17 +474,66 @@ impl StoreScope {
     }
 }
 
+/// How long STATUS takes a mailbox it found in a listing to still exist.
+///
+/// A client that polls with STATUS asks once per mailbox, every mailbox in a
+/// row, and an account with mail for hundreds of addresses has hundreds of
+/// account boxes. The listing behind an existence check reads every mail the
+/// user has, because the account boxes are derived from their addresses, so
+/// a fresh listing per STATUS turns one poll into hundreds of full reads.
+pub const STATUS_LISTING_TTL: Duration = Duration::from_secs(30);
+
+/// The mailbox names of the session's last successful listing, and when it
+/// was read. Shared by every clone of the session's store, so the commands of
+/// one session see what an earlier one listed.
+#[derive(Clone, Default)]
+struct RecentListing(Arc<Mutex<Option<ReadListing>>>);
+
+/// A listing's mailbox names, and when it was read.
+type ReadListing = (Instant, Arc<HashSet<String>>);
+
+impl RecentListing {
+    fn lock(&self) -> MutexGuard<'_, Option<ReadListing>> {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn remember(&self, names: impl IntoIterator<Item = String>) {
+        *self.lock() = Some((Instant::now(), Arc::new(names.into_iter().collect())));
+    }
+
+    fn forget(&self) {
+        *self.lock() = None;
+    }
+
+    /// Whether `mailbox` was in a listing read less than
+    /// [`STATUS_LISTING_TTL`] ago.
+    fn lists(&self, mailbox: &str) -> bool {
+        match &*self.lock() {
+            Some((read_at, names)) => read_at.elapsed() < STATUS_LISTING_TTL && names.contains(mailbox),
+            None => false,
+        }
+    }
+}
+
+impl std::fmt::Debug for RecentListing {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names = self.lock().as_ref().map(|(_, names)| names.len());
+        formatter.debug_struct("RecentListing").field("names", &names).finish()
+    }
+}
+
 /// One user's mailboxes and messages.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Store {
     user: SignedUser,
     scope: StoreScope,
+    recent_listing: RecentListing,
 }
 
 impl Store {
     /// `user` is the account whose rows the session reads: the owner of its mail.
     pub fn new(user: SignedUser, scope: StoreScope) -> Store {
-        Store { user, scope }
+        Store { user, scope, recent_listing: RecentListing::default() }
     }
 
     /// The user this store belongs to.
@@ -584,6 +636,7 @@ impl Store {
                 mailboxes.push(MailboxEntry { name: mailbox.name, subscribed: mailbox.subscribed });
             }
         }
+        self.recent_listing.remember(mailboxes.iter().map(|entry| entry.name.clone()));
         Ok(mailboxes)
     }
 
@@ -629,6 +682,29 @@ impl Store {
             return Ok(true);
         }
         Ok(self.list_mailboxes_or_throw().await?.iter().any(|name| name == mailbox))
+    }
+
+    /// [`Store::mailbox_exists`] for STATUS, which a polling client sends
+    /// for every mailbox in turn: a name the session listed less than
+    /// [`STATUS_LISTING_TTL`] ago exists without a new listing. Any other
+    /// name is checked against a fresh one, so a box created since is never
+    /// reported missing; one deleted elsewhere since is answered for, with
+    /// what its counts read now, until the listing ages out.
+    ///
+    /// Only STATUS may take this answer: it reads the box and changes
+    /// nothing. A command that writes to the box checks with
+    /// `mailbox_exists`.
+    pub async fn mailbox_exists_recently_listed(&self, mailbox: &str) -> Result<bool> {
+        if is_inbox(mailbox) || self.recent_listing.lists(mailbox) {
+            return Ok(true);
+        }
+        self.mailbox_exists(mailbox).await
+    }
+
+    /// Drops the listing STATUS trusts, after this session deleted or
+    /// renamed a mailbox, so the old name is not answered for.
+    pub fn forget_recent_listing(&self) {
+        self.recent_listing.forget();
     }
 
     /// The message and unread counts of a mailbox.
@@ -1593,6 +1669,118 @@ mod tests {
         assert!(exists.is_err());
     }
 
+    // Store::mailbox_exists_recently_listed — the STATUS check, reusing the
+    // session's last listing
+
+    #[tokio::test]
+    async fn status_answers_a_listed_mailbox_from_the_recent_listing() {
+        let store = store();
+        let (exists, trace) = with_script(listing(), store.mailbox_exists_recently_listed("Archive")).await;
+        assert!(exists.unwrap());
+        assert_eq!(trace.len(), 3);
+        // An empty script fails the test on any statement: the rest of a
+        // sweep reads no listing.
+        for name in ["Archive", "Drafts", "Sent Messages/accounts/me", "inbox"] {
+            let (exists, trace) = with_script(vec![], store.mailbox_exists_recently_listed(name)).await;
+            assert!(exists.unwrap(), "{name}");
+            assert!(trace.is_empty(), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn status_reuses_the_listing_list_and_lsub_read() {
+        let store = store();
+        with_script(listing(), store.list_mailboxes()).await;
+        let (exists, trace) = with_script(vec![], store.mailbox_exists_recently_listed("Archive")).await;
+        assert!(exists.unwrap());
+        assert!(trace.is_empty());
+
+        let store = store_of("alice");
+        with_script(listing(), store.list_mailbox_entries()).await;
+        let (exists, trace) = with_script(vec![], store.mailbox_exists_recently_listed("Archive")).await;
+        assert!(exists.unwrap());
+        assert!(trace.is_empty());
+    }
+
+    #[tokio::test]
+    async fn every_clone_of_the_session_store_shares_the_listing() {
+        let store = store();
+        with_script(listing(), store.clone().list_mailboxes()).await;
+        let (exists, trace) = with_script(vec![], store.clone().mailbox_exists_recently_listed("Archive")).await;
+        assert!(exists.unwrap());
+        assert!(trace.is_empty());
+    }
+
+    #[tokio::test]
+    async fn status_lists_afresh_for_a_name_the_recent_listing_lacks() {
+        let store = store();
+        with_script(listing(), store.list_mailboxes()).await;
+        // Not there, nor in a fresh listing: still missing.
+        let (exists, trace) = with_script(listing(), store.mailbox_exists_recently_listed("GarbageBox")).await;
+        assert!(!exists.unwrap());
+        assert_eq!(trace.len(), 3);
+        // Created since the listing: found, never reported missing.
+        let boxes = json!([mailbox_row("Archive", true), mailbox_row("Projects", true)]);
+        let created = vec![no_rows(), no_rows(), rows(boxes)];
+        let (exists, trace) = with_script(created, store.mailbox_exists_recently_listed("Projects")).await;
+        assert!(exists.unwrap());
+        assert_eq!(trace.len(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn status_lists_afresh_once_the_listing_ages_out() {
+        let store = store();
+        with_script(listing(), store.list_mailboxes()).await;
+        tokio::time::advance(STATUS_LISTING_TTL - Duration::from_millis(1)).await;
+        let (exists, trace) = with_script(vec![], store.mailbox_exists_recently_listed("Archive")).await;
+        assert!(exists.unwrap());
+        assert!(trace.is_empty());
+
+        tokio::time::advance(Duration::from_millis(1)).await;
+        // Archive is gone from the fresh listing, and STATUS says so.
+        let gone = vec![no_rows(), addresses(&["me@alice.example"]), no_rows()];
+        let (exists, trace) = with_script(gone, store.mailbox_exists_recently_listed("Archive")).await;
+        assert!(!exists.unwrap());
+        assert_eq!(trace.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_forgotten_listing_is_read_again() {
+        let store = store();
+        with_script(listing(), store.list_mailboxes()).await;
+        store.forget_recent_listing();
+        let gone = vec![no_rows(), addresses(&["me@alice.example"]), no_rows()];
+        let (exists, trace) = with_script(gone, store.mailbox_exists_recently_listed("Archive")).await;
+        assert!(!exists.unwrap());
+        assert_eq!(trace.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_failed_listing_is_not_kept() {
+        let store = store();
+        // LIST answers its INBOX-only fallback, which STATUS must not trust.
+        let (boxes, _) = with_script(vec![no_rows(), no_rows(), fault("08006")], store.list_mailboxes()).await;
+        assert_eq!(boxes, ["INBOX"]);
+        let (exists, trace) = with_script(listing(), store.mailbox_exists_recently_listed("Archive")).await;
+        assert!(exists.unwrap());
+        assert_eq!(trace.len(), 3);
+        // A fault on the fresh read is still a fault, not "does not exist".
+        let store = store_of("alice");
+        let failing = vec![no_rows(), no_rows(), fault("08006")];
+        let (exists, _) = with_script(failing, store.mailbox_exists_recently_listed("Archive")).await;
+        assert!(exists.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_commands_that_write_still_check_a_fresh_listing() {
+        let store = store();
+        with_script(listing(), store.list_mailboxes()).await;
+        let gone = vec![no_rows(), addresses(&["me@alice.example"]), no_rows()];
+        let (exists, trace) = with_script(gone, store.mailbox_exists("Archive")).await;
+        assert!(!exists.unwrap());
+        assert_eq!(trace.len(), 3);
+    }
+
     #[tokio::test]
     async fn list_still_falls_back_to_inbox_on_a_backend_failure() {
         let (boxes, _) = with_script(vec![no_rows(), no_rows(), fault("08006")], store().list_mailboxes()).await;
@@ -1640,6 +1828,7 @@ mod tests {
         sendable(store.list_mailboxes());
         sendable(store.list_mailbox_entries());
         sendable(store.mailbox_exists("INBOX"));
+        sendable(store.mailbox_exists_recently_listed("INBOX"));
         sendable(store.count_messages("INBOX"));
         sendable(store.get_uid_next("INBOX"));
         sendable(store.get_all_uids("INBOX"));
