@@ -274,6 +274,10 @@ fn filter_key_values(table: &TableSchema, column: &str, filter: &Filter) -> Opti
     }
 }
 
+/// The filters that give key values, by position and column, and the key
+/// values by column, as [`bound_rows`] takes them.
+type BoundFilters<'a> = (Vec<(usize, &'a str)>, Vec<(&'a str, KeyValues)>);
+
 /// The positions of the filters a read through `bound` consumed: for each
 /// column it binds, the first filter that gave the column its key values,
 /// which is the one [`bound_rows`] read. Any other filter on the column still
@@ -316,7 +320,7 @@ fn filter_condition(table: &TableSchema, column: &str, filter: &Filter) -> DbRes
 /// The rows a mutation's filters match: the way in they bind, and a filter
 /// for the rest.
 fn mutation_rows(table: &TableSchema, filters: &[(&str, Filter)]) -> DbResult<Query> {
-    let (positions, bound): (Vec<(usize, &str)>, Vec<(&str, KeyValues)>) = filters
+    let (positions, bound): BoundFilters = filters
         .iter()
         .enumerate()
         .filter_map(|(position, (column, filter))| {
@@ -353,7 +357,7 @@ impl<T: Into<Param>> From<T> for SelectFilter {
 /// The rows of `table` matching the select filters: the way in their
 /// equalities bind, and a filter for the rest.
 fn select_rows(table: &TableSchema, filters: &[(&str, SelectFilter)]) -> Query {
-    let (positions, bound): (Vec<(usize, &str)>, Vec<(&str, KeyValues)>) = filters
+    let (positions, bound): BoundFilters = filters
         .iter()
         .enumerate()
         .filter_map(|(position, (column, filter))| match filter {
