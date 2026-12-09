@@ -501,7 +501,13 @@ async fn into_wire(request: &WireRequest<'_>, mut response: Response) -> hyper::
                     Err(error) => {
                         // The file vanished between the stat and the open.
                         logger::error_with("Unhandled HTTP server error", json!({}), &error);
-                        crate::alarm::spawn_alarm("Unhandled HTTP Server Error", format!("**Error:** {error}"));
+                        crate::alarm::Alarm::error(
+                            "http.server_error",
+                            "Unhandled HTTP Server Error",
+                            format!("**Error:** {error}"),
+                        )
+                        .detail(error.to_string())
+                        .spawn();
                         let fallback = text("Internal server error", 500);
                         let Body::Bytes(bytes) = fallback.body else { unreachable!("text bodies are bytes") };
                         status = 500;

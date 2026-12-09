@@ -18,7 +18,7 @@ use self::route::{dispatch, mounted_path, Route};
 use super::rate_limit::{get_client_ip, mailgun_events_limiter};
 use super::request::{HttpError, HttpRequest};
 use super::respond::{json, Response};
-use crate::alarm::spawn_alarm;
+use crate::alarm::Alarm;
 use crate::{js, logger};
 
 fn log_request(req: &HttpRequest, url: &str) {
@@ -116,10 +116,14 @@ pub async fn handle_api(req: &mut HttpRequest, path: &str) -> anyhow::Result<Res
         Err(error) if error.is::<HttpError>() => Err(error),
         Err(error) => {
             eprintln!("Unhandled route error: {error}");
-            spawn_alarm(
+            let trace = js::utf16_truncate(&format!("{error:?}"), 1000);
+            Alarm::error(
+                "http.unhandled_route_error",
                 "Unhandled Route Error",
-                format!("**Message:** {error}\n```\n{}\n```", js::utf16_truncate(&format!("{error:?}"), 1000)),
-            );
+                format!("**Message:** {error}\n```\n{trace}\n```"),
+            )
+            .detail(trace)
+            .spawn();
             Ok(json(&json!({ "status": "error", "message": "Internal server error" }), 500))
         }
     }

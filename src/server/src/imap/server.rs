@@ -18,7 +18,7 @@ use super::handler::serve_connection;
 use super::idle_manager::idle_manager;
 use super::session_registry::shutdown_imap_sessions;
 use super::socket::BoxedStream;
-use crate::alarm::spawn_alarm_keyed;
+use crate::alarm::Alarm;
 use crate::proxy_protocol::{is_proxy_protocol_enabled, read_proxy_header, unmapped, Peer, Prefixed};
 use crate::tls::{get_tls_credentials, Preference, TlsAcceptor, TlsCredentials};
 use crate::{env, js, logger};
@@ -217,13 +217,18 @@ pub async fn initialize_imap() -> Result<ImapServers> {
                 "IMAP: SSL certificate files not readable — TLS server not started",
                 json!({ "component": "imap", "cert": cert, "key": key }),
             );
-            spawn_alarm_keyed(
+            let problem = "IMAP is configured for TLS but cannot read its certificate, and is serving cleartext only.";
+            Alarm::error(
+                "tls.certificate_unreadable",
                 "TLS certificate not readable",
-                format!(
-                    "IMAP is configured for TLS but cannot read its certificate, and is serving cleartext only.\n**cert:** {cert}\n**key:** {key}"
-                ),
-                "tls-cert-unreadable-imap",
-            );
+                format!("{problem}\n**cert:** {cert}\n**key:** {key}"),
+            )
+            .key("tls-cert-unreadable-imap")
+            .detail(problem)
+            .field("protocol", "imap")
+            .field("cert_path", cert.as_str())
+            .field("key_path", key.as_str())
+            .spawn();
         }
         TlsCredentials::Available { .. } => {
             // A pair that is there but is not a key pair stops the start.

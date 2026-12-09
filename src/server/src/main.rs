@@ -5,7 +5,7 @@ use std::time::Duration;
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-use mail_server::alarm::send_alarm;
+use mail_server::alarm::{Alarm, MONITOR_PUSH_LIMIT};
 use mail_server::postgres::initialize::{
     boot_maintenance, initialize_domains, initialize_postgres,
 };
@@ -13,8 +13,9 @@ use mail_server::postgres::pool;
 use mail_server::{http, push, smtp};
 use tokio_util::sync::CancellationToken;
 
-/// Ceiling on the startup-failure alarm, so a wedged webhook cannot hold the exit.
-const CRASH_ALARM_TIMEOUT: Duration = Duration::from_secs(5);
+/// Ceiling on the startup-failure alarm, so a wedged monitor or webhook cannot
+/// hold the exit: the monitor push with its retry, then 5 s for the webhook.
+const CRASH_ALARM_TIMEOUT: Duration = Duration::from_secs(MONITOR_PUSH_LIMIT.as_secs() + 5);
 
 async fn start() -> anyhow::Result<()> {
     // Settings only: a misconfiguration stops the start here, before anything
@@ -104,8 +105,10 @@ fn serve() {
             Ok(()) => 0,
             Err(error) => {
                 eprintln!("Fatal error during startup: {error}");
-                let detail = format!("**Message:** {error}\n```\n{error:?}\n```");
-                let _ = tokio::time::timeout(CRASH_ALARM_TIMEOUT, send_alarm("Startup Failed", &detail, None)).await;
+                let trace = format!("{error:?}");
+                let description = format!("**Message:** {error}\n```\n{trace}\n```");
+                let alarm = Alarm::error("startup.failed", "Startup Failed", description).detail(trace);
+                let _ = tokio::time::timeout(CRASH_ALARM_TIMEOUT, alarm.send()).await;
                 1
             }
         }

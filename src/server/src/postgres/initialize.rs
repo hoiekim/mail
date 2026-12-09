@@ -13,15 +13,16 @@ use super::repositories::domains::{backfill_account_domains, find_domain};
 use super::repositories::users::find_user_by_username;
 use super::schema::schema;
 use super::pool;
-use crate::alarm::send_alarm;
+use crate::alarm::{Alarm, MONITOR_PUSH_LIMIT};
 use crate::util::{get_domain, with_timeout};
 use crate::{env, logger};
 
 /// The app version the login route reports.
 pub const VERSION: &str = "1";
 
-/// Ceiling on alarm delivery, so a wedged webhook cannot delay a stop.
-const MAINTENANCE_ALARM_TIMEOUT_MS: u64 = 5_000;
+/// Ceiling on alarm delivery, so a wedged monitor or webhook cannot delay a
+/// stop: the monitor push with its retry, then 5 s for the webhook.
+const MAINTENANCE_ALARM_TIMEOUT_MS: u64 = MONITOR_PUSH_LIMIT.as_millis() as u64 + 5_000;
 
 pub async fn postgres_is_available() -> Result<()> {
     const MAX_RETRIES: u32 = 30;
@@ -101,7 +102,7 @@ pub async fn boot_maintenance(cancel: CancellationToken) {
                            is outstanding. The maintenance marker is withheld, so the next boot retries.";
             logger::warn(format!("[Maintenance] {message}"), json!({}));
             with_timeout(
-                send_alarm("Boot Maintenance Incomplete", message, None),
+                Alarm::warning("maintenance.incomplete", "Boot Maintenance Incomplete", message).detail(message).send(),
                 MAINTENANCE_ALARM_TIMEOUT_MS,
             )
             .await;

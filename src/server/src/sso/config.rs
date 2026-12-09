@@ -7,6 +7,7 @@ use url::Url;
 
 use crate::auth_client::js_trim;
 use crate::env;
+use crate::util::is_http_url;
 
 /// The environment single sign-on is configured from.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -77,10 +78,6 @@ impl fmt::Display for SsoConfigError {
 }
 
 impl std::error::Error for SsoConfigError {}
-
-fn is_http_url(value: &str) -> bool {
-    Url::parse(value).is_ok_and(|url| matches!(url.scheme(), "https" | "http"))
-}
 
 /// The value trimmed, or `None` when it is unset or nothing but white space.
 fn trimmed(value: &Option<String>) -> Option<&str> {

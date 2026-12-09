@@ -5,7 +5,7 @@ use serde_json::json;
 
 use super::request::HttpError;
 use super::respond::{json, text, Response};
-use crate::alarm::spawn_alarm;
+use crate::alarm::Alarm;
 use crate::logger;
 
 fn is_api_path(path: &str) -> bool {
@@ -50,10 +50,15 @@ pub fn report_middleware_error(error: &anyhow::Error, req: &FailedRequest<'_>) {
         json!({ "method": req.method, "path": req.path, "session_id": req.session_id }),
         error,
     );
-    spawn_alarm(
+    Alarm::error(
+        "http.middleware_error",
         "Unhandled Middleware Error",
         format!("**Request:** {} {}\n**Error:** {error}", req.method, req.path),
-    );
+    )
+    .detail(error.to_string())
+    .field("method", req.method)
+    .field("path", req.path)
+    .spawn();
 }
 
 /// Reports the fault and answers it. A client error keeps its 4xx; anything

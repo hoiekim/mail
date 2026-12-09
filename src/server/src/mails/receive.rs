@@ -19,7 +19,7 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 
 use super::util::{get_attachment_file_path, get_attachment_id, get_text, ATTACHMENT_FOLDER};
-use crate::alarm::spawn_alarm;
+use crate::alarm::Alarm;
 use crate::imap::util::{account_to_box, account_to_sent_box};
 use crate::mime::address::{OneOrMany, ParsedAddress, ParsedAddressValue};
 use crate::mime::parser::ParsedMessage;
@@ -399,8 +399,12 @@ pub async fn save_mail(
         Ok(saved) => Ok(saved),
         Err(error) => {
             logger::error_with("Error saving mail", json!({}), &error);
-            let title = if mail.sent { "Mail Send Save Failed" } else { "Mail Receive Failed" };
-            spawn_alarm(title, format!("**Error:** {error}"));
+            let (kind, title) = if mail.sent {
+                ("send.save_failed", "Mail Send Save Failed")
+            } else {
+                ("receive.failed", "Mail Receive Failed")
+            };
+            Alarm::error(kind, title, format!("**Error:** {error}")).detail(error.to_string()).spawn();
             if let Err(dump_error) = dump_failed_mail(mail, &error) {
                 logger::warn_with("Failed to persist mail error dump", json!({}), &dump_error);
             }

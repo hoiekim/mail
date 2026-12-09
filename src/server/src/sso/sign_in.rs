@@ -4,6 +4,7 @@
 
 use serde_json::json;
 
+use crate::alarm::Alarm;
 use crate::auth_client::{AuthError, LoginErrorCode, StartLoginOptions};
 use crate::models::{SignedUser, SsoSession};
 use crate::sso::accounts::{
@@ -12,7 +13,7 @@ use crate::sso::accounts::{
 };
 use crate::sso::session::sso_session_fields;
 use crate::sso::Sso;
-use crate::{alarm, js, logger};
+use crate::{js, logger};
 
 /// Why a single sign-on did not complete, as the sign-in page reads it from
 /// `?sso_error=`. A short code, never a provider message or a token.
@@ -103,7 +104,9 @@ pub async fn start_sign_in(sso: &Sso, return_to: Option<&str>) -> SignInRedirect
                 logger::warn("Could not start a single sign-on", json!({ "component": "sso", "reason": reason }));
             } else {
                 logger::error_with("Starting a single sign-on failed", json!({ "component": "sso" }), &error);
-                alarm::spawn_alarm("Single sign-on failed", format!("**Error:** {reason}"));
+                Alarm::error("sso.start_failed", "Single sign-on failed", format!("**Error:** {reason}"))
+                    .detail(reason.as_str())
+                    .spawn();
             }
             SignInRedirect { location: sign_in_path_for(code), cookies: Vec::new() }
         }
@@ -149,7 +152,9 @@ pub fn sign_in_failure(error: &anyhow::Error) -> SignInRedirect {
     let code = sso_error_code_of(error);
     if code == SsoErrorCode::Failed {
         logger::error_with("Single sign-on failed", json!({ "component": "sso" }), error);
-        alarm::spawn_alarm("Single sign-on failed", format!("**Error:** {error}"));
+        Alarm::error("sso.callback_failed", "Single sign-on failed", format!("**Error:** {error}"))
+            .detail(error.to_string())
+            .spawn();
     } else {
         logger::warn("Single sign-on did not complete", json!({ "component": "sso", "reason": code.as_str() }));
     }

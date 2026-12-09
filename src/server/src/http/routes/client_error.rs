@@ -6,11 +6,11 @@ use std::sync::OnceLock;
 
 use serde_json::{json, Value};
 
-use crate::alarm::send_alarm_utf16;
+use crate::alarm::Alarm;
 use crate::http::rate_limit::{get_client_ip, RateLimiter};
 use crate::http::request::HttpRequest;
 use crate::http::respond::{json, Response};
-use crate::js::PathKey;
+use crate::js::{self, PathKey};
 
 fn client_error_limiter() -> &'static RateLimiter {
     static LIMITER: OnceLock<RateLimiter> = OnceLock::new();
@@ -52,6 +52,15 @@ fn alarm_detail(url: &str, message: &str, location: &str, stack: &str) -> Vec<u1
     lines.join(&[u16::from(b'\n')][..])
 }
 
+/// The event's detail: the message, and under it the stack cut as the
+/// alarm's description cuts it. The URL and the source travel as fields.
+fn event_detail(message: &str, stack: &str) -> String {
+    if stack.is_empty() {
+        return message.to_string();
+    }
+    format!("{message}\n{}", js::utf16_truncate(stack, MAX_STACK_UNITS))
+}
+
 /// `/api/client-error`, with `path` relative to that mount.
 pub async fn handle_client_error(req: &mut HttpRequest, path: &str) -> anyhow::Result<Option<Response>> {
     if req.method != "POST" || path != "/" {
@@ -74,9 +83,15 @@ pub async fn handle_client_error(req: &mut HttpRequest, path: &str) -> anyhow::R
 
     eprintln!("Client error reported: {}", json!({ "url": url, "message": message, "location": location }));
 
+    let present = |text: &str| Some(text.to_string()).filter(|text| !text.is_empty());
     // A bucket of its own, so client-error volume cannot suppress other alarms.
-    let detail = alarm_detail(&url, &message, &location, &stack);
-    send_alarm_utf16("Client JS Error", &detail, Some("client-error")).await;
+    Alarm::error("client.js_error", "Client JS Error", alarm_detail(&url, &message, &location, &stack))
+        .key("client-error")
+        .detail(event_detail(&message, &stack))
+        .field("url", present(&url))
+        .field("source", present(&location))
+        .send()
+        .await;
     Ok(Some(json(&json!({ "status": "success" }), 200)))
 }
 
@@ -103,6 +118,14 @@ mod tests {
             text(&alarm_detail("https://app/x", "boom", "a.js:3", "at x\nat y")),
             "**URL:** https://app/x\n**Message:** boom\n**Source:** a.js:3\n```\nat x\nat y\n```"
         );
+    }
+
+    #[test]
+    fn the_event_detail_is_the_message_over_the_cut_stack() {
+        assert_eq!(event_detail("boom", ""), "boom");
+        assert_eq!(event_detail("boom", "at x\nat y"), "boom\nat x\nat y");
+        // The half of the emoji the cut leaves is dropped: an event is UTF-8.
+        assert_eq!(event_detail("m", &format!("{}😀tail", "s".repeat(999))), format!("m\n{}", "s".repeat(999)));
     }
 
     #[test]

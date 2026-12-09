@@ -8,7 +8,7 @@ use regex::Regex;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::alarm::spawn_alarm;
+use crate::alarm::Alarm;
 use crate::http::request::{HttpError, HttpRequest};
 use crate::http::respond::{json, Response};
 use crate::{js, logger};
@@ -172,10 +172,15 @@ impl Route {
                     json!({ "method": self.method, "path": self.path }),
                     &error,
                 );
-                spawn_alarm(
+                Alarm::error(
+                    "http.route_error",
                     format!("Route Error: {} {}", self.method, self.path),
                     format!("**Error:** {error}"),
-                );
+                )
+                .detail(error.to_string())
+                .field("method", self.method)
+                .field("path", self.path)
+                .spawn();
                 json(&json!({ "status": "error", "message": "Internal server error" }), 500)
             }
         }

@@ -7,7 +7,7 @@ use super::receive::{save_buffer, save_mail, Attachment, AttachmentContent, Mail
 use super::threading::{bare_message_id, stored_id_forms};
 use super::util::get_text;
 use super::validation::{validate_mail_data, MailValidationError};
-use crate::alarm::spawn_alarm;
+use crate::alarm::Alarm;
 use crate::domains::{default_domain, is_in_served_zone, owned_domain_names};
 use crate::http::upload::UploadedFile;
 use crate::mime::header::MAX_REFERENCE_IDS;
@@ -220,7 +220,7 @@ fn sending_failure(error: &anyhow::Error, domain: &str) -> MailSendingError {
         ));
     }
     logger::error_with("Email sending request failed", json!({}), error);
-    spawn_alarm("Mail Send Failed", format!("**Error:** {error}"));
+    Alarm::error("send.failed", "Mail Send Failed", format!("**Error:** {error}")).detail(error.to_string()).spawn();
     MailSendingError(sending_message(error))
 }
 
@@ -332,7 +332,14 @@ pub async fn send_mail(
                 &error,
             );
             let shown = mailgun_id.as_ref().map(js_string).unwrap_or_else(|| "unknown".to_string());
-            spawn_alarm("Mail Send Save Failed", format!("**Error:** {error}\n**Mailgun message-id:** {shown}"));
+            Alarm::error(
+                "send.save_failed",
+                "Mail Send Save Failed",
+                format!("**Error:** {error}\n**Mailgun message-id:** {shown}"),
+            )
+            .detail(error.to_string())
+            .field("mailgun_message_id", mailgun_id.as_ref().map(js_string))
+            .spawn();
             return Ok(response);
         }
     };

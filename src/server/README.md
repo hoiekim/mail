@@ -163,7 +163,9 @@ client mistake with a `failed` body; an `Err` becomes the generic 500.
 
 **Logging and alarms.** `logger::info("message", json!({ "key": value }))`,
 `logger::error_with("message", json!({}), &error)`, and
-`alarm::spawn_alarm(title, detail)` for a Discord alarm nobody waits on.
+`Alarm::error(kind, title, description).detail(text).field(name, value).spawn()`
+for an alarm nobody waits on: an event of `kind` for the monitor, and the
+`description` for the Discord webhook when the monitor does not take it.
 
 **Environment.** Read settings through `env::var` / `env::non_empty` when they
 are needed, not once at start, and name the variable with a string literal at

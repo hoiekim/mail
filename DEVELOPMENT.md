@@ -75,7 +75,9 @@ The IMAP/SMTP port env vars exist primarily to let non-root sandboxes bind high 
 | `EMAIL_DOMAIN` | Yes | The domain used for email addresses (`*@EMAIL_DOMAIN`). MX records should point to this domain's mail server. |
 | `MAILGUN_KEY` | For sending | Mailgun API key. Required to send outgoing mail. |
 | `MAILGUN_URL` | Optional | Root of Mailgun's HTTP API. Defaults to `https://api.mailgun.net`; set `https://api.eu.mailgun.net` for an EU-region domain. |
-| `DISCORD_ALARM_WEBHOOK` | Optional | Discord webhook URL for server error alarms (unhandled exceptions, 5xx errors). |
+| `DISCORD_ALARM_WEBHOOK` | Optional | Discord webhook URL for server error alarms (unhandled exceptions, 5xx errors). With the two monitor settings below, the fallback. |
+| `MONITOR_EVENTS_URL` | Optional | The monitor's event API, e.g. `https://monitor.example.com/events`. With `MONITOR_EVENTS_TOKEN` also set, every alarm is pushed there as an event, and the monitor keeps, counts and posts it to Discord; an alarm the monitor does not take (unreachable, timed out or answering 5xx even on one retry, where a 503 is the monitor over its rate or day cap, or any other answer but a 2xx) goes to `DISCORD_ALARM_WEBHOOK` as before. A 429 drops only events that do not notify, and every alarm here notifies. With either unset, alarms go to the webhook alone. Code in `src/server/src/alarm.rs`. |
+| `MONITOR_EVENTS_TOKEN` | Optional | This server's token at the monitor, sent as a bearer token and never logged. It is minted on the monitor's side with `openssl rand -hex 32` and listed in the monitor's `EVENT_SOURCES` as `mail:<token>`; the same value goes in this server's environment, next to `DISCORD_ALARM_WEBHOOK`. |
 | `AUTH_ISSUER` | Optional | Turns on single sign-on through an OpenID Connect provider, with the other `AUTH_*` settings. Code in `src/server/src/sso/`; see "Single sign-on (optional)" in `docs/how_to_setup.md`. |
 
 ### `APP_HOSTNAME` vs `EMAIL_DOMAIN`

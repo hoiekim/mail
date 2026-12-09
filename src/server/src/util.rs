@@ -22,6 +22,11 @@ pub fn is_local_address(address: &str, domain: &str) -> bool {
     domain_in_address == target || domain_in_address.ends_with(&format!(".{target}"))
 }
 
+/// Whether `value` is an absolute http or https URL.
+pub fn is_http_url(value: &str) -> bool {
+    url::Url::parse(value).is_ok_and(|url| matches!(url.scheme(), "https" | "http"))
+}
+
 /// Whether `username` can name a mailbox: a lower-case DNS label.
 pub fn is_routable_username(username: &str) -> bool {
     let bytes = username.as_bytes();
