@@ -15,6 +15,7 @@ import {
   col,
   ColumnDef,
   Delete,
+  Expr,
   IndexDef,
   KeyRange,
   Query,
@@ -38,6 +39,7 @@ import {
   copyOrder,
   DERIVED,
   Digest,
+  exactNumber,
   fitAddress,
   fitMessageId,
   fitRow,
@@ -61,6 +63,7 @@ import {
   type Source,
   type SourceRow,
   WRITE_BYTES,
+  WRITERS,
   writers,
 } from "./migrate-from-postgres";
 
@@ -439,19 +442,66 @@ describe("Digest", () => {
     expect(a.value).toBe(b.value);
   });
 
-  test("reads JSON whatever its key order and spacing, and an int whatever holds it", () => {
-    const source = digest([[new JsonText(`{"b": 1, "a": [1.50, {"y": null, "x": "é"}]}`), 5n, new Timestamp(7n)]]);
-    const target = digest([[{ a: [1.5, { x: "é", y: null }], b: 1 }, 5, new Timestamp(7n)]]);
+  // A JSON document's digest, from its text.
+  const json = (text: string) => digest([[new JsonText(text)]]).value;
+
+  test("reads JSON whatever its key order, spacing and escapes, and an int whatever holds it", () => {
+    // As Postgres gives it, and as the target writes it.
+    const source = digest([[new JsonText(`{"b": 1, "a": [1.50, {"y": null, "x": "\\u00e9"}], "c": 100}`), 5n, new Timestamp(7n)]]);
+    const target = digest([[new JsonText(`{"a": [1.5, {"x": "é", "y": null}], "b": 1, "c": 1E+2}`), 5, new Timestamp(7n)]]);
     expect(target.value).toBe(source.value);
+  });
+
+  test("a JSON number is its exact value, however it is written, every digit", () => {
+    expect(["1", "1.0", "1.00", "1e0", "1E+0", "10e-1", "0.1e1"].map(exactNumber)).toEqual(Array(7).fill("1e0"));
+    expect(["100", "100.0", "1e2", "0.001e5"].map(exactNumber)).toEqual(Array(4).fill("1e2"));
+    expect(["0", "-0", "0.0", "-0.0", "0e5"].map(exactNumber)).toEqual(Array(5).fill("0"));
+    expect(exactNumber("-1.50")).toBe("-15e-1");
+    expect(exactNumber("0.0000001")).toBe("1e-7");
+    expect(exactNumber("12345678901234567890")).toBe("1234567890123456789e1");
+    expect(exactNumber("12345678901234567000")).toBe("12345678901234567e3");
+    // What the target writes for a number it holds as a float.
+    expect(exactNumber("1.2345678901234568e+29")).toBe("12345678901234568e13");
+
+    for (const same of ["1.0", "1.00", "1e0", "10e-1"]) expect({ same, digest: json(same) }).toEqual({ same, digest: json("1") });
+    expect(json("0.0000001")).toBe(json("1e-7"));
+    expect(json("-0.0")).toBe(json("0"));
+    // Past 2^53, where JavaScript's numbers are the same, the digests aren't.
+    expect(JSON.parse("12345678901234567890")).toBe(JSON.parse("12345678901234567000"));
+    expect(json(`{"n": 12345678901234567890}`)).not.toBe(json(`{"n": 12345678901234567000}`));
+    expect(json(`[9007199254740993]`)).not.toBe(json(`[9007199254740992]`));
+    expect(json("123456789012345678901234567890")).not.toBe(json("1.2345678901234568e+29"));
+    expect(json("1.5")).not.toBe(json("1.05"));
+    expect(json("-1")).not.toBe(json("1"));
+    expect(json("1e2")).not.toBe(json("1e-2"));
   });
 
   test("tells different values apart, and kinds that print alike", () => {
     expect(digest([[1n]]).value).not.toBe(digest([[2n]]).value);
     expect(digest([["1"]]).value).not.toBe(digest([[1n]]).value);
+    expect(digest([[true]]).value).not.toBe(digest([["true"]]).value);
     expect(digest([[new Timestamp(1n)]]).value).not.toBe(digest([[new Timestamp(2n)]]).value);
     expect(digest([[Uuid.parse("6f1c8f5e-1c2b-4d3a-9e8f-0a1b2c3d4e5f")]]).value).not.toBe(digest([["6f1c8f5e-1c2b-4d3a-9e8f-0a1b2c3d4e5f"]]).value);
     expect(digest([[null]]).value).not.toBe(digest([[""]]).value);
-    expect(digest([[{ a: 1 }]]).value).not.toBe(digest([[{ a: 2 }]]).value);
+    expect(json(`{"a": 1}`)).not.toBe(json(`{"a": 2}`));
+    // JSON null is a document, not NULL, nor the text "null".
+    expect(json("null")).not.toBe(digest([[null]]).value);
+    expect(json("null")).not.toBe(digest([["null"]]).value);
+    // A document, and a value of another kind that prints as it.
+    expect(json(`"x"`)).not.toBe(digest([["x"]]).value);
+    expect(json("1")).not.toBe(digest([[1n]]).value);
+    expect(json("true")).not.toBe(digest([[true]]).value);
+    // Within JSON: a number and a string that reads like it, or like a tag.
+    expect(json(`{"a": 1}`)).not.toBe(json(`{"a": "n1"}`));
+    expect(json(`{"a": 1}`)).not.toBe(json(`{"a": "n1e0"}`));
+    expect(json(`{"a": 1}`)).not.toBe(json(`{"a": "1"}`));
+    expect(json(`[true, null]`)).not.toBe(json(`["true", "null"]`));
+    expect(json(`[true, null]`)).not.toBe(json(`["t", "z"]`));
+    // An array, and an object of its items.
+    expect(json("[]")).not.toBe(json("{}"));
+    expect(json("[1]")).not.toBe(json(`{"0": 1}`));
+    expect(json(`[["x", 1]]`)).not.toBe(json(`{"sx": 1}`));
+    expect(json(`["o", "a", 1]`)).not.toBe(json(`{"a": 1}`));
   });
 });
 
@@ -534,6 +584,25 @@ describe("writers", () => {
     expect(done).toEqual([0, 2, 1, 3]);
     expect(after).toBe(true);
     expect(most).toBe(25);
+  });
+
+  test("runs no more than WRITERS writes at once, however small", async () => {
+    expect(WRITERS).toBe(4);
+    const w = writers(WRITE_BYTES);
+    let running = 0;
+    let most = 0;
+    let done = 0;
+    // Batches of 500 small rows: far within the bytes.
+    for (let i = 0; i < 100; i++) {
+      await w.write(500 * 100, async () => {
+        most = Math.max(most, ++running);
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        running--;
+        done++;
+      });
+    }
+    await w.done();
+    expect({ most, done }).toEqual({ most: WRITERS, done: 100 });
   });
 
   test("the first failure is thrown, once the writes already running have ended", async () => {
@@ -739,6 +808,14 @@ test("missing settings are refused, and the run exits 2", async () => {
   }
 });
 
+test("a malformed URL is reported in a line, and the run exits 2", async () => {
+  const settings: [Record<string, string>, string][] = [
+    [{ SOURCE_POSTGRES_URL: "postgres://127.0.0.1:1/mail", TARGET_DATABASE_URL: "postgres://127.0.0.1:1/mail" }, "invalid database URL: it must start with database://\n"],
+    [{ SOURCE_POSTGRES_URL: "postgres://u:p@[bad", TARGET_DATABASE_URL: "database://127.0.0.1:1" }, "Invalid URL\n"],
+  ];
+  for (const [env, stderr] of settings) expect({ env, ...(await run([process.execPath, SCRIPT], env)) }).toEqual({ env, stdout: "", stderr, code: 2 });
+});
+
 // The target's schema, as the server makes it.
 const migrate = async (url: string) => {
   const { stdout, stderr, code } = await run([SERVER, "migrate"], { DATABASE_URL: url });
@@ -784,6 +861,17 @@ async function withSource<T>(url: string, work: (source: Source) => Promise<T>):
   }
 }
 
+// A cursor whose read fails: the transaction is aborted, and CLOSE would fail
+// too, with an error of its own.
+test.skipIf(!POSTGRES_URL)("a page read that fails reports its own error", async () => {
+  const pages: SourceRow[][] = [];
+  const read = withSource(POSTGRES_URL!, async (source) => {
+    for await (const page of source.pages("SELECT 1 / (3 - n) AS x FROM generate_series(1, 5) AS n", () => 1)) pages.push(page);
+  });
+  await expect(read).rejects.toThrow("division by zero");
+  expect(pages).toEqual([[{ x: 0 }], [{ x: 1 }]]);
+});
+
 // Rows as Postgres is given them and as hoie-database should hold them.
 interface Seeded {
   sql: string; // how Postgres is given it, `$` for the parameter
@@ -823,7 +911,10 @@ const text = (s: string | null): Seeded => ({ sql: "$::text", param: s, value: s
 const int = (n: bigint, type = "bigint"): Seeded => ({ sql: `$::${type}`, param: String(n), value: n });
 const bool = (b: boolean): Seeded => ({ sql: "$::boolean", param: String(b), value: b });
 const time = (micros: bigint): Seeded => ({ sql: TIMESTAMP_SQL, param: String(micros), value: new Timestamp(micros) });
-const jsonb = (doc: unknown): Seeded => ({ sql: "$::jsonb", param: doc, value: doc });
+const jsonb = (doc: unknown): Seeded => ({ sql: "$::jsonb", param: doc, value: new JsonText(JSON.stringify(doc)) });
+// JSON as written, which JavaScript's values can't say: `1.50`, `-0.0`, a
+// number past 2^53, a JSON null.
+const jsonText = (text: string): Seeded => ({ sql: "$::text::jsonb", param: text, value: new JsonText(text) });
 
 // Two rows of a table: the first with every column set, the second with every
 // nullable column NULL. Each value is one that is easy to lose: an integer at
@@ -954,6 +1045,10 @@ describe.skipIf(!POSTGRES_URL || !DATABASE_URL)("a copy from Postgres", () => {
       attachments: jsonb([{ filename: "résumé.pdf", size: 12345, contentType: "application/pdf", meta: { pages: [1, 2, { note: "✓" }] } }]),
       insight: jsonb({ summary: "Ünïcødé", tags: ["a", { deep: [1, 2.5, null, true, { deeper: { deepest: [] } }] }], score: 0.1 }),
       reference_ids: jsonb(["<a@example.com>", "<b@example.com>"]),
+      // Numbers the target writes otherwise than they were written (1.50 as
+      // 1.5, 0.0000001 as 1e-7), one past 2^53, and a JSON null.
+      spam_reasons: jsonText(`[{"rule": "BAYES", "score": 1.50, "e": 1E+2, "z": -0.0, "tiny": 0.0000001, "n": 12345678901234567890, "none": null, "tag": "n1"}]`),
+      envelope_from: jsonText("null"),
       in_reply_to: text("<b@example.com>"),
       uid_domain: int(2147483647n, "integer"),
       modseq: int(9007199254740993n),
@@ -1007,15 +1102,17 @@ describe.skipIf(!POSTGRES_URL || !DATABASE_URL)("a copy from Postgres", () => {
   });
 
   // A table's rows as the target holds them, text read as its bytes so that
-  // a leading BOM is kept.
+  // a leading BOM is kept, and JSON as its text, every digit kept.
   const keepBom = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const holds = async (db: Db, t: Table): Promise<Digest> => {
     const d = new Digest();
-    const columns = t.columns;
-    const query = columns.reduce((q, c) => q.select(c.name, c.type.kind === "text" ? col(c.name).cast(Type.Bytes) : col(c.name)), Query.table(t.name));
-    for (const row of await db.query(query)) d.add(row.values.map((v) => (v instanceof Uint8Array ? keepBom.decode(v) : v)));
+    const kinds = t.columns.map((c) => c.type.kind);
+    const query = t.columns.reduce((q, c, i) => q.select(c.name, kinds[i] === "text" ? col(c.name).cast(Type.Bytes) : kinds[i] === "json" ? col(c.name).cast(Type.Text) : col(c.name)), Query.table(t.name));
+    for (const row of await db.query(query)) d.add(row.values.map((v, i) => (v instanceof Uint8Array ? keepBom.decode(v) : kinds[i] === "json" && typeof v === "string" ? new JsonText(v) : v)));
     return d;
   };
+  const jsonOf = async (db: Db, id: string, column: string): Promise<string | null> =>
+    (await db.queryOne(Query.table("mails").key([Uuid.parse(id)]).select(column, col(column).cast(Type.Text)))).get(column) as string | null;
   const hexOf = async (db: Db, id: string, column: string): Promise<string> => {
     const row = await db.queryOne(Query.table("mails").key([Uuid.parse(id)]).select(column, col(column).cast(Type.Bytes)));
     return Buffer.from(row.get(column) as Uint8Array).toString("hex");
@@ -1087,13 +1184,18 @@ describe.skipIf(!POSTGRES_URL || !DATABASE_URL)("a copy from Postgres", () => {
         }
       },
     });
-    const sizeOf = (v: unknown) => (v instanceof Uint8Array ? v.length : typeof v === "string" ? Buffer.byteLength(v) : 16);
+    // A value read from the target as the copy counts it (bytesOf): text,
+    // read as its bytes, by them; JSON by its text, however it was read.
+    const sizeOf = (kind: string, v: unknown) =>
+      v instanceof Uint8Array ? v.length : kind === "json" && v !== null ? bytesOf([new JsonText(typeof v === "string" ? v : JSON.stringify(v))]) : bytesOf([v]);
     const reads = new Proxy(into, {
       get(db, key) {
         if (key === "query")
           return async (q: Query) => {
             const rows = await db.query(q);
-            pages.push({ side: "target", bytes: [...rows].map((row) => row.values.reduce((n: number, v) => n + sizeOf(v), 0)) });
+            // Pages of rows only, not the sizes read to plan them.
+            const t = tables.find((x) => x.columns.map((c) => c.name).join() === rows.columns.join());
+            if (t) pages.push({ side: "target", bytes: [...rows].map((row) => row.values.reduce((n: number, v, i) => n + sizeOf(t.columns[i]!.type.kind, v), 0)) });
             return rows;
           };
         const v = Reflect.get(db, key, db);
@@ -1209,6 +1311,31 @@ describe.skipIf(!POSTGRES_URL || !DATABASE_URL)("a copy from Postgres", () => {
     } finally {
       await target.update(Update.table(t.name).key(key).set("pattern", row[t.columns.findIndex((c) => c.name === "pattern")] as Value));
     }
+  }, 120_000);
+
+  test("JSON that differs only past 2^53, or a JSON null that became NULL, is found", async () => {
+    const key = [Uuid.parse(mail.rich!)];
+    const json = (text: string) => new Expr({ kind: "value", value: { kind: "json", text } });
+    const reasons = (await jsonOf(target, mail.rich!, "spam_reasons"))!;
+    // The target writes JSON its own way, and keeps every digit.
+    expect(reasons).toBe(`[{"e": 100, "n": 12345678901234567890, "z": 0.0, "tag": "n1", "none": null, "rule": "BAYES", "tiny": 1e-7, "score": 1.5}]`);
+    expect(await jsonOf(target, mail.rich!, "envelope_from")).toBe("null");
+    const n = rowsOf("mails").length;
+    const changes: [string, Expr | null, Expr][] = [
+      ["spam_reasons", json(reasons.replace("12345678901234567890", "12345678901234567000")), json(reasons)],
+      ["envelope_from", null, json("null")],
+    ];
+    for (const [column, changed, held] of changes) {
+      await target.update(Update.table("mails").key(key).set(column, changed));
+      try {
+        const { stderr, code } = await copy(main.sourceUrl, main.targetUrl);
+        expect({ column, code }).toEqual({ column, code: 1 });
+        expect(stderr).toContain(`check mails: ${n} rows in Postgres, ${n} in hoie-database, DIFFERENT`);
+      } finally {
+        await target.update(Update.table("mails").key(key).set(column, held));
+      }
+    }
+    expect(await jsonOf(target, mail.rich!, "spam_reasons")).toBe(reasons);
   }, 120_000);
 
   test("a run stopped part way is run again, and finishes the copy", async () => {
@@ -1475,13 +1602,21 @@ describe.skipIf(!POSTGRES_URL || !DATABASE_URL)("values too long for the target'
     await pgAdmin?.close();
   });
 
-  // A mail's fitted columns, as Postgres has them and as the target does.
+  // A mail's fitted columns as text, as Postgres has them and as the target
+  // does: JSON as its text, every digit kept.
   const both = async (mail: string, columns: string[]) => {
     const [source] = await pg.unsafe(`SELECT ${columns.map((c) => `"${c}"::text AS "${c}"`).join(", ")} FROM mails WHERE mail_id = $1`, [mail]);
-    const copied = (await target.queryOne(Query.table("mails").key([Uuid.parse(mail)]))).toObject();
-    return columns.map((c) => ({ column: c, source: source[c] as string, target: copied[c] }));
+    const copied = await target.queryOne(columns.reduce((q, c) => q.select(c, col(c).cast(Type.Text)), Query.table("mails").key([Uuid.parse(mail)])));
+    return columns.map((c) => ({ column: c, source: source[c] as string, target: copied.get(c) as string }));
   };
-  const fitJson = (text: string, fit: (entry: unknown) => unknown) => (JSON.parse(text) as unknown[]).map(fit);
+  // A JSON list fitted, its numbers kept digit for digit, and written as
+  // Postgres writes jsonb, which the target writes alike.
+  const rawJson = (JSON as unknown as { rawJSON(text: string): unknown }).rawJSON;
+  const fitJson = async (text: string, fit: (entry: unknown) => unknown) => {
+    const doc = JSON.parse(text, (_key, v, context?: { source?: string }) => (typeof v === "number" ? rawJson(context!.source!) : v)) as unknown[];
+    const [row] = await pg.unsafe("SELECT $1::text::jsonb::text AS t", [JSON.stringify(doc.map(fit))]);
+    return row.t as string;
+  };
   const fitEntry = (entry: unknown) => (entry && typeof entry === "object" && typeof (entry as { address?: unknown }).address === "string" ? { ...entry, address: fitAddress((entry as { address: string }).address) } : entry);
 
   test("values at the fit's limits, and keys of exactly 1,900 bytes, are copied as they are", async () => {
@@ -1491,10 +1626,9 @@ describe.skipIf(!POSTGRES_URL || !DATABASE_URL)("values too long for the target'
     expect({ stderr, code }).toEqual({ stderr: "", code: 0 });
     expect(stdout).not.toContain("fitted");
     expect(stdout).toContain(`check mails: ${2 + fits.length} rows in Postgres, ${2 + fits.length} in hoie-database, the same`);
+    // Text for text, a number past 2^53 among them.
     for (const { mail, columns } of at) {
-      for (const { column, source, target: copied } of await both(mail, columns)) {
-        expect({ column, copied: typeof copied === "string" ? copied : JSON.stringify(copied) }).toEqual({ column, copied: typeof copied === "string" ? source : JSON.stringify(JSON.parse(source)) });
-      }
+      for (const { column, source, target: copied } of await both(mail, columns)) expect({ column, copied }).toEqual({ column, copied: source });
     }
   }, 60_000);
 
@@ -1519,12 +1653,14 @@ describe.skipIf(!POSTGRES_URL || !DATABASE_URL)("values too long for the target'
           column === "message_id" || column === "in_reply_to"
             ? fitMessageId(source)
             : column === "reference_ids"
-              ? fitJson(source, (e) => (typeof e === "string" ? fitMessageId(e) : e))
-              : fitJson(source, fitEntry);
-        expect({ column, copied: copied as unknown }).toEqual({ column, copied: want });
-        expect(JSON.stringify(copied)).not.toBe(JSON.stringify(typeof copied === "string" ? source : JSON.parse(source)));
+              ? await fitJson(source, (e) => (typeof e === "string" ? fitMessageId(e) : e))
+              : await fitJson(source, fitEntry);
+        expect({ column, copied }).toEqual({ column, copied: want });
+        expect(copied).not.toBe(source);
       }
     }
+    // The number past 2^53 beside the fitted address, kept.
+    expect((await both(fitted.find((f) => f.columns[0] === "from_address")!.mail, ["from_address"]))[0]!.target).toContain(`"n": 12345678901234567890`);
     // Run again: nothing to write, the rows still listed and the same.
     const again = await copy(keys.sourceUrl, keys.targetUrl);
     expect(again.code).toBe(0);

@@ -50,7 +50,8 @@
 // same rows, by a digest of their values that doesn't depend on their order,
 // the fitted values as written. It reads the target's text as bytes, so that
 // a leading U+FEFF, which the client drops from the text it reads, is
-// compared too.
+// compared too, and its JSON as text, so that a number past 2^53 keeps its
+// digits: JSON is compared by value, each number exactly.
 // It exits 0 when every table matches, 1 when one doesn't or has a row that
 // can't be copied, 2 when it can't start, and changes nothing in Postgres.
 
@@ -75,11 +76,15 @@ export const LEFT_BEHIND = ["schema_meta", "mails.search_vector"];
 // - BATCH_BYTES: a batch written;
 // - WRITE_BYTES: the batches being written at once. The target writes one
 //   at a time, but decoding the next ones, and reading Postgres, overlap it.
+//   And at most WRITERS of them: batches of small rows are far below
+//   BATCH_BYTES, and more of them would wait on the client's 8 connections
+//   and the target's one writer until their lock wait timed out.
 // A row larger than a page or a batch is read or written alone, and nothing
 // else is written while it is.
 export const READ_BYTES = 4 << 20;
 export const BATCH_BYTES = 1 << 20;
 export const WRITE_BYTES = 4 << 20;
+export const WRITERS = 4;
 const PAGE = 1000;
 const BATCH = 500;
 const SIZES = 10_000;
@@ -182,20 +187,53 @@ export function targetValue(column: Column, raw: unknown): Value | JsonText {
   }
 }
 
-// A value in one form whichever side it came from, for the digest: JSON as
-// its parsed value, whatever its key order and spacing.
+// A JSON number's exact value, one text however it is written: its digits
+// without leading or trailing zeros and the power of ten they are
+// multiplied by. `1`, `1.0`, `1.00` and `1e0` are `1e0`, `-0` is `0`; every
+// digit counts, past 2^53 too. (Postgres keeps `1.50` as written; the target
+// writes it `1.5`, and `1e2` as `100.0`.)
+export function exactNumber(text: string): string {
+  const [, sign, whole, fraction = "", exponent = "0"] = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(text)!;
+  const digits = `${whole}${fraction}`.replace(/^0+/, "");
+  const significant = digits.replace(/0+$/, "");
+  if (!significant) return "0";
+  return `${sign}${significant}e${Number(exponent) - fraction.length + digits.length - significant.length}`;
+}
+
+// A JSON document in one form whatever its key order, spacing and escapes,
+// each value tagged with its kind: an object as "o" and its members by key,
+// an array as "a" and its items, a string as "s" and its text, a number as
+// "n" and its exact value (from its text: Bun's JSON.parse gives it).
+function canonicalJson(text: string): unknown {
+  return JSON.parse(text, (_key, value: unknown, context?: { source?: string }) => {
+    if (value === null) return "z";
+    switch (typeof value) {
+      case "string":
+        return `s${value}`;
+      case "boolean":
+        return value ? "t" : "f";
+      case "number":
+        if (context?.source === undefined) throw new Error("this JSON.parse doesn't give a number's text: run the copy with Bun");
+        return `n${exactNumber(context.source)}`;
+    }
+    if (Array.isArray(value)) return ["a", ...value];
+    const object = value as Record<string, unknown>;
+    return ["o", ...Object.keys(object).sort().flatMap((k) => [k, object[k]])];
+  });
+}
+
+// A value in one form whichever side it came from, for the digest, tagged
+// with its kind so that no two kinds digest alike: SQL NULL as null, a JSON
+// document (JSON null too) as "j" and its canonical form.
 function canonical(value: unknown): unknown {
   if (value === null || value === undefined) return null;
+  if (typeof value === "string") return `s${value}`;
+  if (typeof value === "bigint" || typeof value === "number") return `n${value}`;
+  if (typeof value === "boolean") return `b${value}`;
   if (value instanceof Timestamp) return `t${value.micros}`;
   if (value instanceof Uuid) return `u${value.toString()}`;
-  if (typeof value === "bigint" || typeof value === "number") return `n${value}`;
-  if (value instanceof JsonText) return canonical(JSON.parse(value.text));
-  if (Array.isArray(value)) return value.map(canonical);
-  if (typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-    return Object.fromEntries(entries.map(([k, v]) => [k, canonical(v)]));
-  }
-  return value;
+  if (value instanceof JsonText) return ["j", canonicalJson(value.text)];
+  throw new Error(`no digest for ${Object.prototype.toString.call(value)}`);
 }
 
 // A digest of a table's rows that doesn't depend on their order.
@@ -802,10 +840,11 @@ async function insertRows(target: Db, table: Table, names: string[], rows: Row[]
 }
 
 // Runs writes as long as the bytes they carry together stay within
-// `budget`; one larger than that runs alone. `write` starts one once there
-// is room for it. The first to fail stops the copy: `write` and `done` throw
-// its error, once `settled` has let the others finish.
-export function writers(budget: number) {
+// `budget`, and no more than `most` at once; one larger than the budget runs
+// alone. `write` starts one once there is room for it. The first to fail
+// stops the copy: `write` and `done` throw its error, once `settled` has let
+// the others finish.
+export function writers(budget: number, most = WRITERS) {
   const running = new Set<Promise<void>>();
   let carried = 0;
   let failed: { error: unknown } | undefined;
@@ -816,7 +855,7 @@ export function writers(budget: number) {
   return {
     async write(bytes: number, work: () => Promise<void>): Promise<void> {
       check();
-      while (running.size && carried + bytes > budget) await Promise.race(running);
+      while (running.size && (running.size >= most || carried + bytes > budget)) await Promise.race(running);
       check();
       carried += bytes;
       const p: Promise<void> = work().then(
@@ -911,13 +950,17 @@ const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 // The target's rows of `table`, digested as copyTable digests the source's,
 // read a page at a time in key order: the rows' sizes first, SIZES at a
-// time, then the pages they make.
+// time, then the pages they make. JSON is read as its text, as Postgres's
+// is: the client would parse it into JavaScript's numbers, and lose digits
+// past 2^53. (JSON's text never starts with a U+FEFF: a string's is inside
+// its quotes.)
 async function targetDigest(target: Db, table: Table): Promise<Digest> {
   const digest = new Digest();
   const columns = table.columns;
   const names = columns.map((c) => c.name);
-  const text = columns.map((c) => c.type.kind === "text");
-  const all = columns.reduce((q, c, i) => q.select(c.name, text[i] ? col(c.name).cast(Type.Bytes) : col(c.name)), Query.table(table.name));
+  const kinds = columns.map((c) => c.type.kind);
+  const read = (c: Column, i: number) => (kinds[i] === "text" ? col(c.name).cast(Type.Bytes) : kinds[i] === "json" ? col(c.name).cast(Type.Text) : col(c.name));
+  const all = columns.reduce((q, c, i) => q.select(c.name, read(c, i)), Query.table(table.name));
   const sized = Query.table(table.name).select("row_bytes", targetSize(table));
   let after: Value[] | null = null;
   const past = (query: Query) => (after ? query.range(KeyRange.of(Bound.excluded(after), Bound.Unbounded)) : query);
@@ -925,13 +968,13 @@ async function targetDigest(target: Db, table: Table): Promise<Digest> {
     const sizes = (await target.query(past(sized.limit(SIZES)))).column().map(Number);
     for (const n of runs(sizes, READ_BYTES, PAGE)) {
       const rows = await target.query(past(all.limit(n)));
-      let values: Value[] = [];
+      let values: (Value | JsonText)[] = [];
       for (const row of rows) {
-        values = row.values.map((v, i) => (text[i] && v instanceof Uint8Array ? utf8.decode(v) : v)) as Value[];
+        values = row.values.map((v, i) => (kinds[i] === "text" && v instanceof Uint8Array ? utf8.decode(v) : kinds[i] === "json" && typeof v === "string" ? new JsonText(v) : v)) as (Value | JsonText)[];
         digest.add(values);
       }
       if (rows.length < n) return digest;
-      after = table.primaryKey.map((k) => values[names.indexOf(k)]!);
+      after = table.primaryKey.map((k) => values[names.indexOf(k)] as Value);
     }
     if (sizes.length < SIZES) return digest;
   }
@@ -1000,7 +1043,10 @@ export function postgresSource(pg: SQL): Source {
           if (rows.length < n) return;
         }
       } finally {
-        await pg.unsafe(`CLOSE ${name}`);
+        // After a failure, that failure is what is reported, not CLOSE's in
+        // the transaction it aborted or on the connection it lost; a cursor
+        // left open closes with the transaction.
+        await pg.unsafe(`CLOSE ${name}`).catch(() => {});
       }
     },
   };
@@ -1013,10 +1059,13 @@ async function main(): Promise<number> {
     console.error("SOURCE_POSTGRES_URL and TARGET_DATABASE_URL must both be set");
     return 2;
   }
-  const pg = new SQL(sourceUrl, { max: 1 });
-  const target = Client.lazy(targetUrl);
   const io: Output = { out: (l) => console.log(l), err: (l) => console.error(l) };
+  let pg: SQL | undefined;
+  let target: Client | undefined;
   try {
+    // A malformed URL throws here, and is reported like any other failure.
+    pg = new SQL(sourceUrl, { max: 1 });
+    target = Client.lazy(targetUrl);
     // One transaction, so every table is read as of the same moment, and
     // the cursors live in it.
     await pg.unsafe("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
@@ -1031,8 +1080,12 @@ async function main(): Promise<number> {
     console.error(e instanceof Error ? e.message : String(e));
     return e instanceof Refused ? 1 : 2;
   } finally {
-    await pg.close();
-    target.close();
+    // Both closed, and what happened is what is reported: a failure to close
+    // changes neither.
+    try {
+      target?.close();
+    } catch {}
+    await pg?.close().catch(() => {});
   }
 }
 
