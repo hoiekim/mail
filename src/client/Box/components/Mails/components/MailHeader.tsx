@@ -18,7 +18,8 @@ export interface MailHeaderProps extends Omit<
   count?: number;
   /** Whether any message in the row is unread; the mail's own state otherwise. */
   unread?: boolean;
-  onClick?: () => void;
+  /** A click passes whether Shift was held; the keyboard passes nothing. */
+  onClick?: (e?: { shiftKey: boolean }) => void;
 }
 
 // Long address lists collapse after the first two (design doc §6), with a

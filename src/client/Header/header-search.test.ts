@@ -33,6 +33,7 @@ type MountOptions = {
   setIsAccountsOpen?: (v: unknown) => void;
   isWriterOpen?: boolean;
   setIsWriterOpen?: (v: unknown) => void;
+  standalone?: boolean;
 };
 
 const mountHeader = async (options: MountOptions = {}) => {
@@ -100,7 +101,7 @@ const mountHeader = async (options: MountOptions = {}) => {
         createElement(
           QueryClientProvider,
           { client: queryClient },
-          createElement(Header)
+          createElement(Header, { standalone: options.standalone })
         )
       )
     );
@@ -360,6 +361,29 @@ describe("header accounts menu button", () => {
       expect(
         mount.container.querySelector("h1 .header-unread-count")?.textContent
       ).toBe("3");
+      const { act } = await import("react");
+      await act(async () => {
+        (mount.container.querySelector("h1") as HTMLElement).click();
+      });
+      expect(calls).toEqual([]);
+    } finally {
+      await mount.teardown();
+    }
+  });
+
+  // A page without the mailbox (a missing page) has no account list to
+  // open, so even signed in at menu width the title is plain text.
+  it("is plain text on a page without the mailbox", async () => {
+    const calls: unknown[] = [];
+    const mount = await mountHeader({
+      standalone: true,
+      setIsAccountsOpen: (v: unknown) => calls.push(v)
+    });
+    try {
+      expect(mount.container.querySelector("button")).toBeNull();
+      expect(mount.container.querySelector("h1 .title-text")?.textContent).toBe(
+        "maple@example.com"
+      );
       const { act } = await import("react");
       await act(async () => {
         (mount.container.querySelector("h1") as HTMLElement).click();

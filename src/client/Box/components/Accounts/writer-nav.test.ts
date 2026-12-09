@@ -691,10 +691,10 @@ describe("All accounts entry", () => {
       expect(entry).not.toBeNull();
       expect(entry!.textContent).toContain("All accounts");
       expect(entry!.querySelector(".count-badge")?.textContent).toBe("4");
-      // First child of the sticky header, above the filter box.
-      expect(
-        container.querySelector(".accounts_header")?.firstElementChild
-      ).toBe(entry);
+      // First entry of the sticky header: under the column's title row,
+      // above the filter box.
+      expect(entry!.previousElementSibling?.className).toBe("accounts_title");
+      expect(entry!.nextElementSibling?.className).toBe("filter_box");
     } finally {
       await teardown();
     }

@@ -1,5 +1,7 @@
+/* Inset like the list's text, so the page lines up under the header's
+ * title. */
 .settings {
-  padding: 18px 10px 40px;
+  padding: 6px var(--listInset) 40px;
   color: var(--textBright);
 
   /* Settings toggles and buttons get phone-sized targets. */
@@ -39,6 +41,13 @@
     margin-top: 14px;
     padding: 14px 0 6px;
     border-top: 1px solid var(--divider);
+
+    /* The first group starts the page, right under the header. */
+    &:first-child {
+      margin-top: 0;
+      padding-top: 6px;
+      border-top: none;
+    }
 
     h3 {
       margin: 0 0 10px;

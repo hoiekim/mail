@@ -13,3 +13,4 @@ export { default as RobotIcon } from "./RobotIcon";
 export { default as NewTabIcon } from "./NewTabIcon";
 export { default as BanIcon } from "./BanIcon";
 export { default as CircleCheckIcon } from "./CircleCheckIcon";
+export { default as MailOpenIcon } from "./MailOpenIcon";

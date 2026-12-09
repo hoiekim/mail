@@ -3,16 +3,20 @@
   padding: 4px 4px 24px;
   color: var(--textBright);
 
+  /* Pinned flush under the header while the conversation scrolls: the
+   * negative top and margin cancel the column's top padding (--paneTop) and
+   * this page's own 4px, and the bar's padding puts the space back, so at
+   * rest Back sits where the list header's row does. */
   .thread-bar {
     position: sticky;
-    top: -5px;
+    top: calc(-1 * var(--paneTop));
     z-index: 5;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    margin: -5px -4px 0;
-    padding: 6px 4px;
+    margin: calc(-1 * var(--paneTop) - 4px) -4px 0;
+    padding: var(--paneTop) 4px 6px;
     background-color: var(--bg);
   }
 
@@ -89,7 +93,7 @@
   .thread-message {
     background-color: var(--panel);
     /* Scrolled into view below the sticky Back bar, not under it. */
-    scroll-margin-top: 56px;
+    scroll-margin-top: calc(var(--paneTop) + 56px);
 
     & + .thread-message,
     & + .thread-fold,

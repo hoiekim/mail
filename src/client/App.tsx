@@ -7,7 +7,8 @@ import {
   StrictMode,
   Dispatch,
   SetStateAction,
-  MutableRefObject
+  MutableRefObject,
+  ReactNode
 } from "react";
 import { QueryClientProvider } from "react-query";
 import {
@@ -162,6 +163,14 @@ const ToSignIn = () => {
   const { pathname, search } = useLocation();
   return <Navigate to="/sign-in" replace state={{ returnTo: pathname + search }} />;
 };
+
+/** A page without the mailbox's sidebar, under a full-width header. */
+const WithHeader = ({ page }: { page: ReactNode }) => (
+  <>
+    <Header standalone />
+    {page}
+  </>
+);
 
 interface Props {
   user?: SignedUser;
@@ -449,7 +458,8 @@ const App = ({ user: session }: Props) => {
               <BrowserRouter>
                 <ErrorBoundary>
                   <OfflineBanner />
-                  <Header />
+                  {/* The mailbox (Box) draws the header over its main pane;
+                   * the pages without a sidebar keep it across the top. */}
                   <Routes>
                     <Route
                       path="/"
@@ -466,22 +476,37 @@ const App = ({ user: session }: Props) => {
                     <Route
                       path="/sign-in"
                       element={
-                        userInfo ? <Navigate to="/" replace /> : <SignIn />
+                        userInfo ? (
+                          <Navigate to="/" replace />
+                        ) : (
+                          <WithHeader page={<SignIn />} />
+                        )
                       }
                     />
                     <Route
                       path="/set-info"
                       element={
-                        userInfo ? <Navigate to="/" replace /> : <SignUp />
+                        userInfo ? (
+                          <Navigate to="/" replace />
+                        ) : (
+                          <WithHeader page={<SignUp />} />
+                        )
                       }
                     />
                     <Route
                       path="/set-info/:email"
                       element={
-                        userInfo ? <Navigate to="/" replace /> : <SignUp />
+                        userInfo ? (
+                          <Navigate to="/" replace />
+                        ) : (
+                          <WithHeader page={<SignUp />} />
+                        )
                       }
                     />
-                    <Route path="*" element={<NotFound />} />
+                    <Route
+                      path="*"
+                      element={<WithHeader page={<NotFound />} />}
+                    />
                   </Routes>
                 </ErrorBoundary>
               </BrowserRouter>

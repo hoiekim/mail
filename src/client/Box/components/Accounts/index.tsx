@@ -16,8 +16,6 @@ import {
   SettingsIcon,
   InboxIcon,
   FoldersIcon,
-  SortDownIcon,
-  SortUpIcon,
   FoldersSheet
 } from "./components";
 import { EmptyStarIcon, BanIcon } from "../Mails/components";
@@ -88,6 +86,42 @@ enum SortBy {
   Size = "Sort by Size",
   Name = "Sort by Name"
 }
+
+/** The sort's short name, for the compact control: "Date", "Size", "Name". */
+const sortLabel = (sortBy: SortBy) => sortBy.replace("Sort by ", "");
+
+const ChevronDownIcon = () => (
+  <svg aria-hidden="true" viewBox="0 0 16 16" width="12" height="12">
+    <path
+      d="M3.5 6l4.5 4.5L12.5 6"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
+/** An arrow pointing up for ascending, down for descending. */
+const SortDirectionIcon = ({ ascending }: { ascending: boolean }) => (
+  <svg
+    aria-hidden="true"
+    viewBox="0 0 16 16"
+    width="16"
+    height="16"
+    style={ascending ? undefined : { transform: "rotate(180deg)" }}
+  >
+    <path
+      d="M8 13V3M4 7l4-4 4 4"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
 
 const Accounts = ({
   setPage
@@ -230,8 +264,10 @@ const Accounts = ({
           </div>
         </div>
         <div className="accounts">
-          <div className="sort_box">
-            <div />
+          <div className="accounts_header">
+            <div className="accounts_title">
+              <h2>Accounts</h2>
+            </div>
           </div>
           <SkeletonAccount />
           <SkeletonAccount />
@@ -522,7 +558,7 @@ const Accounts = ({
           onClick={onClickSortOption}
           onTouchStart={(e) => e.stopPropagation()}
         >
-          {e}
+          {sortLabel(e)}
         </button>
       );
     });
@@ -684,6 +720,53 @@ const Accounts = ({
         ) : null}
         <aside className="accounts" id="accounts-menu" aria-label="Accounts">
           <div className="accounts_header">
+            {/* The column's own top row, level with the main pane's header:
+             * its name and how the list below is sorted. */}
+            <div className="accounts_title">
+              <h2>Accounts</h2>
+              <div className="sort_box">
+                <button
+                  type="button"
+                  className="sort_current cursor"
+                  aria-haspopup="listbox"
+                  aria-expanded={showSortOptions}
+                  aria-label={`${sortBy} — change`}
+                  title="Sort accounts by"
+                  onClick={() => setShowSortOptions(!showSortOptions)}
+                >
+                  {sortLabel(sortBy)}
+                  <ChevronDownIcon />
+                </button>
+                <button
+                  type="button"
+                  className="sort_icon cursor"
+                  aria-label={
+                    sortAscending ? "Sort ascending" : "Sort descending"
+                  }
+                  title={
+                    sortAscending
+                      ? "Ascending — click for descending"
+                      : "Descending — click for ascending"
+                  }
+                  onClick={() => setSortAscending(!sortAscending)}
+                >
+                  <SortDirectionIcon ascending={sortAscending} />
+                </button>
+                {showSortOptions ? (
+                  <div
+                    className="sort_select"
+                    role="listbox"
+                    aria-label="Sort accounts by"
+                    onMouseLeave={() => setShowSortOptions(false)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") setShowSortOptions(false);
+                    }}
+                  >
+                    {sortOptionComponents}
+                  </div>
+                ) : null}
+              </div>
+            </div>
             {/* The unified "All accounts" entry (design doc §8, Phase 2 item
              * 10): received mail across every alias, unread-then-recent.
              * It sits in the sticky header — always at the top of the
@@ -742,60 +825,6 @@ const Accounts = ({
                 </button>
               ) : null}
             </div>
-            <div className="sort_box">
-            {showSortOptions ? (
-              <></>
-            ) : (
-              <button
-                type="button"
-                className="sort_icon cursor"
-                aria-label={
-                  sortAscending ? "Sort ascending" : "Sort descending"
-                }
-                title={
-                  sortAscending
-                    ? "Ascending — click for descending"
-                    : "Descending — click for ascending"
-                }
-                onClick={() => setSortAscending(!sortAscending)}
-              >
-                <div>
-                  <SortDownIcon className={sortAscending ? "" : "highlight"} />
-                  <SortUpIcon className={sortAscending ? "highlight" : ""} />
-                </div>
-              </button>
-            )}
-            <div className="sort_text">
-              {showSortOptions ? (
-                <></>
-              ) : (
-                <button
-                  type="button"
-                  className="sort_current cursor"
-                  aria-haspopup="listbox"
-                  aria-expanded={false}
-                  onClick={() => setShowSortOptions(true)}
-                >
-                  {sortBy}
-                </button>
-              )}
-              {showSortOptions ? (
-                <div
-                  className="sort_select"
-                  role="listbox"
-                  aria-label="Sort accounts by"
-                  onMouseLeave={() => setShowSortOptions(false)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") setShowSortOptions(false);
-                  }}
-                >
-                  {sortOptionComponents}
-                </div>
-              ) : (
-                <></>
-              )}
-            </div>
-          </div>
           </div>
           <div className="tags_container">
             {accountComponents.length ? (
