@@ -121,11 +121,10 @@ impl SocketHandle {
         self.0.commands.send(Command::Write(data)).is_ok()
     }
 
-    /// Queues `data` and waits until it has been handed to the kernel, which
-    /// is how a large response is paced by the peer. False when the socket
-    /// went away first.
-    pub async fn write_flushed(&self, data: Bytes) -> bool {
-        if !self.write(data) {
+    /// Waits until everything queued so far has been handed to the kernel.
+    /// False when the socket went away first.
+    pub async fn flush(&self) -> bool {
+        if !self.is_writable() {
             return false;
         }
         let (reply, flushed) = oneshot::channel();
@@ -137,6 +136,16 @@ impl SocketHandle {
             _ = self.0.destroyed.cancelled() => false,
             answered = flushed => answered.is_ok() && !self.is_destroyed(),
         }
+    }
+
+    /// Queues `data` and waits until it has been handed to the kernel, which
+    /// is how a large response is paced by the peer. False when the socket
+    /// went away first.
+    pub async fn write_flushed(&self, data: Bytes) -> bool {
+        if !self.write(data) {
+            return false;
+        }
+        self.flush().await
     }
 
     /// Closes the write side once everything queued has gone out. Later

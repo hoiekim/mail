@@ -172,6 +172,33 @@ fn uid_ranges(session: &ImapSession, sequence_set: &SequenceSet, is_uid: bool) -
 // FETCH
 // ---------------------------------------------------------------------------
 
+/// Maximum number of messages read from the store in one FETCH batch, so an
+/// uncapped metadata FETCH (e.g. `FETCH 1:* (FLAGS UID)`) streams in bounded
+/// memory instead of materializing the whole mailbox at once.
+pub const FETCH_CHUNK_SIZE: usize = 500;
+
+/// Splits UID ranges that span more than `chunk_size` messages in `seq_to_uid`
+/// into sub-ranges of at most `chunk_size` messages each. Ranges within the
+/// bound (or against an empty mapping) pass through unchanged.
+pub fn chunk_uid_ranges(ranges: &[(f64, f64)], seq_to_uid: &[i64], chunk_size: usize) -> Vec<(f64, f64)> {
+    let chunk_size = chunk_size.max(1);
+    let mut out = Vec::with_capacity(ranges.len());
+    for &(start, end) in ranges {
+        let (lo, hi) = if start <= end { (start, end) } else { (end, start) };
+        let left = seq_to_uid.partition_point(|&uid| (uid as f64) < lo);
+        let right = seq_to_uid.partition_point(|&uid| (uid as f64) <= hi);
+        let slice = &seq_to_uid[left..right];
+        if slice.len() <= chunk_size {
+            out.push((start, end));
+        } else {
+            for chunk in slice.chunks(chunk_size) {
+                out.push((chunk[0] as f64, chunk[chunk.len() - 1] as f64));
+            }
+        }
+    }
+    out
+}
+
 fn is_row_metadata_item(item: &FetchDataItem) -> bool {
     matches!(
         item,
@@ -240,25 +267,21 @@ pub async fn fetch_messages_typed(
     // even if the session never enabled CONDSTORE.
     let emit_condstore = condstore_enabled || request.changed_since.is_some();
 
-    let outcome = async {
-        let messages = fetch_messages(&request, is_uid_command, store, selected_mailbox, session, emit_condstore).await;
-        process_fetch_messages(
-            messages,
-            &request,
-            is_uid_command,
-            store,
-            selected_mailbox,
-            session,
-            emit_condstore,
-            suppress_read_mark,
-        )
-        .await
-    }
+    let outcome = fetch_and_write_messages(
+        &request,
+        is_uid_command,
+        store,
+        selected_mailbox,
+        session,
+        emit_condstore,
+        suppress_read_mark,
+    )
     .await;
     match outcome {
-        Ok(()) => {
+        Ok(true) => {
             session.write(&format!("{tag} OK FETCH completed\r\n"));
         }
+        Ok(false) => {}
         Err(error) => {
             logger::error_with("FETCH error", json!({ "component": "imap" }), &error);
             session.write(&format!("{tag} NO FETCH failed\r\n"));
@@ -266,17 +289,20 @@ pub async fn fetch_messages_typed(
     }
 }
 
-/// The messages of every range, merged by mail id the way a `Map` merges:
-/// a mail named by two ranges keeps its first position and takes the later
-/// read.
-async fn fetch_messages(
+/// Reads and writes the messages of every range. Small requests keep the
+/// single-pass `join_all` + `merge_fetched` path; large ranges stream in
+/// `FETCH_CHUNK_SIZE` batches with a socket flush between batches so memory
+/// stays bounded. Returns `Ok(false)` if the socket closed mid-stream.
+#[allow(clippy::too_many_arguments)]
+async fn fetch_and_write_messages(
     request: &FetchRequest,
     is_uid_command: bool,
     store: &Store,
     selected_mailbox: &str,
     session: &ImapSession,
     condstore_enabled: bool,
-) -> Vec<(String, StoreFetchedMail)> {
+    suppress_read_mark: bool,
+) -> Result<bool> {
     let mut fields = get_requested_fields(&request.data_items);
     // MODSEQ comes with the same range read, whether asked for or implied
     // by CONDSTORE (RFC 4551 §3.3.2).
@@ -285,13 +311,64 @@ async fn fetch_messages(
     }
     let is_uid_fetch = request.sequence_set.kind == SequenceSetType::Uid || is_uid_command;
     let ranges = uid_ranges(session, &request.sequence_set, is_uid_fetch);
-    let reads = join_all(
-        ranges
+    let (chunks, total_matched) = {
+        let state = session.state();
+        let seq_to_uid = &state.seq_state.seq_to_uid;
+        let chunks = chunk_uid_ranges(&ranges, seq_to_uid, FETCH_CHUNK_SIZE);
+        let total_matched: usize = ranges
             .iter()
-            .map(|(start, end)| store.get_messages(selected_mailbox, *start, *end, fields.as_slice(), true, request.changed_since)),
-    )
-    .await;
-    merge_fetched(reads)
+            .map(|&(start, end)| {
+                let (lo, hi) = if start <= end { (start, end) } else { (end, start) };
+                let left = seq_to_uid.partition_point(|&uid| (uid as f64) < lo);
+                let right = seq_to_uid.partition_point(|&uid| (uid as f64) <= hi);
+                right - left
+            })
+            .sum();
+        (chunks, total_matched)
+    };
+    if chunks.len() == ranges.len() && total_matched <= FETCH_CHUNK_SIZE && ranges.len() <= 8 {
+        let reads = join_all(ranges.iter().map(|(start, end)| {
+            store.get_messages(selected_mailbox, *start, *end, fields.as_slice(), true, request.changed_since)
+        }))
+        .await;
+        let messages = merge_fetched(reads);
+        process_fetch_messages(
+            messages,
+            request,
+            is_uid_command,
+            store,
+            selected_mailbox,
+            session,
+            condstore_enabled,
+            suppress_read_mark,
+        )
+        .await?;
+        return Ok(true);
+    }
+
+    let mut seen: Option<HashSet<String>> = (ranges.len() > 1).then(HashSet::new);
+    for (start, end) in chunks {
+        let mut batch =
+            store.get_messages(selected_mailbox, start, end, fields.as_slice(), true, request.changed_since).await;
+        if let Some(seen) = seen.as_mut() {
+            batch.retain(|(id, _)| seen.insert(id.clone()));
+        }
+        process_fetch_messages(
+            batch,
+            request,
+            is_uid_command,
+            store,
+            selected_mailbox,
+            session,
+            condstore_enabled,
+            suppress_read_mark,
+        )
+        .await?;
+        if !session.socket().flush().await {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Merges range reads with `Map` semantics.

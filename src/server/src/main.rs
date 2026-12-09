@@ -1,5 +1,10 @@
 use std::time::Duration;
 
+// Queries build and drop a JSON map per row; mimalloc handles the churn faster
+// than the system allocator and returns freed pages to the OS after bursts.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use mail_server::alarm::send_alarm;
 use mail_server::postgres::initialize::{
     boot_maintenance, initialize_domains, initialize_postgres,

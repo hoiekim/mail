@@ -390,6 +390,11 @@ describe("FETCH: how many messages one command may return", () => {
     expect(await counted("UID FETCH 1:* (FLAGS)")).toEqual(answered(520, 1, 520));
   });
 
+  test("chunked multi-range metadata FETCH deduplicates overlapping ranges without dropping messages", async () => {
+    expect(await counted("UID FETCH 1:510,490:520 (FLAGS UID)")).toEqual(answered(520, 1, 520));
+    expect(await counted("UID FETCH 1:300,301:520 (FLAGS UID)")).toEqual(answered(520, 1, 520));
+  });
+
   test("BODY[HEADER] and BODY[HEADER.FIELDS] stop after the first 500 messages, still completing OK", async () => {
     expect(await counted("FETCH 1:* (BODY.PEEK[HEADER])")).toEqual(answered(500, 1, 500));
     expect(await counted("FETCH 1:* (FLAGS BODY.PEEK[HEADER.FIELDS (SUBJECT)])")).toEqual(answered(500, 1, 500));

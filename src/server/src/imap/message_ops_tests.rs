@@ -243,3 +243,38 @@ mod merge_fetched_tests {
         assert!(merge_fetched(vec![Vec::new(), Vec::new()]).is_empty());
     }
 }
+
+mod chunk_uid_ranges_tests {
+    use super::*;
+
+    #[test]
+    fn passes_through_ranges_within_chunk_size_or_empty_mapping() {
+        let uids = [10, 20, 30];
+        assert_eq!(chunk_uid_ranges(&[(10.0, 30.0)], &uids, 3), vec![(10.0, 30.0)]);
+        assert_eq!(chunk_uid_ranges(&[(1.0, f64::INFINITY)], &[], 500), vec![(1.0, f64::INFINITY)]);
+    }
+
+    #[test]
+    fn splits_sparse_range_by_actual_uid_count() {
+        let uids = [10, 50, 100, 500, 1000, 5000, 9000];
+        assert_eq!(
+            chunk_uid_ranges(&[(10.0, 9000.0)], &uids, 3),
+            vec![(10.0, 100.0), (500.0, 5000.0), (9000.0, 9000.0)]
+        );
+    }
+
+    #[test]
+    fn handles_inverted_and_mixed_ranges() {
+        let uids = [1, 2, 3, 4, 5, 100, 101];
+        assert_eq!(
+            chunk_uid_ranges(&[(5.0, 1.0), (100.0, 101.0)], &uids, 2),
+            vec![(1.0, 2.0), (3.0, 4.0), (5.0, 5.0), (100.0, 101.0)]
+        );
+    }
+
+    #[test]
+    fn respects_subrange_bounds_within_mapping() {
+        let uids = [1, 2, 3, 4, 5, 6, 7];
+        assert_eq!(chunk_uid_ranges(&[(2.0, 6.0)], &uids, 2), vec![(2.0, 3.0), (4.0, 5.0), (6.0, 6.0)]);
+    }
+}
