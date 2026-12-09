@@ -386,67 +386,76 @@ pub enum PromoteClaimResult {
 /// transaction. A name someone else owns moves to the claimant, its roles are
 /// dropped, and it is remembered as one of the previous owner's former domains.
 pub async fn promote_claim(user_id: &str, name: &str, token: &str) -> DbResult<PromoteClaimResult> {
-    let normalized = name.to_lowercase();
-    let claims = schema::table("domain_claims");
-    let domains = schema::table("domains");
-    let tx = pool().begin().await?;
-    let claimed = tx
-        .delete(
-            Delete::from("domain_claims")
-                .index(
-                    INDEX_DOMAIN_CLAIMS_NAME_USER,
-                    KeyRange::eq([claims.val("name", normalized.as_str()), claims.val("user_id", user_id)]),
+    let (user_id, normalized, token) = (user_id.to_string(), name.to_lowercase(), token.to_string());
+    with_transaction(|tx| {
+        Box::pin(async move {
+            let (user_id, token) = (user_id.as_str(), token.as_str());
+            let claims = schema::table("domain_claims");
+            let domains = schema::table("domains");
+            let claimed = tx
+                .delete(
+                    Delete::from("domain_claims")
+                        .index(
+                            INDEX_DOMAIN_CLAIMS_NAME_USER,
+                            KeyRange::eq([claims.val("name", normalized.as_str()), claims.val("user_id", user_id)]),
+                        )
+                        .filter(claims.eq("token", token)),
                 )
-                .filter(claims.eq("token", token)),
-        )
-        .await?;
-    if !claimed.any() {
-        tx.rollback().await?;
-        return Ok(PromoteClaimResult::Missing);
-    }
-    // No `FOR UPDATE`: the transaction is the only writer until it ends.
-    let existing = tx
-        .first(
-            Query::table("domains")
-                .index(INDEX_DOMAINS_NAME, KeyRange::eq([normalized.as_str()]))
-                .columns(["domain_id", "user_id"]),
-        )
-        .await?;
-    let mut previous_owner_id = None;
-    match existing {
-        None => {
-            tx.insert(
-                domains
-                    .insert(&[("name", normalized.as_str().into()), ("user_id", user_id.into())])
-                    .set("verified_at", now()),
-            )
-            .await?;
-        }
-        Some(row) if row.text("user_id") == user_id => {
-            tx.update(Update::table("domains").key(domains.key([row.text("domain_id")])).set("verified_at", now())).await?;
-        }
-        Some(row) => {
-            let domain_id = row.text("domain_id");
-            let previous = row.text("user_id");
-            let roles = schema::table("domain_roles");
-            tx.delete(Delete::from("domain_roles").range(KeyRange::eq([roles.val("domain_id", domain_id.as_str())]))).await?;
-            tx.insert(
-                schema::table("former_domains")
-                    .insert(&[("user_id", previous.as_str().into()), ("name", normalized.as_str().into())])
-                    .on_conflict_do_nothing_on(PRIMARY),
-            )
-            .await?;
-            tx.update(
-                domains
-                    .assign(Update::table("domains").key(domains.key([domain_id.as_str()])), &[("user_id", user_id.into())])
-                    .set("verified_at", now()),
-            )
-            .await?;
-            previous_owner_id = Some(previous);
-        }
-    }
-    tx.commit().await?;
-    Ok(PromoteClaimResult::Verified { previous_owner_id })
+                .await?;
+            if !claimed.any() {
+                // Nothing was written: committing leaves everything as it was.
+                return Ok(PromoteClaimResult::Missing);
+            }
+            // No `FOR UPDATE`: the transaction is the only writer until it ends.
+            let existing = tx
+                .first(
+                    Query::table("domains")
+                        .index(INDEX_DOMAINS_NAME, KeyRange::eq([normalized.as_str()]))
+                        .columns(["domain_id", "user_id"]),
+                )
+                .await?;
+            let mut previous_owner_id = None;
+            match existing {
+                None => {
+                    tx.insert(
+                        domains
+                            .insert(&[("name", normalized.as_str().into()), ("user_id", user_id.into())])
+                            .set("verified_at", now()),
+                    )
+                    .await?;
+                }
+                Some(row) if row.text("user_id") == user_id => {
+                    let domain = Update::table("domains").key(domains.key([row.text("domain_id")]));
+                    tx.update(domain.set("verified_at", now())).await?;
+                }
+                Some(row) => {
+                    let domain_id = row.text("domain_id");
+                    let previous = row.text("user_id");
+                    let roles = schema::table("domain_roles");
+                    let domain_roles = KeyRange::eq([roles.val("domain_id", domain_id.as_str())]);
+                    tx.delete(Delete::from("domain_roles").range(domain_roles)).await?;
+                    tx.insert(
+                        schema::table("former_domains")
+                            .insert(&[("user_id", previous.as_str().into()), ("name", normalized.as_str().into())])
+                            .on_conflict_do_nothing_on(PRIMARY),
+                    )
+                    .await?;
+                    tx.update(
+                        domains
+                            .assign(
+                                Update::table("domains").key(domains.key([domain_id.as_str()])),
+                                &[("user_id", user_id.into())],
+                            )
+                            .set("verified_at", now()),
+                    )
+                    .await?;
+                    previous_owner_id = Some(previous);
+                }
+            }
+            Ok(PromoteClaimResult::Verified { previous_owner_id })
+        })
+    })
+    .await
 }
 
 /// A person holding a role on a domain, the owner excluded.

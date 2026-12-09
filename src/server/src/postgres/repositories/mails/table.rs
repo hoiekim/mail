@@ -257,16 +257,31 @@ fn bound_rows(table: &TableSchema, bound: &[(&str, KeyValues)]) -> (Query, Vec<S
 }
 
 /// The key values a mutation filter binds, if it is one an index can read.
+/// A NULL binds nothing: `= NULL` matches no row, where an index key of
+/// NULL would read the rows that hold NULL; and in an IN list it matches
+/// nothing, so only the list's other values are read.
 fn filter_key_values(table: &TableSchema, column: &str, filter: &Filter) -> Option<KeyValues> {
     match filter {
-        Filter::Equals(value) | Filter::Compare { op: CompareOp::Eq, value: Some(value), .. } => {
+        Filter::Equals(value) | Filter::Compare { op: CompareOp::Eq, value: Some(value), .. } if !value.is_null() => {
             Some(KeyValues::One(table.value(column, value.clone())))
         }
-        Filter::In { values: Some(values), .. } if !values.is_empty() => Some(KeyValues::Any(distinct_values(
-            values.iter().map(|value| table.value(column, value.clone())).collect(),
-        ))),
+        Filter::In { values: Some(values), .. } => {
+            let values: Vec<DbValue> =
+                values.iter().filter(|value| !value.is_null()).map(|value| table.value(column, value.clone())).collect();
+            (!values.is_empty()).then(|| KeyValues::Any(distinct_values(values)))
+        }
         _ => None,
     }
+}
+
+/// The positions of the filters a read through `bound` consumed: for each
+/// column it binds, the first filter that gave the column its key values,
+/// which is the one [`bound_rows`] read. Any other filter on the column still
+/// applies.
+fn consumed(bound: &[(usize, &str)], used: &[String]) -> HashSet<usize> {
+    used.iter()
+        .filter_map(|column| bound.iter().find(|(_, name)| name == column).map(|(position, _)| *position))
+        .collect()
 }
 
 /// The condition a mutation filter puts on its column. An empty IN list is
@@ -301,14 +316,18 @@ fn filter_condition(table: &TableSchema, column: &str, filter: &Filter) -> DbRes
 /// The rows a mutation's filters match: the way in they bind, and a filter
 /// for the rest.
 fn mutation_rows(table: &TableSchema, filters: &[(&str, Filter)]) -> DbResult<Query> {
-    let bound: Vec<(&str, KeyValues)> = filters
+    let (positions, bound): (Vec<(usize, &str)>, Vec<(&str, KeyValues)>) = filters
         .iter()
-        .filter_map(|(column, filter)| filter_key_values(table, column, filter).map(|values| (*column, values)))
-        .collect();
+        .enumerate()
+        .filter_map(|(position, (column, filter))| {
+            filter_key_values(table, column, filter).map(|values| ((position, *column), (*column, values)))
+        })
+        .unzip();
     let (mut query, used) = bound_rows(table, &bound);
-    for (column, filter) in filters {
+    let consumed = consumed(&positions, &used);
+    for (position, (column, filter)) in filters.iter().enumerate() {
         let condition = filter_condition(table, column, filter)?;
-        if !used.iter().any(|used| used == column) {
+        if !consumed.contains(&position) {
             query = query.filter(condition);
         }
     }
@@ -334,18 +353,20 @@ impl<T: Into<Param>> From<T> for SelectFilter {
 /// The rows of `table` matching the select filters: the way in their
 /// equalities bind, and a filter for the rest.
 fn select_rows(table: &TableSchema, filters: &[(&str, SelectFilter)]) -> Query {
-    let bound: Vec<(&str, KeyValues)> = filters
+    let (positions, bound): (Vec<(usize, &str)>, Vec<(&str, KeyValues)>) = filters
         .iter()
-        .filter_map(|(column, filter)| match filter {
+        .enumerate()
+        .filter_map(|(position, (column, filter))| match filter {
             SelectFilter::Equals(value) if !value.is_null() => {
-                Some((*column, KeyValues::One(table.value(column, value.clone()))))
+                Some(((position, *column), (*column, KeyValues::One(table.value(column, value.clone())))))
             }
             _ => None,
         })
-        .collect();
+        .unzip();
     let (mut query, used) = bound_rows(table, &bound);
-    for (column, filter) in filters {
-        if used.iter().any(|used| used == column) {
+    let consumed = consumed(&positions, &used);
+    for (position, (column, filter)) in filters.iter().enumerate() {
+        if consumed.contains(&position) {
             continue;
         }
         query = query.filter(match filter {
@@ -654,7 +675,7 @@ mod tests {
     use super::script::with_script;
     use super::*;
     use crate::postgres::pool::test_database;
-    use crate::postgres::schema::{INDEX_MAILBOXES_USER_NAME, INDEX_MAILS_USER_MESSAGE, INDEX_MAILS_USER_SENT_UID};
+    use crate::postgres::schema::{INDEX_MAILBOXES_PARENT, INDEX_MAILBOXES_USER_NAME, INDEX_MAILS_USER_MESSAGE, INDEX_MAILS_USER_SENT_UID};
 
     const USER_ID: &str = "11111111-1111-1111-1111-111111111111";
     const MAIL_ID: &str = "22222222-2222-2222-2222-222222222222";
@@ -835,6 +856,26 @@ mod tests {
         // that prefix of it.
         let mapped = MAILBOX_UIDS.prepare_hard_delete(Param::from(USER_ID));
         assert!(matches!(access(&mapped), Access::Primary { ranges, .. } if ranges.len() == 1));
+
+        // `= NULL` binds no key, as a key of NULL would read the rows that
+        // hold NULL: it stays a filter, which matches nothing.
+        let nulls = [
+            Filter::Equals(Param::Null),
+            Filter::Compare { op: CompareOp::Eq, value: Some(Param::Null), not_null: true },
+        ];
+        for null in nulls {
+            let top = MAILBOXES.prepare_update_where(&[("parent_id", null)], &[("name", "x".into())], &[]).unwrap().unwrap();
+            assert_eq!(index_name(&top), None);
+            let Statement::Update(update) = &top else { panic!("an update") };
+            assert!(update.rows.filter.is_some());
+        }
+        // In an IN list, a NULL is left out of the keys read.
+        let parents = Filter::In { values: Some(vec![Param::Null, MAIL_ID.into()]), not_null: false };
+        let under = MAILBOXES.prepare_delete_where(&[("parent_id", parents)]).unwrap();
+        assert_eq!(index_name(&under), Some(INDEX_MAILBOXES_PARENT));
+        assert!(matches!(access(&under), Access::Index { ranges, .. } if ranges.len() == 1));
+        let only_null = Filter::In { values: Some(vec![Param::Null]), not_null: false };
+        assert_eq!(index_name(&MAILBOXES.prepare_delete_where(&[("parent_id", only_null)]).unwrap()), None);
     }
 
     #[test]
@@ -931,6 +972,23 @@ mod tests {
                 .await
                 .unwrap();
             assert!(none.is_empty());
+            // Two equalities on one column: the key reads one, and the other
+            // still applies, so no row passes both.
+            let both = MAILS
+                .update_where(
+                    &[
+                        ("user_id", Filter::from(user.as_str())),
+                        ("mail_id", Filter::from(ids[1].as_str())),
+                        ("mail_id", Filter::from(ids[2].as_str())),
+                    ],
+                    &[("read", false.into())],
+                    &["message_id"],
+                )
+                .await
+                .unwrap();
+            assert!(both.is_empty());
+            let either = [("mail_id", SelectFilter::from(ids[1].as_str())), ("mail_id", SelectFilter::from(ids[2].as_str()))];
+            assert!(MAILS.query_one(&either, None).await.unwrap().is_none());
 
             assert_eq!(
                 MAILS.delete_where(&[("user_id", Filter::from(user.as_str())), ("read", Filter::from(true))]).await.unwrap(),

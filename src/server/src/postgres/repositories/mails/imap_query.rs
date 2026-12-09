@@ -233,8 +233,10 @@ impl Window {
         if use_uid {
             return Window::Uids { low: start, high: end };
         }
-        match (u64::try_from(start - 1), u64::try_from(end - start + 1)) {
-            (Ok(offset), Ok(limit)) => Window::Positions { offset, limit },
+        let offset = start.checked_sub(1).and_then(|offset| u64::try_from(offset).ok());
+        let limit = end.checked_sub(start).and_then(|span| span.checked_add(1)).and_then(|limit| u64::try_from(limit).ok());
+        match (offset, limit) {
+            (Some(offset), Some(limit)) => Window::Positions { offset, limit },
             _ => Window::Positions { offset: 0, limit: 0 },
         }
     }
@@ -332,6 +334,14 @@ pub fn range_fields<S: AsRef<str>>(fields: &[S]) -> Vec<String> {
     safe_fields
 }
 
+/// The widest UID range a CHANGEDSINCE read takes through the box's UIDs,
+/// keeping the rows changed since; a wider range, or a range of sequence
+/// numbers, reads the rows changed since off the mod-sequence index. A client
+/// that syncs a box in chunks or names its UIDs one by one asks for many
+/// narrow ranges, and each then reads its own rows only, however many have
+/// changed elsewhere in the box.
+const CHANGED_UID_SPAN: i64 = 1_000;
+
 /// The statement behind an IMAP range read over `start..=end`: UIDs when
 /// `use_uid`, 1-based sequence numbers otherwise. The rows come in the
 /// box's UID order.
@@ -365,11 +375,14 @@ pub fn build_mails_by_range_query<S: AsRef<str>>(
 
     let mapped = mapped_box(mailbox);
     let uid = uid_of(mapped);
-    let rows = match changed_since {
-        None => window.rows(user_id, sent, mapped),
+    let rows = match (changed_since, window) {
+        (None, _) => window.rows(user_id, sent, mapped),
+        (Some(changed_since), Window::Uids { low, high }) if high.saturating_sub(low) < CHANGED_UID_SPAN => {
+            window.rows(user_id, sent, mapped).filter(col("m.modseq").gt(val(changed_since)))
+        }
         // Few rows change between two syncs: they are read off the
         // mod-sequence index and sorted into UID order.
-        Some(changed_since) => {
+        (Some(changed_since), _) => {
             let changed = changed_rows(user_id, sent, changed_since);
             let changed = match mapped {
                 None => changed,
@@ -1293,14 +1306,27 @@ mod tests {
     #[test]
     fn changed_since_reads_the_modseq_index_from_past_the_given_value_and_sorts_by_uid() {
         for mailbox in BOXES {
-            for use_uid in [true, false] {
-                let query = range(mailbox, 3.0, 9.0, use_uid, Some(5.0)).unwrap().query;
+            // Sequence numbers, and a UID range wider than CHANGED_UID_SPAN.
+            for (end, use_uid) in [(9.0, false), (f64::INFINITY, true), (1_003.0, true)] {
+                let query = range(mailbox, 3.0, end, use_uid, Some(5.0)).unwrap().query;
                 let (index, ranges) = way_in(&query);
                 assert_eq!((query.table.as_str(), index), ("mails", INDEX_MAILS_USER_SENT_MODSEQ));
                 let [user_id, sent] = domain_key(USER, false);
                 assert_eq!(ranges, [KeyRange::within([user_id, sent], Bound::excluded([val(5)]), Bound::Unbounded)]);
                 assert_eq!(query.order_by, [uid_of(mapped_box(mailbox)).into()], "{mailbox:?}");
                 assert_eq!(query.joins.len(), usize::from(mapped_box(mailbox).is_some()));
+            }
+        }
+    }
+
+    #[test]
+    fn changed_since_over_a_narrow_uid_range_reads_the_range_and_keeps_what_changed() {
+        for mailbox in BOXES {
+            for (start, end) in [(3.0, 9.0), (7.0, 7.0), (3.0, 1_002.0)] {
+                let query = range(mailbox, start, end, true, Some(5.0)).unwrap().query;
+                reads_the_uid_space(&query, mailbox);
+                let filter = format!("{:?}", query.filter);
+                assert!(filter.contains("modseq"), "{mailbox:?} {start}:{end}: {filter}");
             }
         }
     }
@@ -1333,6 +1359,10 @@ mod tests {
         assert_eq!(Window::of_store(0, 9, false), Window::Positions { offset: 0, limit: 0 });
         assert_eq!(Window::of_store(9, 3, false), Window::Positions { offset: 0, limit: 0 });
         assert_eq!(Window::of_store(9, 3, true), Window::Uids { low: 9, high: 3 });
+        // Extreme ends don't overflow: an impossible window addresses nothing.
+        assert_eq!(Window::of_store(i64::MIN, i64::MIN, false), Window::Positions { offset: 0, limit: 0 });
+        assert_eq!(Window::of_store(i64::MIN, i64::MAX, false), Window::Positions { offset: 0, limit: 0 });
+        assert_eq!(Window::of_store(1, i64::MAX, false), Window::Positions { offset: 0, limit: i64::MAX as u64 });
     }
 
     // the projection of a range read

@@ -329,9 +329,10 @@ fn typed(value: Value, ty: &Type) -> Value {
         }
         (Value::Bool(b), Type::Int) => Some(Value::Int(i64::from(*b))),
         (Value::Int(n), Type::Bool) if *n == 0 || *n == 1 => Some(Value::Bool(*n == 1)),
-        // A JSON string, number or boolean bound to a column of that kind.
-        (Value::Json(Json::String(text)), _) => return typed(Value::Text(text.clone()), ty),
-        (Value::Json(Json::Bool(b)), _) => return typed(Value::Bool(*b), ty),
+        // A JSON string, number or boolean bound to a column of that kind; a
+        // json column keeps it as the JSON it is.
+        (Value::Json(Json::String(text)), _) if !matches!(ty, Type::Json) => return typed(Value::Text(text.clone()), ty),
+        (Value::Json(Json::Bool(b)), _) if !matches!(ty, Type::Json) => return typed(Value::Bool(*b), ty),
         (Value::Json(Json::Number(n)), _) if !matches!(ty, Type::Json) => {
             let number = n.as_i64().map(Value::Int).unwrap_or_else(|| Value::Float(n.as_f64().unwrap_or(f64::NAN)));
             return typed(number, ty);
@@ -474,6 +475,12 @@ mod tests {
         assert_eq!(Param::from("true").typed(&Type::Bool), Value::Bool(true));
         assert_eq!(Param::from(r#"{"a":1}"#).typed(&Type::Json), Value::Json(json!({ "a": 1 })));
         assert_eq!(Param::json(&json!(["x"])).typed(&Type::Json), Value::Json(json!(["x"])));
+        // A JSON scalar bound to a json column stays the JSON it is.
+        for scalar in [json!("hello"), json!("true"), json!(true), json!(7), json!(null)] {
+            assert_eq!(Param::json(&scalar).typed(&Type::Json), Value::Json(scalar.clone()), "{scalar}");
+        }
+        assert_eq!(Param::json(&json!(true)).typed(&Type::Bool), Value::Bool(true));
+        assert_eq!(Param::json(&json!(7)).typed(&Type::Int), Value::Int(7));
         assert_eq!(Param::json(&json!({ "a": 1 })).typed(&Type::Text), Value::Text(r#"{"a":1}"#.into()));
         assert_eq!(
             Param::array(&["a", "b"]).typed(&Type::list(Type::Text)),

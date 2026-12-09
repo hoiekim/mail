@@ -598,6 +598,16 @@ describe("POST /api/mailgun-events — what is stored", () => {
     expect(await rowOf(inId.id)).toMatchObject({ event_id: inId.id, raw: inId });
     expect(await rowCount()).toBe(before + 3);
   });
+
+  test("an event the database fails to store is still answered with success, and leaves no row", async () => {
+    const before = await rowCount();
+    const id = eventId("unstorable");
+    await server.db.refuseWrites("mailgun_events", { event_id: id }, async () => {
+      expect((await send({ id, event: "delivered", recipient: "x@elsewhere.example" })).body).toEqual(SUCCESS);
+    });
+    expect(await rowOf(id)).toBeUndefined();
+    expect(await rowCount()).toBe(before);
+  });
 });
 
 describe("POST /api/mailgun-events — the reason, from delivery-status", () => {
@@ -1042,5 +1052,21 @@ describe("POST /api/mailgun-events — alarms", () => {
     ]);
     // The earlier database (PostgreSQL) could not hold the NUL, and the event left no row.
     expect(await rowOf(id, alarmed)).toMatchObject({ event_id: id, event: "permanent_fail", raw: data });
+  });
+
+  test("an event the database fails to store still raises its alarm", async () => {
+    await fresh();
+    const id = eventId("alarm-unstorable");
+    await alarmed.db.refuseWrites("mailgun_events", { event_id: id }, async () => {
+      expect((await send({ id, event: "permanent_fail", recipient: "x@elsewhere.example" }, alarmed)).body).toEqual(SUCCESS);
+      await waitFor(() => alarmed.alarms.alarms.length > 0, { what: "the alarm" });
+    });
+    expect(alarms()).toEqual([
+      {
+        title: "🚨 Mail Server Error: Mailgun: permanent_fail",
+        description: "**Event:** permanent_fail\n**Recipient:** x@elsewhere.example",
+      },
+    ]);
+    expect(await rowOf(id, alarmed)).toBeUndefined();
   });
 });
