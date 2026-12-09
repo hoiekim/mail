@@ -9,13 +9,6 @@ export const getMailsQueryUrl = (
     return `/api/mails/search/${encodeURIComponent(account)}`;
   }
 
-  // The unified list is the only URL that names no account: one server-side
-  // query across every alias (design doc §8). Search stays per-account even
-  // from the unified view — the search branch wins over the flag — so
-  // entering search parks the account as usual and clearing it returns to
-  // the view.
-  if (allAccounts) return "/api/mails/unified";
-
   let queryOption: string;
 
   switch (category) {
@@ -31,6 +24,13 @@ export const getMailsQueryUrl = (
     default:
       queryOption = "";
   }
+
+  // The unified list is the only URL that names no account: one server-side
+  // query of the folder across every alias (design doc §8). Search stays
+  // per-account even from the unified view — the search branch wins over
+  // the flag — so entering search parks the account as usual and clearing
+  // it returns to the view.
+  if (allAccounts) return `/api/mails/unified${queryOption}`;
 
   return `/api/mails/headers/${account}${queryOption}`;
 };

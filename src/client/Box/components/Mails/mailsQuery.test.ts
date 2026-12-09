@@ -31,6 +31,18 @@ describe("getMailsQueryUrl", () => {
     );
   });
 
+  it("names the folder of the unified view like an account's", () => {
+    expect(getMailsQueryUrl("alice@x.com", Category.SavedMails, true)).toBe(
+      "/api/mails/unified?saved=1"
+    );
+    expect(getMailsQueryUrl("alice@x.com", Category.SentMails, true)).toBe(
+      "/api/mails/unified?sent=1"
+    );
+    expect(getMailsQueryUrl("alice@x.com", Category.SpamMails, true)).toBe(
+      "/api/mails/unified?spam=1"
+    );
+  });
+
   it("keeps Search per-account even from the unified view", () => {
     // Search stays per-account (design doc §8): the search branch wins over
     // the flag, so entering search parks the account as usual.

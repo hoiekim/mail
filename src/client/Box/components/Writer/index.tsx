@@ -374,7 +374,8 @@ const Writer = () => {
       predicate: ({ queryKey }) =>
         typeof queryKey === "string" &&
         (queryKey.startsWith("/api/mails/thread/") ||
-          queryKey.startsWith("/api/mails/headers/"))
+          queryKey.startsWith("/api/mails/headers/") ||
+          queryKey.startsWith("/api/mails/unified"))
     });
     setIsWriterOpen(false);
     clearDraft();

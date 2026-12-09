@@ -20,6 +20,8 @@ export interface MailHeaderProps extends Omit<
   unread?: boolean;
   /** A click passes whether Shift was held; the keyboard passes nothing. */
   onClick?: (e?: { shiftKey: boolean }) => void;
+  /** The row's conversation is the one open beside the list. */
+  current?: boolean;
 }
 
 // Long address lists collapse after the first two (design doc §6), with a
@@ -70,8 +72,16 @@ export const AddressList = ({
 };
 
 const MailHeader = (props: MailHeaderProps) => {
-  const { mail, density, isSent, senders, count = 1, onClick, onMouseLeave } =
-    props;
+  const {
+    mail,
+    density,
+    isSent,
+    senders,
+    count = 1,
+    onClick,
+    onMouseLeave,
+    current
+  } = props;
   const unread = props.unread ?? !mail.read;
   const { duration } = getDateForMailHeader(new Date(mail.date));
 
@@ -96,6 +106,7 @@ const MailHeader = (props: MailHeaderProps) => {
       className="header cursor"
       role="button"
       tabIndex={0}
+      aria-current={current ? "true" : undefined}
       onClick={onClick}
       onKeyDown={onClick ? onKeyboardActivate(onClick) : undefined}
       onMouseLeave={onMouseLeave}

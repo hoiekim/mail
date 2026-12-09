@@ -154,7 +154,7 @@ const Header = ({ standalone = false }: { standalone?: boolean }) => {
     <header id="title_bar" className="sticky">
       <div className="title-inner">
         {isMenuButton ? (
-          <h1 className="title-menu">
+          <h1>
             <button
               type="button"
               ref={titleRef}

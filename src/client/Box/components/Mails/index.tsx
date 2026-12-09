@@ -9,7 +9,7 @@ import {
   SetStateAction
 } from "react";
 import { useQuery, useQueryClient } from "react-query";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { marked } from "marked";
 import {
   MailHeaderData,
@@ -127,6 +127,14 @@ export class MailsCache extends QueryCache<MailHeaderData[]> {
     super(getMailsQueryUrl(account, category, allAccounts));
   }
 }
+
+/** The folders the unified "All accounts" view lists, each its own cache. */
+const unifiedFolders = [
+  Category.AllMails,
+  Category.SavedMails,
+  Category.SentMails,
+  Category.SpamMails
+];
 
 // List header (design doc §5): the current folder with the selected
 // account's count from the accounts buckets. The count is per-account — the
@@ -380,7 +388,13 @@ const RenderedMail = ({
 
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const location = useLocation();
   const startReply = useStartReply();
+
+  // The mail open beside the list (the reading pane on wide screens) marks
+  // its conversation's row.
+  const { mailId: openMailId } = useParams<{ mailId?: string }>();
+  const isOpen = !!openMailId && mails.some((m) => m.id === openMailId);
 
   const onClickOpenInNewTab = () =>
     openMailInNewTab(queryClient, mail.id, resolvedTheme).catch(console.error);
@@ -391,7 +405,15 @@ const RenderedMail = ({
   // opens and renders cached data.
   const onClickMailcard = () => {
     actions.markRead([conversation]);
-    navigate(mailPagePath(mail.id), { state: FROM_LIST_STATE });
+    // With a mail already open beside the list, the next one takes its
+    // place rather than stacking up: closing the pane returns to the list
+    // in one step, however many rows were read.
+    if (openMailId) {
+      navigate(mailPagePath(mail.id), {
+        replace: true,
+        state: location.state
+      });
+    } else navigate(mailPagePath(mail.id), { state: FROM_LIST_STATE });
   };
 
   const onClickRow = (e?: { shiftKey?: boolean }) => {
@@ -425,6 +447,7 @@ const RenderedMail = ({
   if (conversation.unread) classes.push("unread");
   if (conversation.saved) classes.push("star");
   if (isSelected) classes.push("selected");
+  if (isOpen) classes.push("open");
 
   let searchHighlight;
 
@@ -494,6 +517,7 @@ const RenderedMail = ({
         senders={senders}
         count={mails.length}
         unread={conversation.unread}
+        current={isOpen}
         onClick={onClickRow}
         onMouseLeave={() => setOpenedKebab("")}
       />
@@ -656,10 +680,10 @@ const RenderedMails = ({
   } = useContext(Context);
   const selectedAccount = accountProp ?? contextAccount;
   const selectedCategory = categoryProp ?? contextCategory;
-  // The unified view is All Mails across accounts only; entering search
+  // The unified view is any folder across every account; entering search
   // keeps the flag but the search branch owns the URL there.
   const unified =
-    contextAllAccounts && selectedCategory === Category.AllMails;
+    !!contextAllAccounts && selectedCategory !== Category.Search;
 
   const [openedKebab, setOpenedKebab] = useState("");
 
@@ -832,7 +856,8 @@ const RenderedMails = ({
     // parked selection — the per-account caches and the bucket edit land
     // there, and the unified cache gets the same edit below.
     const mailAccount =
-      accountForMail(mail, accountsQuery.data) ?? selectedAccount;
+      accountForMail(mail, accountsQuery.data, selectedCategory) ??
+      selectedAccount;
 
     Object.values(Category).forEach((e) => {
       const mailsCache = new MailsCache(mailAccount, e);
@@ -853,8 +878,10 @@ const RenderedMails = ({
       });
     });
 
-    if (unified) {
-      new MailsCache(mailAccount, Category.AllMails, true).set((oldData) => {
+    // Every unified folder's cache gets the same edit: the mail may be
+    // listed in more than one of them.
+    unifiedFolders.forEach((e) => {
+      new MailsCache(mailAccount, e, true).set((oldData) => {
         if (!oldData) return oldData;
 
         const newData = [...oldData];
@@ -869,7 +896,7 @@ const RenderedMails = ({
 
         return newData;
       });
-    }
+    });
 
     accountsCache.set((oldData) => {
       if (!oldData) return oldData;
@@ -887,7 +914,8 @@ const RenderedMails = ({
   const markSavedInQueryData = (mail: MailHeaderData, save: boolean) => {
     const mailId = mail.id;
     const mailAccount =
-      accountForMail(mail, accountsQuery.data) ?? selectedAccount;
+      accountForMail(mail, accountsQuery.data, selectedCategory) ??
+      selectedAccount;
     accountsCache.set((oldData) => {
       if (!oldData) return oldData;
       return updateAccountInBuckets(
@@ -930,11 +958,10 @@ const RenderedMails = ({
       });
     });
 
-    if (unified) {
-      // The unified list is an All Mails view: a save only flips the star,
-      // the row stays — unlike the per-account Saved cache above, which
-      // splices the row in or out.
-      new MailsCache(mailAccount, Category.AllMails, true).set((oldData) => {
+    // The unified folders the same way: a save flips the star, and the
+    // unified Saved list gains or loses the row like the per-account one.
+    unifiedFolders.forEach((e) => {
+      new MailsCache(mailAccount, e, true).set((oldData) => {
         if (!oldData) return oldData;
         const newData = [...oldData];
         const foundIndex = newData.findIndex((e) => e.id === mailId);
@@ -945,9 +972,17 @@ const RenderedMails = ({
             saved: save
           });
         }
+        if (e === Category.SavedMails) {
+          if (foundIndex !== -1) newData.splice(foundIndex, 1);
+          else if (save) {
+            let i = 0;
+            while (new Date(newData[i]?.date) > new Date(mail.date)) i++;
+            newData.splice(i, 0, new MailHeaderData({ ...mail, saved: save }));
+          }
+        }
         return newData;
       });
-    }
+    });
   };
 
   // The account a mail in this list belongs to. In the unified view that is
@@ -955,7 +990,8 @@ const RenderedMails = ({
   // derivation finds the selected account (or falls back to it when the row
   // carries no recipient naming an account, e.g. from an older cache).
   const resolveMailAccount = (mail: MailHeaderData) =>
-    accountForMail(mail, accountsQuery.data) ?? selectedAccount;
+    accountForMail(mail, accountsQuery.data, selectedCategory) ??
+    selectedAccount;
 
   // Takes the messages out of the cached list and their counts out of the
   // accounts payload.
@@ -1139,13 +1175,14 @@ const RenderedMails = ({
     // Search shows the loaded result count; every folder shows the selected
     // account's count from the accounts buckets (null until they load, in
     // which case the header is the category name alone). The unified view
-    // sums unread across every account instead.
-    const viewName = unified ? "All accounts" : selectedCategory;
+    // sums the folder's count across every account instead; the title above
+    // already names the view, so the label names the folder.
+    const viewName = selectedCategory;
     const accountCount =
       selectedCategory === Category.Search
         ? null
         : unified
-          ? allAccountsCount(accountsQuery.data)
+          ? allAccountsCount(accountsQuery.data, selectedCategory)
           : accountCountForCategory(
               accountsQuery.data,
               selectedCategory,

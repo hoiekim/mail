@@ -229,21 +229,31 @@ pub async fn get_mail_header_page(
     Ok(MailHeaderPage { ids: page.ids, next: page.next })
 }
 
+/// The unified list's options for the folder `options` names.
+fn unified_options(options: &GetMailsOptions) -> UnifiedMailHeadersOptions {
+    UnifiedMailHeadersOptions { sent: options.sent, saved: options.saved, spam: options.spam, ..Default::default() }
+}
+
 /// The unified list's [`get_mail_header_page`].
 pub async fn get_unified_mail_header_page(
     user: &SignedUser,
     addresses: &[String],
+    options: &GetMailsOptions,
     limit: usize,
     after: Option<ListCursor>,
 ) -> DbResult<MailHeaderPage> {
-    let options = UnifiedMailHeadersOptions { after, ..Default::default() };
+    let options = UnifiedMailHeadersOptions { after, ..unified_options(options) };
     let page = repository::get_unified_mail_header_id_page(&user.id, addresses, &options, limit).await?;
     Ok(MailHeaderPage { ids: page.ids, next: page.next })
 }
 
 /// The ordered ids of the whole unified list (unread first, at most 10000).
-pub async fn get_unified_mail_header_ids(user: &SignedUser, addresses: &[String]) -> DbResult<Vec<String>> {
-    let options = UnifiedMailHeadersOptions { from: Some(0), size: Some(FULL_LIST_SIZE), ..Default::default() };
+pub async fn get_unified_mail_header_ids(
+    user: &SignedUser,
+    addresses: &[String],
+    options: &GetMailsOptions,
+) -> DbResult<Vec<String>> {
+    let options = UnifiedMailHeadersOptions { from: Some(0), size: Some(FULL_LIST_SIZE), ..unified_options(options) };
     repository::get_unified_mail_header_ids(&user.id, addresses, &options).await
 }
 
@@ -281,10 +291,11 @@ pub async fn get_mail_headers_delta(
 pub async fn get_unified_mail_headers_delta(
     user: &SignedUser,
     addresses: &[String],
+    options: &GetMailsOptions,
     since: &str,
     readers: &AddressOnDomains,
 ) -> MailHeadersDelta {
-    let delta = repository::get_unified_mail_headers_delta(&user.id, addresses, since).await;
+    let delta = repository::get_unified_mail_headers_delta(&user.id, addresses, &unified_options(options), since).await;
     MailHeadersDelta {
         as_of: delta.as_of,
         headers: delta.headers.iter().map(|row| Value::Object(to_mail_header_data(row, readers))).collect(),

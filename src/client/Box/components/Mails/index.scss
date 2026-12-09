@@ -643,6 +643,14 @@
     }
   }
 
+  // The conversation open in the reading pane beside the list: raised, with
+  // an accent on its leading edge.
+  .mailcard.open,
+  .mailcard.open:not(.skeleton):hover {
+    background-color: var(--surfaceRaised);
+    box-shadow: inset 3px 0 0 var(--blue);
+  }
+
   // Compact density (design doc §5): tighter rows; the snippet is hidden by
   // the component (density prop), so only the padding changes here.
   &.compact .mailcard {

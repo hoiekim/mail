@@ -10,6 +10,7 @@ import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { openedFromList } from "./components/Mails/mailPage";
 import { Writer, Accounts, Mails, Settings, Thread } from "./components";
 import { accountsShellClass } from "./components/Accounts/accountsMenu";
+import { hasReadingPane } from "./readingPane";
 import { Context } from "client";
 import Header from "client/Header";
 import "./index.scss";
@@ -20,7 +21,9 @@ export * from "./components";
 // message list, with the accounts list as a 320px column between them on
 // wide screens (see `hasAccountsColumn`) and a menu opened from the header
 // below that. The header belongs to the main pane: it heads the list's
-// column only, and the rail and accounts column run the full height. The rail becomes a bottom bar below 750px (see
+// column only, and the rail and accounts column run the full height. On the
+// widest screens an open mail takes a column beside the list (see
+// `hasReadingPane`). The rail becomes a bottom bar below 750px (see
 // Box/index.scss). Compose docks at the right edge of the grid, fully
 // on-screen — there are no negative pane offsets anywhere in this shell, and
 // no swipe math: the rail buttons are the explicit controls.
@@ -77,6 +80,11 @@ const Box = () => {
     if (scrollHeight - 100 <= offsetHeight + scrollTop) setPage((p) => p + 1);
   }, []);
 
+  // On a wide enough screen an open mail reads beside the list, which stays
+  // on screen to pick the next one; narrower, the mail covers the list.
+  const isReadingBeside =
+    !!mailId && !isSettingsOpen && hasReadingPane(viewSize.width);
+
   const onClickCenterCurtain = () => {
     if (!isWriterOpen) setIsAccountsOpen(false);
     setIsWriterOpen(false);
@@ -85,7 +93,9 @@ const Box = () => {
   return (
     <div
       className={
-        "shell " + accountsShellClass(viewSize.width, isAccountsOpen)
+        "shell " +
+        accountsShellClass(viewSize.width, isAccountsOpen) +
+        (isReadingBeside ? " reading-beside" : "")
       }
     >
       <Suspense fallback={<></>}>
@@ -96,7 +106,9 @@ const Box = () => {
         className={
           "center-col" +
           (isAccountsOpen ? " lock-scroll" : "") +
-          (isSettingsOpen || mailId ? " behind-settings" : "")
+          (isSettingsOpen || (mailId && !isReadingBeside)
+            ? " behind-settings"
+            : "")
         }
         onScroll={loadMoreNearBottom}
         ref={centerColRef}

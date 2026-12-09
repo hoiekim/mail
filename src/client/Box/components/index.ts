@@ -35,7 +35,7 @@ export class MailsSynchronizer {
         allAccounts
       );
       const countInMails =
-        !allAccounts && category === Category.SavedMails
+        category === Category.SavedMails
           ? mails.filter((e) => e.saved).length
           : mails.length;
 

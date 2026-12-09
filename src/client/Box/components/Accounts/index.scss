@@ -447,20 +447,14 @@
 }
 
 /* The accounts menu: opened from the account name in the header and shown
- * right under it — a popover over the list, its left edge under the title
- * button's. The header centres a --maxWidth column in the main pane (right
- * of --center-left, inside 0.5rem of padding) and the button sits at the
- * list's dot gutter less its own 10px padding (see Header/index.scss).
+ * centred right under it — a popover over the list. The title is centred
+ * over the main pane, right of --center-left (see Header/index.scss).
  * Wide screens show the list as a grid column instead (below). */
 .tab-holder .accounts {
   position: fixed;
   top: calc(var(--headerHeight) + 4px);
-  left: calc(
-    var(--center-left) + 0.5rem +
-      max(0px, (100vw - var(--center-left) - 1rem - var(--maxWidth)) / 2) +
-      var(--listInset) - 10px
-  );
-  transform: none;
+  left: calc(var(--center-left) + (100vw - var(--center-left)) / 2);
+  transform: translateX(-50%);
   width: min(360px, calc(100vw - 24px));
   height: auto;
   max-height: min(560px, calc(100dvh - var(--headerHeight) - 24px));
@@ -533,9 +527,8 @@
   }
 
   /* Keep the menu above the bottom bar, and on a phone's width give it
-   * the screen less a margin on each side rather than the title's offset. */
+   * the screen less a margin on each side. */
   .tab-holder .accounts {
-    left: 12px;
     width: min(420px, calc(100vw - 24px));
     max-height: calc(
       100dvh - var(--headerHeight) - var(--bottomBarHeight) - 16px

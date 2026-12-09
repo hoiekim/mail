@@ -102,8 +102,7 @@
 /* In the mailbox the header heads the main pane only: the rail and the
  * accounts column beside it run the full height with their own top rows
  * (design doc §4). It is a grid row of the shell rather than a sticky bar,
- * and the title starts where the list's text does — the column's left edge
- * plus the rows' dot gutter — instead of centring over the whole window. */
+ * with the title centred over the main pane, not over the whole window. */
 .shell > #title_bar {
   position: relative;
   z-index: auto;
@@ -113,24 +112,13 @@
   background-color: var(--bg);
 
   .title-inner {
-    justify-content: flex-start;
     width: 100%;
-    max-width: var(--maxWidth);
-    margin: 0 auto;
   }
 
   h1 {
-    justify-content: flex-start;
     max-width: 100%;
-    padding-left: var(--listInset);
     font-size: 22px;
     letter-spacing: -0.01em;
-  }
-
-  /* The menu button's own padding sits in the gutter, so its text lines up
-   * with the plain title's. */
-  h1.title-menu {
-    padding-left: calc(var(--listInset) - 10px);
   }
 
   .header-unread-count {

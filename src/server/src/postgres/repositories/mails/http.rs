@@ -186,11 +186,22 @@ pub async fn get_mail_headers_delta(
 }
 
 /// The unified list's [`get_mail_headers_delta`].
-pub async fn get_unified_mail_headers_delta(user_id: &str, addresses: &[String], since: &str) -> MailHeadersDeltaResult {
+pub async fn get_unified_mail_headers_delta(
+    user_id: &str,
+    addresses: &[String],
+    options: &UnifiedMailHeadersOptions,
+    since: &str,
+) -> MailHeadersDeltaResult {
     let read = async {
         let as_of = as_of().await?;
-        let eviction = build_unified_delta_eviction_query(user_id, addresses, since);
-        let list = UnifiedMailHeadersOptions { since: Some(since.to_string()), ..Default::default() };
+        let eviction = build_unified_delta_eviction_query(user_id, addresses, options, since);
+        let list = UnifiedMailHeadersOptions {
+            sent: options.sent,
+            saved: options.saved,
+            spam: options.spam,
+            since: Some(since.to_string()),
+            ..Default::default()
+        };
         let (headers, expunged) =
             tokio::join!(get_unified_mail_headers(user_id, addresses, &list), rows_of(&eviction));
         DbResult::Ok(MailHeadersDeltaResult { as_of, headers: headers?, expunged_ids: ids_of(expunged?) })

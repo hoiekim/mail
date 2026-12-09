@@ -508,6 +508,34 @@ describe("mail page — leaving", () => {
     }
   });
 
+  it("is Close in the reading pane beside the list, and leaves the same way", async () => {
+    const mount = await mountThread({
+      fromList: true,
+      context: { viewSize: { width: 1920, height: 1080 } }
+    });
+    try {
+      const button = mount.container.querySelector(".thread-back") as Element;
+      expect(button.textContent).toBe("Close");
+      await mount.click(button);
+      expect(mount.path()).toBe("/");
+    } finally {
+      await mount.teardown();
+    }
+  });
+
+  it("is Back where the page covers the list", async () => {
+    const mount = await mountThread({
+      context: { viewSize: { width: 1100, height: 800 } }
+    });
+    try {
+      expect(mount.container.querySelector(".thread-back")?.textContent).toBe(
+        "Back"
+      );
+    } finally {
+      await mount.teardown();
+    }
+  });
+
   it("Back from a page opened directly goes to the list", async () => {
     const mount = await mountThread({ fromList: false });
     try {

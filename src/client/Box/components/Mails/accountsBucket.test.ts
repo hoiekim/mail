@@ -497,9 +497,61 @@ describe("accountForMail", () => {
   });
 });
 
+describe("accountForMail in each folder", () => {
+  const sentToOther = mail({
+    from: addresses("me@x.com"),
+    to: addresses("other@x.com")
+  });
+
+  it("finds a Sent mail's sending account before its recipients", () => {
+    expect(accountForMail(sentToOther, data(), Category.SentMails)).toBe(
+      "me@x.com"
+    );
+    // In All the same mail is the recipient's.
+    expect(accountForMail(sentToOther, data(), Category.AllMails)).toBe(
+      "other@x.com"
+    );
+  });
+
+  it("finds a Spam mail's account in the spam bucket", () => {
+    const spam = mail({ to: addresses("spammy@x.com") });
+    expect(accountForMail(spam, data(), Category.SpamMails)).toBe(
+      "spammy@x.com"
+    );
+    expect(accountForMail(spam, data())).toBeNull();
+  });
+
+  it("falls to the sender in Saved when no recipient is an account", () => {
+    const saved = mail({
+      from: addresses("me@x.com"),
+      to: addresses("stranger@x.com")
+    });
+    expect(accountForMail(saved, data(), Category.SavedMails)).toBe("me@x.com");
+    expect(accountForMail(sentToOther, data(), Category.SavedMails)).toBe(
+      "other@x.com"
+    );
+  });
+});
+
 describe("allAccountsCount", () => {
   it("sums unread across every receiving account", () => {
     expect(allAccountsCount(data())).toEqual({ count: 4, noun: "unread" });
+  });
+
+  it("sums each folder's own count", () => {
+    // Saved on either side: 1 + 1 received, 1 sent.
+    expect(allAccountsCount(data(), Category.SavedMails)).toEqual({
+      count: 3,
+      noun: "saved"
+    });
+    expect(allAccountsCount(data(), Category.SentMails)).toEqual({
+      count: 5,
+      noun: "emails"
+    });
+    expect(allAccountsCount(data(), Category.SpamMails)).toEqual({
+      count: 5,
+      noun: "emails"
+    });
   });
 
   it("returns null before the accounts payload loads", () => {

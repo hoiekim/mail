@@ -39,6 +39,7 @@ import {
 import { AddressList } from "../Mails/components/MailHeader";
 import { openMailInNewTab, useStartReply } from "../Mails/mailActions";
 import { mailPagePath, openedFromList } from "../Mails/mailPage";
+import { hasReadingPane } from "../../readingPane";
 import {
   UNDO_WINDOW_MS,
   cancelDelete,
@@ -253,6 +254,7 @@ const Thread = ({ mailId }: { mailId: string }) => {
   const location = useLocation();
   const queryClient = useQueryClient();
   const {
+    viewSize,
     domains = [],
     theme = "system",
     isWriterOpen,
@@ -332,6 +334,16 @@ const Thread = ({ mailId }: { mailId: string }) => {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [goBack, isWriterOpen, isSettingsOpen, isAccountsOpen]);
+
+  // Beside the list (the reading pane on wide screens) the page is a pane
+  // to close, not a page to go back from.
+  const isBeside = !!viewSize && hasReadingPane(viewSize.width);
+  const backButton = (
+    <button type="button" className="thread-back" onClick={goBack}>
+      {isBeside ? <CloseIcon /> : <BackIcon />}
+      <span>{isBeside ? "Close" : "Back"}</span>
+    </button>
+  );
 
   const toggle = (id: string) =>
     setExpanded((current) => {
@@ -425,10 +437,7 @@ const Thread = ({ mailId }: { mailId: string }) => {
     return (
       <section className="thread" aria-label="Conversation" aria-busy="true">
         <div className="thread-bar">
-          <button type="button" className="thread-back" onClick={goBack}>
-            <BackIcon />
-            <span>Back</span>
-          </button>
+          {backButton}
         </div>
         <div className="thread-loading loading_animation" role="status">
           Loading conversation…
@@ -441,10 +450,7 @@ const Thread = ({ mailId }: { mailId: string }) => {
     return (
       <section className="thread" aria-label="Conversation">
         <div className="thread-bar">
-          <button type="button" className="thread-back" onClick={goBack}>
-            <BackIcon />
-            <span>Back</span>
-          </button>
+          {backButton}
         </div>
         <p className="thread-empty">
           This mail couldn&apos;t be found. It may have been deleted.
@@ -463,10 +469,7 @@ const Thread = ({ mailId }: { mailId: string }) => {
   return (
     <section className="thread" aria-label="Conversation">
       <div className="thread-bar">
-        <button type="button" className="thread-back" onClick={goBack}>
-          <BackIcon />
-          <span>Back</span>
-        </button>
+        {backButton}
         <span className="thread-count">
           {thread.length === 1 ? "1 message" : `${thread.length} messages`}
         </span>
@@ -543,6 +546,18 @@ const BackIcon = () => (
       strokeWidth="2"
       strokeLinecap="round"
       strokeLinejoin="round"
+    />
+  </svg>
+);
+
+const CloseIcon = () => (
+  <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+    <path
+      d="M4 4l8 8M12 4l-8 8"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
     />
   </svg>
 );

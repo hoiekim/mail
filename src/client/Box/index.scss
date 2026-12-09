@@ -48,6 +48,26 @@
     }
   }
 
+  /* The widest screens read a mail beside the list: the main pane splits
+   * 2 : 3 into the list and the open mail, each scrolling on its own, with
+   * the header over both (see `hasReadingPane`). */
+  &.accounts-column.reading-beside {
+    grid-template-columns: 80px 320px minmax(400px, 2fr) minmax(0, 3fr);
+
+    > #title_bar {
+      grid-column: 3 / -1;
+    }
+
+    > .center-col {
+      grid-column: 3;
+    }
+
+    > .center-col.thread-col {
+      grid-column: 4;
+      border-left: 1px solid var(--divider);
+    }
+  }
+
   /* Settings opens over the list in the same cell, so the list keeps its
    * scroll position and open message underneath. */
   .center-col {
@@ -129,7 +149,7 @@
 @media (max-width: 750px) {
   .shell {
     grid-template-columns: minmax(0, 1fr);
-    --center-left: 0;
+    --center-left: 0px;
 
     /* The rail is a bottom bar here; keep the list's tail above it, and
      * dock the writer above it too so the bar (and its Compose toggle)
