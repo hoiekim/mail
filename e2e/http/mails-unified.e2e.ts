@@ -351,9 +351,9 @@ describe("GET /api/mails/unified?since= — the delta", () => {
   test("a folder's delta evicts what left it: Spam gains the row All tombstones", async () => {
     const box = await newMailbox(server);
     const spam = await box.mail({ subject: "now spam", is_spam: true, updated: RECENT });
-    const unspammed = await box.mail({ subject: "no longer spam", updated: RECENT });
-    // Spam needs a spam row to list the address, as the accounts payload does.
-    await box.mail({ subject: "old spam", is_spam: true, updated: OLD });
+    // The only spam mail of `s`, marked Not spam: `s` is no longer a spam
+    // account, and its mail still leaves the Spam list.
+    const unspammed = await box.mail({ subject: "no longer spam", to: [addr(box.address("s"))], updated: RECENT });
     const all = await unified(box, `?since=${SINCE}`);
     expect(subjects(all.headers)).toEqual(["no longer spam"]);
     expect(all.expunged_ids).toEqual([spam.mail_id]);
@@ -362,21 +362,28 @@ describe("GET /api/mails/unified?since= — the delta", () => {
     expect(spamDelta.expunged_ids).toEqual([unspammed.mail_id]);
   });
 
+  test("the Saved delta evicts a mail unsaved since", async () => {
+    const box = await newMailbox(server);
+    const unsaved = await box.mail({ subject: "unsaved", updated: RECENT });
+    await box.mail({ subject: "still saved", saved: true, updated: RECENT });
+    await box.mail({ subject: "unsaved long ago", updated: OLD });
+    const saved = await unified(box, `?saved=1&since=${SINCE}`);
+    expect(subjects(saved.headers)).toEqual(["still saved"]);
+    expect(saved.expunged_ids).toEqual([unsaved.mail_id]);
+  });
+
   test("rows have the full list's shape", async () => {
     const box = await newMailbox(server);
     const mail = await box.mail({ cc: [addr("c@remote.example")], in_reply_to: "<p@x>", reference_ids: ["<p@x>"], updated: RECENT });
     expect((await unified(box, `?since=${SINCE}`)).headers).toEqual([headerOf(mail)]);
   });
 
-  test("a tombstone is only reported for an address the view still covers", async () => {
+  test("a tombstone is reported even once its account is gone", async () => {
     const box = await newMailbox(server);
     // The only mail of this account is expunged, so the account is no longer
-    // one of the user's received accounts and the view no longer covers it.
-    await box.mail({ subject: "lone expunged", to: [addr(box.address("gone"))], expunged: true, updated: RECENT });
-    expect(await unified(box, `?since=${SINCE}`)).toMatchObject({ headers: [], expunged_ids: [] });
-    // Once another mail names the account, the tombstone is reported.
-    await box.mail({ subject: "alive", to: [addr(box.address("gone"))], updated: OLD });
-    expect((await unified(box, `?since=${SINCE}`)).expunged_ids).toHaveLength(1);
+    // one of the user's received accounts; the delta still names the row.
+    const gone = await box.mail({ subject: "lone expunged", to: [addr(box.address("gone"))], expunged: true, updated: RECENT });
+    expect(await unified(box, `?since=${SINCE}`)).toMatchObject({ headers: [], expunged_ids: [gone.mail_id] });
   });
 
   test("never returns another user's rows or tombstones", async () => {

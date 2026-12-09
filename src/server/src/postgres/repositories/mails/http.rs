@@ -194,7 +194,7 @@ pub async fn get_unified_mail_headers_delta(
 ) -> MailHeadersDeltaResult {
     let read = async {
         let as_of = as_of().await?;
-        let eviction = build_unified_delta_eviction_query(user_id, addresses, options, since);
+        let eviction = build_unified_delta_eviction_query(user_id, options, since);
         let list = UnifiedMailHeadersOptions {
             sent: options.sent,
             saved: options.saved,

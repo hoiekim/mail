@@ -21,7 +21,7 @@ use serde_json::json;
 
 use mail_server::params;
 use mail_server::postgres::repositories::mails::http::{
-    get_unified_mail_header_ids, get_unified_mail_headers_delta, UnifiedMailHeadersOptions,
+    get_unified_mail_header_ids, get_unified_mail_headers_delta, MailHeaderResult, UnifiedMailHeadersOptions,
 };
 use mail_server::postgres::schema::schema;
 use mail_server::postgres::{pool, Param, Pool, PoolOptions, Row};
@@ -138,18 +138,33 @@ async fn scenario() {
     // The addresses bound are the ones read: Sent across `a` alone is empty.
     assert!(listed(&bob, &[a], sent.clone()).await.is_empty());
 
-    // Marking a received mail as spam moves it between the folders' deltas:
-    // All evicts it, Spam lists it.
+    // Each folder's delta names what left it, whichever way it left: `a`'s
+    // mail is marked spam, `s`'s only spam mail is marked Not spam (so `s` is
+    // no longer a spam account), and `b`'s saved mail is unsaved.
     let since = rows("SELECT (now() - interval '1 minute')::text AS since", vec![]).await[0].text("since");
-    rows("UPDATE mails SET is_spam = TRUE, updated = now() WHERE mail_id = $1", params![to_a.as_str()]).await;
-    let all_delta = get_unified_mail_headers_delta(&bob, &addresses(&[a, b]), &received, &since).await;
+    let touch = |set: &'static str, id: String| async move {
+        rows(&format!("UPDATE mails SET {set}, updated = now() WHERE mail_id = $1"), params![id.as_str()]).await;
+    };
+    touch("is_spam = TRUE", to_a.clone()).await;
+    touch("is_spam = FALSE", spam_to_s.clone()).await;
+    touch("saved = FALSE", to_b_saved.clone()).await;
+    let ids = |rows: &[MailHeaderResult]| {
+        sorted(rows.iter().map(|row| row["mail_id"].as_str().unwrap_or("").to_string()).collect())
+    };
+
+    // The addresses each folder spans now, as the accounts payload lists them.
+    let all_delta = get_unified_mail_headers_delta(&bob, &addresses(&[b, s]), &received, &since).await;
+    assert_eq!(ids(&all_delta.headers), sorted(vec![to_b_saved.clone(), spam_to_s.clone()]));
     assert_eq!(all_delta.expunged_ids, vec![to_a.clone()]);
-    assert!(all_delta.headers.is_empty());
-    let spam_delta = get_unified_mail_headers_delta(&bob, &addresses(&[s, a]), &spam, &since).await;
-    assert!(spam_delta.expunged_ids.is_empty());
-    let changed: Vec<String> =
-        spam_delta.headers.iter().map(|row| row["mail_id"].as_str().unwrap_or("").to_string()).collect();
-    assert_eq!(changed, vec![to_a.clone()]);
+
+    let spam_delta = get_unified_mail_headers_delta(&bob, &addresses(&[a]), &spam, &since).await;
+    assert_eq!(ids(&spam_delta.headers), vec![to_a.clone()]);
+    // `s` is not bound, and its mail is still named.
+    assert_eq!(sorted(spam_delta.expunged_ids), sorted(vec![spam_to_s.clone(), to_b_saved.clone()]));
+
+    let saved_delta = get_unified_mail_headers_delta(&bob, &addresses(&[b, s]), &saved, &since).await;
+    assert!(saved_delta.headers.is_empty());
+    assert_eq!(sorted(saved_delta.expunged_ids), sorted(vec![to_a.clone(), spam_to_s.clone(), to_b_saved.clone()]));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

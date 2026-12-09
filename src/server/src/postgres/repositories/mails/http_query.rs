@@ -318,26 +318,39 @@ pub fn build_unified_mail_header_id_page_query(
     build_unified_mail_headers_query(user_id, addresses, &options, Some(LIST_CURSOR_COLUMNS))
 }
 
+/// What a unified folder's delta reports as gone: the folder's flags
+/// negated, so a row that left the folder is named whichever way it left —
+/// expunged, flagged spam (or no longer spam, for Spam) or, for Saved,
+/// unsaved.
+fn unified_eviction_condition(options: &UnifiedMailHeadersOptions) -> &'static str {
+    match (options.saved, options.spam) {
+        (_, true) => "(expunged = TRUE OR is_spam = FALSE)",
+        (true, false) => "(expunged = TRUE OR is_spam = TRUE OR saved = FALSE)",
+        (false, false) => "(expunged = TRUE OR is_spam = TRUE)",
+    }
+}
+
+/// The ids of the user's rows changed after `since` that the folder no longer
+/// lists. Not bound to the folder's addresses: a row leaving a folder can take
+/// its account out of the folder's list with it (an address whose only spam
+/// mail is marked Not spam is no longer a spam account), and a tombstone for a
+/// row the client never listed removes nothing.
 pub fn build_unified_delta_eviction_query(
     user_id: &str,
-    addresses: &[String],
     options: &UnifiedMailHeadersOptions,
     since: &str,
 ) -> PreparedQuery {
-    let address_condition = build_unified_folder_condition(options, 2);
-    let eviction_condition =
-        if options.spam { "(expunged = TRUE OR is_spam = FALSE)" } else { "(expunged = TRUE OR is_spam = TRUE)" };
+    let eviction_condition = unified_eviction_condition(options);
     PreparedQuery {
         sql: format!(
             "
       SELECT mail_id FROM mails
       WHERE user_id = $1
-        AND {address_condition}
         AND {eviction_condition}
-        AND updated > $3
+        AND updated > $2
     "
         ),
-        values: vec![Param::from(user_id), Param::array(addresses), Param::from(since)],
+        values: vec![Param::from(user_id), Param::from(since)],
     }
 }
 
@@ -576,15 +589,22 @@ mod tests {
 
     #[test]
     fn a_unified_delta_evicts_by_its_folder() {
-        let addresses = vec!["a@x.test".to_string()];
-        let received = build_unified_delta_eviction_query("u", &addresses, &UnifiedMailHeadersOptions::default(), "s");
-        assert!(received.sql.contains("(expunged = TRUE OR is_spam = TRUE)"));
-        assert!(received.sql.contains("AS recipient"));
-        assert_eq!(text(&received.values[2]), "s");
-        let spam = UnifiedMailHeadersOptions { spam: true, ..Default::default() };
-        assert!(build_unified_delta_eviction_query("u", &addresses, &spam, "s").sql.contains("(expunged = TRUE OR is_spam = FALSE)"));
-        let sent = UnifiedMailHeadersOptions { sent: true, ..Default::default() };
-        assert!(build_unified_delta_eviction_query("u", &addresses, &sent, "s").sql.contains("AS sender"));
+        let received = build_unified_delta_eviction_query("u", &UnifiedMailHeadersOptions::default(), "s");
+        assert!(received.sql.contains("AND (expunged = TRUE OR is_spam = TRUE)\n"));
+        // Any of the user's rows, whichever account they named.
+        assert!(!received.sql.contains("ANY("));
+        assert_eq!(received.values.len(), 2);
+        assert_eq!(text(&received.values[0]), "u");
+        assert_eq!(text(&received.values[1]), "s");
+        let eviction = |options: UnifiedMailHeadersOptions| build_unified_delta_eviction_query("u", &options, "s").sql;
+        let spam = eviction(UnifiedMailHeadersOptions { spam: true, ..Default::default() });
+        assert!(spam.contains("AND (expunged = TRUE OR is_spam = FALSE)\n"));
+        let saved = eviction(UnifiedMailHeadersOptions { saved: true, ..Default::default() });
+        assert!(saved.contains("AND (expunged = TRUE OR is_spam = TRUE OR saved = FALSE)\n"));
+        let sent = eviction(UnifiedMailHeadersOptions { sent: true, ..Default::default() });
+        assert_eq!(sent, received.sql);
+        // Spam wins over the other flags, as the list's do.
+        assert_eq!(eviction(UnifiedMailHeadersOptions { sent: true, saved: true, spam: true, ..Default::default() }), spam);
     }
 
     #[test]
