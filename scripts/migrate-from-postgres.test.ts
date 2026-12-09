@@ -17,6 +17,7 @@ import {
   Delete,
   Expr,
   IndexDef,
+  Insert,
   KeyRange,
   Query,
   TableDef,
@@ -30,12 +31,14 @@ import {
 } from "@hoie/database-client";
 import { SQL } from "bun";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   batches,
   BATCH_BYTES,
   bytesOf,
+  Changes,
   copyOrder,
   DERIVED,
   Digest,
@@ -43,28 +46,42 @@ import {
   fitAddress,
   fitMessageId,
   fitRow,
+  type ForeignKey,
   JsonText,
   keyChecks,
+  keyFilter,
+  keyId,
+  keyLiteral,
+  keyValues,
   migrateFromPostgres,
+  missingForeignKeys,
   normalizeSubject,
+  parseArgs,
+  parseState,
   postgresSource,
   READ_BYTES,
+  readState,
   Refused,
   rowName,
   rowValues,
   runs,
+  schemaFingerprint,
   selfReferences,
   sourceColumns,
   sourceExpression,
   sourceSize,
+  syncFromPostgres,
   targetValue,
   threadSubjectKey,
+  upsert,
+  USAGE,
   type Output,
   type Source,
   type SourceRow,
   WRITE_BYTES,
   WRITERS,
   writers,
+  writeState,
 } from "./migrate-from-postgres";
 
 const ROOT = path.resolve(import.meta.dir, "..");
@@ -674,6 +691,185 @@ test("rowName names a row by its primary key, a long value cut", () => {
   expect(rowName(SMALL.mail_mailbox_uid, ["u", "é".repeat(100), "m"])).toBe(`mail_mailbox_uid user_id="u" mailbox="${"é".repeat(40)}"… (200 bytes) mail_id="m"`);
 });
 
+// ---------------------------------------------------------------------------
+// The two phases' parts.
+
+describe("keys", () => {
+  const id = "6f1c8f5e-1c2b-4d3a-9e8f-0a1b2c3d4e5f";
+
+  test("a key is its values as the target stores them, the same text from either side, and back", () => {
+    const values: Value[] = [Uuid.parse(id), "﻿é'\"\\ 👋", 9007199254740993n, true, new Timestamp(1709251199123456n), null];
+    const key = keyId(values);
+    expect(key).toBe(JSON.stringify([`u${id}`, "s﻿é'\"\\ 👋", "n9007199254740993", "btrue", "t1709251199123456", null]));
+    expect(keyValues(key)).toEqual(values);
+    expect(keyId(keyValues(key))).toBe(key);
+    // The target reads a small integer as a number, Postgres's as a bigint.
+    expect(keyId([5])).toBe(keyId([5n]));
+    // Kinds that print alike are different keys.
+    expect(keyId(["5"])).not.toBe(keyId([5n]));
+    expect(keyId([id])).not.toBe(keyId([Uuid.parse(id)]));
+    expect(keyId(["true"])).not.toBe(keyId([true]));
+    expect(() => keyValues(JSON.stringify([["j", "z"]]))).toThrow("no key value for");
+  });
+
+  test("a key's literal is its text in E'…', a backslash and a quote doubled", () => {
+    expect(keyLiteral("plain")).toBe("E'plain'");
+    expect(keyLiteral("it's")).toBe("E'it''s'");
+    expect(keyLiteral("a\\b")).toBe("E'a\\\\b'");
+    expect(keyLiteral("\\'")).toBe("E'\\\\'''");
+    expect(keyLiteral("''\\\\")).toBe("E'''''\\\\\\\\'");
+    expect(keyLiteral("")).toBe("E''");
+    expect(keyLiteral("Grüße 👋\n\t")).toBe("E'Grüße 👋\n\t'");
+    expect(keyFilter(SMALL.mails, [["a"], ["b'"]])).toBe(`("mail_id") IN ((E'a'), (E'b'''))`);
+    expect(keyFilter(SMALL.mail_mailbox_uid, [["u", "IN\\BOX", "m"]])).toBe(`("user_id", "mailbox", "mail_id") IN ((E'u', E'IN\\\\BOX', E'm'))`);
+  });
+
+  test("the diff: a key STATE lacks is new, one with another xmin changed, one Postgres lacks removed", () => {
+    const key = (k: string) => ({ id: k, texts: [k] });
+    const changes = new Changes(
+      new Map([
+        ["a", "1"],
+        ["b", "2"],
+        ["c", "3"],
+        ["d", "4"],
+      ]),
+    );
+    changes.see(key("a"), "1");
+    changes.see(key("b"), "7");
+    // An xmin another key had is nothing to a new key.
+    changes.see(key("e"), "1");
+    changes.see(key("d"), "4");
+    changes.see(key("f"), "9");
+    expect({ added: changes.added, changed: changes.changed, removed: changes.removed }).toEqual({ added: [key("e"), key("f")], changed: [key("b")], removed: ["c"] });
+    const none = new Changes(new Map([["a", "1"]]));
+    none.see(key("a"), "1");
+    expect({ added: none.added, changed: none.changed, removed: none.removed }).toEqual({ added: [], changed: [], removed: [] });
+  });
+
+  test("a row is written over the target's by its primary key, every other column updated", () => {
+    const names = SMALL.users.columns.map((c) => c.name);
+    const spec = upsert(SMALL.users, names, [[Uuid.parse(id), "ann", null, null]]).spec;
+    expect(spec.columns).toEqual(names);
+    expect(spec.source).toMatchObject({ kind: "values", rows: [[{ kind: "value" }, { kind: "value" }, { kind: "value" }, { kind: "value" }]] });
+    expect(spec.onConflict).toEqual({ kind: "do_update", target: "primary", set: ["username", "email", "updated"].map((c) => ({ column: c, value: { kind: "excluded", name: c } })), filter: null });
+    // A table of key columns only has nothing to update.
+    const pairs = new TableDef("pairs").column(uuidColumn("a")).column(uuidColumn("b")).primaryKey(["a", "b"]).spec;
+    expect(upsert(pairs, ["a", "b"], [[Uuid.parse(id), Uuid.parse(id)]]).spec.onConflict).toEqual({ kind: "do_nothing", target: "primary" });
+  });
+});
+
+describe("the target's schema and foreign keys", () => {
+  const tables = copyOrder(Object.values(SMALL));
+
+  test("the fingerprint follows the tables' columns, types, nullability and keys, not their order", () => {
+    const print = schemaFingerprint(tables);
+    expect(print).toMatch(/^[0-9a-f]{64}$/);
+    expect(schemaFingerprint([...tables].reverse())).toBe(print);
+    const changed = (t: Table) => schemaFingerprint(tables.map((x) => (x.name === t.name ? t : x)));
+    const { users, mailboxes, mail_mailbox_uid } = SMALL;
+    const email = (c: Partial<Column>) => ({ ...users, columns: users.columns.map((x) => (x.name === "email" ? { ...x, ...c } : x)) });
+    expect(changed(email({ nullable: false }))).not.toBe(print);
+    expect(changed(email({ type: { kind: "json" } }))).not.toBe(print);
+    expect(changed(email({ name: "mail" }))).not.toBe(print);
+    expect(changed({ ...users, columns: [...users.columns, column("nickname", { kind: "text" })] })).not.toBe(print);
+    expect(changed({ ...mail_mailbox_uid, primaryKey: ["user_id", "mailbox", "uid"] })).not.toBe(print);
+    expect(changed({ ...mailboxes, foreignKeys: mailboxes.foreignKeys.map((fk) => ({ ...fk, onDelete: "set_null" as const })) })).not.toBe(print);
+    expect(changed({ ...mailboxes, foreignKeys: mailboxes.foreignKeys.slice(1) })).not.toBe(print);
+    expect(schemaFingerprint(tables.filter((t) => t.name !== "mail_mailbox_uid"))).not.toBe(print);
+  });
+
+  test("each of the target's foreign keys must be one Postgres has, whatever it does on a delete", () => {
+    const all: ForeignKey[] = [
+      { table: "mailboxes", columns: ["user_id"], refTable: "users", refColumns: ["user_id"] },
+      { table: "mailboxes", columns: ["parent_id"], refTable: "mailboxes", refColumns: ["mailbox_id"] },
+      { table: "mails", columns: ["user_id"], refTable: "users", refColumns: ["user_id"] },
+      { table: "mail_mailbox_uid", columns: ["mail_id"], refTable: "mails", refColumns: ["mail_id"] },
+    ];
+    expect(missingForeignKeys(tables, all)).toEqual([]);
+    // Postgres may have more.
+    expect(missingForeignKeys(tables, [...all, { table: "users", columns: ["email"], refTable: "users", refColumns: ["username"] }])).toEqual([]);
+    expect(missingForeignKeys(tables, all.slice(1, 3))).toEqual([
+      "mailboxes_user_id_fkey: mailboxes (user_id) to users (user_id), on delete cascade",
+      "mail_mailbox_uid_mail_id_fkey: mail_mailbox_uid (mail_id) to mails (mail_id), on delete cascade",
+    ]);
+    // Another table, other columns or another order isn't the same key.
+    const instead = (fk: Partial<ForeignKey>) => missingForeignKeys(tables, [{ ...all[2]!, ...fk }, ...all.filter((_, i) => i !== 2)]);
+    const mails = ["mails_user_id_fkey: mails (user_id) to users (user_id), on delete cascade"];
+    expect(instead({ refTable: "mailboxes" })).toEqual(mails);
+    expect(instead({ refColumns: ["username"] })).toEqual(mails);
+    expect(instead({ table: "mailboxes" })).toEqual(mails);
+    expect(instead({ columns: ["mail_id"] })).toEqual(mails);
+    const pairs = new TableDef("pairs").column(uuidColumn("a")).column(uuidColumn("b")).primaryKey(["a", "b"]).spec;
+    const pointing = new TableDef("pointing").column(uuidColumn("id")).column(uuidColumn("a")).column(uuidColumn("b")).primaryKey(["id"]).foreignKey(["a", "b"], "pairs", "restrict").spec;
+    const fk = { table: "pointing", columns: ["a", "b"], refTable: "pairs", refColumns: ["a", "b"] };
+    expect(missingForeignKeys([pairs, pointing], [fk])).toEqual([]);
+    expect(missingForeignKeys([pairs, pointing], [{ ...fk, refColumns: ["b", "a"] }])).toEqual(["pointing_a_b_fkey: pointing (a, b) to pairs (a, b), on delete restrict"]);
+  });
+});
+
+describe("STATE", () => {
+  let dir = "";
+  beforeAll(() => {
+    dir = mkdtempSync(path.join(tmpdir(), "mail-state-"));
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  test("is written for its owner only, through a file it renames, and read back as it was", () => {
+    const file = path.join(dir, "state");
+    const tables = new Map([
+      [
+        "users",
+        new Map([
+          [keyId([Uuid.parse("6f1c8f5e-1c2b-4d3a-9e8f-0a1b2c3d4e5f")]), "123"],
+          [keyId(["﻿\"'\\ 👋", 5n, false]), "4294967295"],
+        ]),
+      ],
+      ["empty", new Map<string, string>()],
+    ]);
+    writeState(file, { schema: "abc", tables });
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(existsSync(`${file}.tmp`)).toBe(false);
+    expect(readState(file)).toEqual({ schema: "abc", tables });
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+      version: 1,
+      schema: "abc",
+      tables: { users: [[["u6f1c8f5e-1c2b-4d3a-9e8f-0a1b2c3d4e5f"], "123"], [["s﻿\"'\\ 👋", "n5", "bfalse"], "4294967295"]], empty: [] },
+    });
+    // Over a STATE, and over what a run that stopped left.
+    writeFileSync(`${file}.tmp`, "{", { mode: 0o644 });
+    writeState(file, { schema: "def", tables: new Map() });
+    expect(readState(file)).toEqual({ schema: "def", tables: new Map() });
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+  });
+
+  test("that isn't one this script wrote is refused", () => {
+    expect(() => readState(path.join(dir, "none"))).toThrow(`can't read STATE: ENOENT`);
+    expect(() => readState(dir)).toThrow(`can't read STATE: EISDIR`);
+    expect(() => parseState(`{"version": 1, "schema": "x", "tables": {"users": [`)).toThrow("STATE isn't a state this script wrote: ");
+    expect(() => parseState("[]")).toThrow("STATE isn't a state this script wrote: it isn't a JSON object");
+    expect(() => parseState(`{"version": 2, "schema": "x", "tables": {}}`)).toThrow("STATE is of version 2, and this script reads version 1: run live again");
+    expect(() => parseState(`{"schema": "x", "tables": {}}`)).toThrow("STATE is of version none, and this script reads version 1: run live again");
+    expect(() => parseState(`{"version": "1", "schema": "x", "tables": {}}`)).toThrow(`STATE is of version "1"`);
+    expect(() => parseState(`{"version": 1, "tables": {}}`)).toThrow("it has no schema or no tables");
+    expect(() => parseState(`{"version": 1, "schema": "x", "tables": []}`)).toThrow("it has no schema or no tables");
+    expect(() => parseState(`{"version": 1, "schema": "x", "tables": {"users": {}}}`)).toThrow("users isn't a list");
+    for (const row of [`["u", "1"]`, `[["u"], 1]`, `[["u"]]`, `[["u"], "1", "2"]`, `[[1], "1"]`, `{}`]) {
+      expect(() => parseState(`{"version": 1, "schema": "x", "tables": {"users": [${row}]}}`)).toThrow("a row of users isn't [key, xmin]");
+    }
+  });
+});
+
+test("arguments other than none, live STATE or sync STATE get the usage, and the run exits 2", async () => {
+  expect(parseArgs([])).toEqual({ mode: "copy" });
+  expect(parseArgs(["live", "s"])).toEqual({ mode: "live", state: "s" });
+  expect(parseArgs(["sync", "s"])).toEqual({ mode: "sync", state: "s" });
+  for (const args of [["copy"], ["live"], ["sync"], ["live", ""], ["sync", "a", "b"], ["--help"], ["Live", "s"]]) {
+    expect({ args, parsed: parseArgs(args) }).toEqual({ args, parsed: null });
+    // Before the settings: none are given.
+    expect({ args, ...(await run([process.execPath, SCRIPT, ...args], {})) }).toEqual({ args, stdout: "", stderr: `${USAGE}\n`, code: 2 });
+  }
+});
+
 describe("the thread subject key, as the server's", () => {
   test.each(SUBJECT_KEY)("%s", (_name, parts, key, normalized) => {
     const subject = expand(parts);
@@ -942,6 +1138,62 @@ function seed(table: Table, c: Column, row: number, pgType: string, maxLength: n
   }
 }
 
+// A row as the copy writes it, in the order of the target's columns, from
+// its values in Postgres: the derived ones computed by the port the vectors
+// above prove.
+const asCopied = (t: Table, values: Record<string, unknown>): unknown[] =>
+  t.columns.map((c) => {
+    const derived = DERIVED[`${t.name}.${c.name}`];
+    return derived ? derived.value(String(values[derived.from])) : values[c.name];
+  });
+
+// Two rows in each table (see `seed`), parents first, so each foreign key
+// can name a row already in; each table's rows as the copy writes them.
+async function seedEveryTable(pg: SQL, tables: Table[]): Promise<Map<string, unknown[][]>> {
+  const seeded = new Map<string, unknown[][]>();
+  const pgColumns = new Map<string, { type: string; max: number | null }>();
+  for (const r of await pg.unsafe("SELECT table_name, column_name, data_type, character_maximum_length FROM information_schema.columns WHERE table_schema = current_schema()")) {
+    pgColumns.set(`${r.table_name}.${r.column_name}`, { type: r.data_type, max: r.character_maximum_length ?? null });
+  }
+  for (const t of tables) {
+    seeded.set(t.name, []);
+    for (let row = 0; row < 2; row++) {
+      const columns = sourceColumns(t);
+      const values = Object.fromEntries(columns.map((c) => [c.name, seed(t, c, row, pgColumns.get(`${t.name}.${c.name}`)!.type, pgColumns.get(`${t.name}.${c.name}`)!.max)]));
+      for (const fk of t.foreignKeys) {
+        // A tree's pointer is NULL here: the tests seed trees of their own.
+        if (fk.refTable === t.name) {
+          for (const name of fk.columns) values[name] = { ...values[name]!, param: null, value: null };
+          continue;
+        }
+        const parent = tables.find((p) => p.name === fk.refTable)!;
+        fk.columns.forEach((name, k) => {
+          if (values[name]!.param === null) return;
+          const refColumn = fk.refColumns[k] ?? parent.primaryKey[k]!;
+          // Each row points at the parent's row of its own number, so rows
+          // that are unique per parent stay unique.
+          const v = seeded.get(fk.refTable)![row]![parent.columns.findIndex((c) => c.name === refColumn)];
+          values[name] = { ...values[name]!, param: String(v), value: v };
+        });
+      }
+      await insertRow(pg, t.name, values);
+      seeded.get(t.name)!.push(asCopied(t, Object.fromEntries(columns.map((c) => [c.name, values[c.name]!.value]))));
+    }
+  }
+  return seeded;
+}
+
+// A table's rows as the target holds them, text read as its bytes so that
+// a leading BOM is kept, and JSON as its text, every digit kept.
+const keepBom = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const holds = async (db: Db, t: Table): Promise<Digest> => {
+  const d = new Digest();
+  const kinds = t.columns.map((c) => c.type.kind);
+  const query = t.columns.reduce((q, c, i) => q.select(c.name, kinds[i] === "text" ? col(c.name).cast(Type.Bytes) : kinds[i] === "json" ? col(c.name).cast(Type.Text) : col(c.name)), Query.table(t.name));
+  for (const row of await db.query(query)) d.add(row.values.map((v, i) => (v instanceof Uint8Array ? keepBom.decode(v) : kinds[i] === "json" && typeof v === "string" ? new JsonText(v) : v)));
+  return d;
+};
+
 describe.skipIf(!POSTGRES_URL || !DATABASE_URL)("a copy from Postgres", () => {
   let pgAdmin: SQL;
   let pg: SQL;
@@ -955,15 +1207,6 @@ describe.skipIf(!POSTGRES_URL || !DATABASE_URL)("a copy from Postgres", () => {
   // The mails seeded beside the generic rows, by what they show.
   const mail: Record<string, string> = {};
   const tree: Record<string, string> = {};
-
-  // A row as the copy writes it, in the order of the target's columns, from
-  // its values in Postgres: the derived ones computed by the port the vectors
-  // above prove.
-  const asCopied = (t: Table, values: Record<string, unknown>): unknown[] =>
-    t.columns.map((c) => {
-      const derived = DERIVED[`${t.name}.${c.name}`];
-      return derived ? derived.value(String(values[derived.from])) : values[c.name];
-    });
 
   // Inserts a row into Postgres and expects it in the target; the columns
   // not given take their defaults on both sides, read back from Postgres.
@@ -983,37 +1226,7 @@ describe.skipIf(!POSTGRES_URL || !DATABASE_URL)("a copy from Postgres", () => {
     pg = new SQL(main.sourceUrl, { max: 1 });
     target = Client.lazy(main.targetUrl);
     tables = copyOrder(await target.describe());
-
-    const pgColumns = new Map<string, { type: string; max: number | null }>();
-    for (const r of await pg.unsafe("SELECT table_name, column_name, data_type, character_maximum_length FROM information_schema.columns WHERE table_schema = current_schema()")) {
-      pgColumns.set(`${r.table_name}.${r.column_name}`, { type: r.data_type, max: r.character_maximum_length ?? null });
-    }
-    // Parents first, so each foreign key can name a row already in.
-    for (const t of tables) {
-      expected.set(t.name, []);
-      for (let row = 0; row < 2; row++) {
-        const columns = sourceColumns(t);
-        const seeded = Object.fromEntries(columns.map((c) => [c.name, seed(t, c, row, pgColumns.get(`${t.name}.${c.name}`)!.type, pgColumns.get(`${t.name}.${c.name}`)!.max)]));
-        for (const fk of t.foreignKeys) {
-          // A tree's pointer is NULL here: the tree below has its own rows.
-          if (fk.refTable === t.name) {
-            for (const name of fk.columns) seeded[name] = { ...seeded[name]!, param: null, value: null };
-            continue;
-          }
-          const parent = tables.find((p) => p.name === fk.refTable)!;
-          fk.columns.forEach((name, k) => {
-            if (seeded[name]!.param === null) return;
-            const refColumn = fk.refColumns[k] ?? parent.primaryKey[k]!;
-            // Each row points at the parent's row of its own number, so rows
-            // that are unique per parent stay unique.
-            const v = rowsOf(fk.refTable)[row]![parent.columns.findIndex((c) => c.name === refColumn)];
-            seeded[name] = { ...seeded[name]!, param: String(v), value: v };
-          });
-        }
-        await insertRow(pg, t.name, seeded);
-        rowsOf(t.name).push(asCopied(t, Object.fromEntries(columns.map((c) => [c.name, seeded[c.name]!.value]))));
-      }
-    }
+    for (const [name, rows] of await seedEveryTable(pg, tables)) expected.set(name, rows);
 
     const user = String(rowsOf("users")[0]![0]);
     const userId: Seeded = { sql: "$::uuid", param: user, value: Uuid.parse(user) };
@@ -1101,16 +1314,6 @@ describe.skipIf(!POSTGRES_URL || !DATABASE_URL)("a copy from Postgres", () => {
     await pgAdmin?.close();
   });
 
-  // A table's rows as the target holds them, text read as its bytes so that
-  // a leading BOM is kept, and JSON as its text, every digit kept.
-  const keepBom = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-  const holds = async (db: Db, t: Table): Promise<Digest> => {
-    const d = new Digest();
-    const kinds = t.columns.map((c) => c.type.kind);
-    const query = t.columns.reduce((q, c, i) => q.select(c.name, kinds[i] === "text" ? col(c.name).cast(Type.Bytes) : kinds[i] === "json" ? col(c.name).cast(Type.Text) : col(c.name)), Query.table(t.name));
-    for (const row of await db.query(query)) d.add(row.values.map((v, i) => (v instanceof Uint8Array ? keepBom.decode(v) : kinds[i] === "json" && typeof v === "string" ? new JsonText(v) : v)));
-    return d;
-  };
   const jsonOf = async (db: Db, id: string, column: string): Promise<string | null> =>
     (await db.queryOne(Query.table("mails").key([Uuid.parse(id)]).select(column, col(column).cast(Type.Text)))).get(column) as string | null;
   const hexOf = async (db: Db, id: string, column: string): Promise<string> => {
@@ -1716,4 +1919,479 @@ describe.skipIf(!POSTGRES_URL || !DATABASE_URL)("values too long for the target'
       await target.delete(Delete.from("mails").key([Uuid.parse(m)])).catch(() => {});
     }
   }, 60_000);
+});
+
+// Postgres reads each literal back as the text it was made of.
+test.skipIf(!POSTGRES_URL)("a key's literal is read by Postgres as its text", async () => {
+  const texts = ["plain", "it's", "a\\b", "\\'", "'\\", "\\\\''", "\\n is not a newline", "\\x41", "E'x'", "Grüße 👋\n\ttab", "﻿bom", ""];
+  const [row] = await withSource(POSTGRES_URL!, (s) => s.query(`SELECT ${texts.map((t, i) => `${keyLiteral(t)}::text AS "t${i}"`).join(", ")}`));
+  expect(texts.map((_, i) => row![`t${i}`])).toEqual(texts);
+});
+
+describe.skipIf(!POSTGRES_URL || !DATABASE_URL)("two phases: live, then sync", () => {
+  let pgAdmin: SQL;
+  let pg: SQL;
+  let admin: Client;
+  let db: Awaited<ReturnType<typeof databases>>;
+  let tables: Table[] = [];
+  let dir = "";
+  const made: string[] = [];
+  // Rows the changes below act on.
+  const id = () => crypto.randomUUID();
+  const [ann, bob, dave, erin, swapA, swapB] = [id(), id(), id(), id(), id(), id()];
+  const [inbox, archive, archive2024, archive2025] = [id(), id(), id(), id()];
+  const annMails = Array.from({ length: 12 }, id);
+  const [bigMail, erinKept, erinLost] = [id(), id(), id()];
+
+  const env = (target: string) => ({ SOURCE_POSTGRES_URL: db.sourceUrl, TARGET_DATABASE_URL: target });
+  const live = (target: string, state: string) => run([process.execPath, SCRIPT, "live", state], env(target));
+  const sync = (target: string, state: string) => run([process.execPath, SCRIPT, "sync", state], env(target));
+  const count = async (table: string): Promise<number> => (await pg.unsafe(`SELECT count(*)::int AS n FROM "${table}"`))[0].n;
+
+  // A new target, its schema made by the server.
+  async function newTarget(label: string): Promise<string> {
+    const name = `${NAME}_${label}`;
+    const password = crypto.randomUUID();
+    await admin.admin.createDatabase(name, password);
+    made.push(name);
+    const url = urlFor(DATABASE_URL!, name, password);
+    await migrate(url);
+    return url;
+  }
+
+  // The tables whose rows the target doesn't hold as Postgres does: every
+  // row of each, digested on both sides, Postgres's as the copy writes it.
+  async function differences(url: string): Promise<{ table: string; postgres: number; target: number }[]> {
+    const into = Client.lazy(url);
+    try {
+      const found = [];
+      for (const t of tables) {
+        const want = new Digest();
+        const names = t.columns.map((c) => c.name);
+        for (const raw of await pg.unsafe(`SELECT ${sourceColumns(t).map((c) => sourceExpression(t.name, c)).join(", ")} FROM "${t.name}"`)) {
+          const values = rowValues(t, raw);
+          fitRow(t.name, names, values);
+          want.add(values);
+        }
+        const got = await holds(into, t);
+        if (got.count !== want.count || got.value !== want.value) found.push({ table: t.name, postgres: want.count, target: got.count });
+      }
+      return found;
+    } finally {
+      into.close();
+    }
+  }
+
+  const mailRow = (mail: string, user: string, messageId: string, subject = "", html = "") =>
+    pg`INSERT INTO mails (mail_id, user_id, message_id, subject, html) VALUES (${mail}, ${user}, ${messageId}, ${subject}, ${html})`;
+  const inBox = (user: string, mail: string, uid: number) => pg`INSERT INTO mail_mailbox_uid (user_id, mailbox, mail_id, uid) VALUES (${user}, 'INBOX', ${mail}, ${uid})`;
+  const box = (mailbox: string, user: string, name: string, parent: string | null) =>
+    pg`INSERT INTO mailboxes (mailbox_id, user_id, name, parent_id) VALUES (${mailbox}, ${user}, ${name}, ${parent})`;
+
+  beforeAll(async () => {
+    pgAdmin = new SQL(POSTGRES_URL!, { max: 1 });
+    admin = Client.lazy(DATABASE_URL!);
+    db = await databases(`${NAME}_phases`, pgAdmin, admin);
+    pg = new SQL(db.sourceUrl, { max: 1 });
+    const described = Client.lazy(db.targetUrl);
+    try {
+      tables = copyOrder(await described.describe());
+    } finally {
+      described.close();
+    }
+    dir = mkdtempSync(path.join(tmpdir(), "mail-phases-"));
+    await seedEveryTable(pg, tables);
+    for (const [user, name] of [[ann, "ann"], [bob, "bob"], [dave, "dave"], [erin, "erin"], [swapA, "swap-a"], [swapB, "swap-b"]] as const) {
+      await pg`INSERT INTO users (user_id, username) VALUES (${user}, ${name})`;
+    }
+    await box(inbox, ann, "INBOX", null);
+    await box(archive, ann, "Archive", null);
+    await box(archive2024, ann, "Archive/2024", archive);
+    await box(archive2025, ann, "Archive/2025", archive);
+    for (const [i, mail] of annMails.entries()) {
+      await mailRow(mail, ann, `<ann-${i}@x>`, `mail ${i}`);
+      await inBox(ann, mail, i + 1);
+    }
+    // A mail of a few megabytes, so that live takes a while.
+    await mailRow(bigMail, ann, "<big@x>", "big", `<p>${"Grüße 👋 ".repeat(400_000)}</p>`);
+    await inBox(ann, bigMail, 100);
+    await mailRow(erinKept, erin, "<erin-kept@x>");
+    await mailRow(erinLost, erin, "<erin-lost@x>");
+    await inBox(erin, erinKept, 1);
+    await inBox(erin, erinLost, 2);
+  }, 120_000);
+
+  afterAll(async () => {
+    for (const name of made) await admin?.admin.dropDatabaseIfExists(name).catch(() => {});
+    await pg?.close();
+    await db?.drop();
+    admin?.close();
+    await pgAdmin?.close();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("live, then sync with nothing changed: nothing to apply, and every table the same", async () => {
+    // Ids are written as Postgres gave them: no table numbers its rows.
+    expect(tables.flatMap((t) => t.columns.filter((c) => c.autoIncrement).map((c) => `${t.name}.${c.name}`))).toEqual([]);
+    const target = await newTarget("quiet");
+    const state = path.join(dir, "quiet");
+    const first = await live(target, state);
+    expect({ stderr: first.stderr, code: first.code }).toEqual({ stderr: "", code: 0 });
+    const rows = await Promise.all(tables.map((t) => count(t.name)));
+    expect(first.stdout.trim().split("\n").slice(-2)).toEqual([
+      `every table copied and the same: ${tables.length} tables, ${rows.reduce((a, b) => a + b, 0)} rows`,
+      `wrote ${state}: once the server is stopped, run sync ${state}`,
+    ]);
+    // Only its owner reads it; it has each row's key and xmin.
+    expect(statSync(state).mode & 0o777).toBe(0o600);
+    expect(existsSync(`${state}.tmp`)).toBe(false);
+    const doc = JSON.parse(readFileSync(state, "utf8"));
+    const into = Client.lazy(target);
+    try {
+      expect({ version: doc.version, schema: doc.schema, tables: Object.keys(doc.tables) }).toEqual({ version: 1, schema: schemaFingerprint(await into.describe()), tables: ORDER });
+    } finally {
+      into.close();
+    }
+    tables.forEach((t, i) => expect({ table: t.name, rows: doc.tables[t.name].length }).toEqual({ table: t.name, rows: rows[i] }));
+    const [user] = await pg`SELECT xmin::text AS xmin FROM users WHERE user_id = ${ann}`;
+    expect(doc.tables.users).toContainEqual([[`u${ann}`], user.xmin]);
+    const [uid] = await pg`SELECT xmin::text AS xmin FROM mail_mailbox_uid WHERE mail_id = ${bigMail}`;
+    expect(doc.tables.mail_mailbox_uid).toContainEqual([[`u${ann}`, "sINBOX", `u${bigMail}`], uid.xmin]);
+
+    const second = await sync(target, state);
+    expect(second).toEqual({
+      stdout: [
+        ...tables.map((t) => `sync ${t.name}: 0 new, 0 changed, 0 removed`),
+        ...tables.map((t, i) => `check ${t.name}: ${rows[i]} rows in Postgres, ${rows[i]} in hoie-database, the same`),
+        `every change copied and the same: ${tables.length} tables, 0 new, 0 changed, 0 removed`,
+        "",
+      ].join("\n"),
+      stderr: "",
+      code: 0,
+    });
+    expect(await differences(target)).toEqual([]);
+  }, 120_000);
+
+  test("live, then Postgres changes, then sync: the target holds what Postgres does", async () => {
+    const target = await newTarget("changes");
+    const state = path.join(dir, "changes");
+    expect((await live(target, state)).code).toBe(0);
+    const [carol, dave2, frank, old, carolBox, carolMail, annAgain, fitted, domain] = [id(), id(), id(), id(), id(), id(), id(), id(), id()];
+    // The generic rows' second user, which every generic child of a user
+    // points at, and the generic session and counter of the first.
+    const [genericUser] = (await pg`SELECT user_id::text AS v FROM users WHERE username LIKE '1%'`).map((r: SourceRow) => String(r.v));
+    const [session] = (await pg`SELECT session_id AS v FROM sessions WHERE session_id LIKE '0%'`).map((r: SourceRow) => String(r.v));
+
+    // New rows, a new parent with new children among them, and a mail with
+    // an address the copy fits.
+    await pg`INSERT INTO users (user_id, username) VALUES (${carol}, 'carol')`;
+    await box(carolBox, carol, "INBOX", null);
+    await mailRow(carolMail, carol, "<carol@x>", "hello");
+    await inBox(carol, carolMail, 1);
+    await pg`INSERT INTO spam_allowlist (allowlist_id, user_id, pattern) VALUES (${id()}, ${carol}, '*@friend.example')`;
+    await pg`INSERT INTO domains (domain_id, name, user_id) VALUES (${domain}, 'ann.example', ${ann})`;
+    await pg`INSERT INTO domain_roles (domain_id, user_id, role) VALUES (${domain}, ${carol}, 'viewer')`;
+    const long = `${"x".repeat(1850)}@example.com`;
+    await pg`INSERT INTO mails (mail_id, user_id, message_id, from_address) VALUES (${fitted}, ${ann}, '<fitted@x>', ${[{ address: long, name: "Long" }]}::jsonb)`;
+    // Keys with a quote, a backslash and a BOM, read back by them.
+    await pg`INSERT INTO sessions (session_id, session_user_id, session_username, session_email) VALUES (${"﻿it's a \\ session"}, ${ann}, 'ann', 'ann@x')`;
+    await pg`INSERT INTO mailgun_events (event_id, event, occurred_at, raw) VALUES (${"ev'\\1"}, 'delivered', now(), '{"n": 12345678901234567890}')`;
+
+    // Changed rows: a reference to its own table set to a new row, a
+    // subject (and so its key), a big body, keys with quotes.
+    await box(old, ann, "Old", null);
+    await pg`UPDATE mailboxes SET parent_id = ${old} WHERE mailbox_id = ${archive2025}`;
+    await pg`UPDATE mails SET read = true, subject = 'Re: changed' WHERE mail_id = ${annMails[1]!}`;
+    await pg`UPDATE mails SET html = html || 'more' WHERE mail_id = ${bigMail}`;
+    await pg`UPDATE users SET email = 'bob@x' WHERE user_id = ${bob}`;
+    await pg`UPDATE sessions SET session_email = 'changed' WHERE session_id = ${session!}`;
+    await pg`UPDATE mail_uid_counters SET last_uid = last_uid + 1 WHERE uid_scope LIKE '0%'`;
+
+    // Removed rows: a parent whose children Postgres removed with it (a
+    // mailbox and its child; a user and a row of each table under it).
+    await pg`DELETE FROM mailboxes WHERE mailbox_id = ${archive}`;
+    await pg`DELETE FROM users WHERE user_id = ${genericUser!}`;
+
+    // A removed row's unique value taken by a new one: a username, and a
+    // Message-ID received again.
+    await pg`DELETE FROM users WHERE user_id = ${dave}`;
+    await pg`INSERT INTO users (user_id, username) VALUES (${dave2}, 'dave')`;
+    await pg`DELETE FROM mails WHERE mail_id = ${annMails[2]!}`;
+    await mailRow(annAgain, ann, "<ann-2@x>", "again");
+    await inBox(ann, annAgain, 1000);
+
+    // A child moved to a new parent, then its old parent removed.
+    await pg`INSERT INTO users (user_id, username) VALUES (${frank}, 'frank')`;
+    await pg`UPDATE mails SET user_id = ${frank} WHERE mail_id = ${erinKept}`;
+    await pg`UPDATE mail_mailbox_uid SET user_id = ${frank} WHERE mail_id = ${erinKept}`;
+    await pg`DELETE FROM users WHERE user_id = ${erin}`;
+
+    const { stdout, stderr, code } = await sync(target, state);
+    expect({ stderr, code }).toEqual({ stderr: "", code: 0 });
+    const lines = stdout.trim().split("\n");
+    // [new, changed, removed]
+    const want: Record<string, [number, number, number]> = {
+      mail_uid_counters: [0, 1, 0],
+      mailgun_events: [1, 0, 0],
+      sessions: [1, 1, 0],
+      // carol, dave again, frank; bob; the generic user, dave, erin
+      users: [3, 1, 3],
+      domain_claims: [0, 0, 1],
+      domains: [1, 0, 1],
+      former_domains: [0, 0, 1],
+      // carol's INBOX, Old; Archive/2025; Archive, Archive/2024, the generic one
+      mailboxes: [2, 1, 3],
+      // carol's, the fitted one, ann-2 again; a subject, a body, erin's kept; ann-2, the generic one, erin's lost
+      mails: [3, 3, 3],
+      push_subscriptions: [0, 0, 1],
+      spam_allowlist: [1, 0, 1],
+      spam_training: [0, 0, 1],
+      domain_roles: [1, 0, 1],
+      // carol's, ann-2 again's, erin's kept under frank; ann-2's, the generic one, erin's lost, erin's kept under erin
+      mail_mailbox_uid: [3, 0, 4],
+    };
+    expect(lines.slice(0, tables.length)).toEqual(tables.map((t) => `sync ${t.name}: ${want[t.name]![0]} new, ${want[t.name]![1]} changed, ${want[t.name]![2]} removed`));
+    expect(lines.slice(tables.length, tables.length + 2)).toEqual([`1 rows are fitted to hoie-database's index keys, as the server fits them:`, `  - mails mail_id="${fitted}": from_address`]);
+    const rows = await Promise.all(tables.map((t) => count(t.name)));
+    expect(lines.slice(tables.length + 2)).toEqual([
+      ...tables.map((t, i) => `check ${t.name}: ${rows[i]} rows in Postgres, ${rows[i]} in hoie-database, the same`),
+      `every change copied and the same: ${tables.length} tables, 16 new, 7 changed, 20 removed`,
+    ]);
+    expect(await differences(target)).toEqual([]);
+    // The tree as Postgres has it, its pointer set last.
+    const into = Client.lazy(target);
+    try {
+      expect(String((await into.queryOne(Query.table("mailboxes").key([Uuid.parse(archive2025)]))).get("parent_id"))).toBe(old);
+    } finally {
+      into.close();
+    }
+  }, 120_000);
+
+  test("rows Postgres writes while live reads it are copied by the sync, and the target holds what Postgres does", async () => {
+    const target = await newTarget("busy");
+    const state = path.join(dir, "busy");
+    const writer = new SQL(db.sourceUrl, { max: 1 });
+    let stop = false;
+    const written: number[] = [];
+    const busy = (async () => {
+      const mine: string[] = [];
+      for (let i = 0; !stop; i++) {
+        mine.push(id());
+        await writer`INSERT INTO mails (mail_id, user_id, message_id, subject) VALUES (${mine[i]!}, ${ann}, ${`<busy-${i}@x>`}, ${`busy ${i}`})`;
+        await writer`INSERT INTO mail_mailbox_uid (user_id, mailbox, mail_id, uid) VALUES (${ann}, 'INBOX', ${mine[i]!}, ${10_000 + i})`;
+        // Each mail changed once, five writes on, so that a version read
+        // apart from its row is never made right by a later change; and
+        // every third removed five writes later still.
+        if (i >= 5) await writer`UPDATE mails SET read = true, subject = ${`busy ${i - 5}, changed`} WHERE mail_id = ${mine[i - 5]!}`;
+        if (i >= 10 && i % 3 === 0) await writer`DELETE FROM mails WHERE mail_id = ${mine[i - 10]!}`;
+        await writer`UPDATE mailboxes SET uid_next = uid_next + 1 WHERE mailbox_id = ${inbox}`;
+        if (i % 5 === 4) await writer`INSERT INTO mailboxes (mailbox_id, user_id, name, parent_id) VALUES (${id()}, ${ann}, ${`busy ${i}`}, ${inbox})`;
+        written.push(performance.now());
+      }
+    })();
+    let during = 0;
+    try {
+      // Rows made before live's snapshot, changed while it reads.
+      await Bun.sleep(100);
+      const started = performance.now();
+      const first = await live(target, state);
+      during = written.filter((t) => t > started && t < performance.now()).length;
+      expect({ stderr: first.stderr, code: first.code }).toEqual({ stderr: "", code: 0 });
+    } finally {
+      stop = true;
+      await busy;
+      await writer.close();
+    }
+    expect(during).toBeGreaterThan(20);
+    const { stdout, stderr, code } = await sync(target, state);
+    expect({ stderr, code }).toEqual({ stderr: "", code: 0 });
+    expect(stdout).toMatch(/^sync mails: [1-9]\d* new, [1-9]\d* changed, \d+ removed$/m);
+    expect(stdout).toMatch(/^sync mailboxes: \d+ new, 1 changed, 0 removed$/m);
+    expect(await differences(target)).toEqual([]);
+  }, 120_000);
+
+  test("two rows that swap a unique value can't be written: the sync exits 1 and names both", async () => {
+    const target = await newTarget("swap");
+    const state = path.join(dir, "swap");
+    expect((await live(target, state)).code).toBe(0);
+    await pg.unsafe(
+      `BEGIN; UPDATE users SET username = 'swap-tmp' WHERE user_id = '${swapA}'; UPDATE users SET username = 'swap-a' WHERE user_id = '${swapB}'; UPDATE users SET username = 'swap-b' WHERE user_id = '${swapA}'; COMMIT`,
+    );
+    const { stdout, stderr, code } = await sync(target, state);
+    expect(code).toBe(1);
+    expect(stdout.trim().split("\n")).toEqual(tables.map((t) => `sync ${t.name}: 0 new, ${t.name === "users" ? 2 : 0} changed, 0 removed`));
+    const lines = stderr.trim().split("\n");
+    expect(lines[0]).toBe("2 changes couldn't be applied, so the sync is incomplete:");
+    expect(lines.slice(1).sort()).toEqual(
+      [swapA, swapB].map((user) => `  - write users user_id="${user}": UniqueViolation on users_username_key: a row of "users" with this key already exists`).sort(),
+    );
+  }, 120_000);
+
+  test("the sync's check finds a row the target lost, and a row written otherwise than Postgres has it", async () => {
+    const target = await newTarget("checked");
+    const state = path.join(dir, "checked");
+    expect((await live(target, state)).code).toBe(0);
+    await pg`UPDATE mails SET subject = 'checked' WHERE mail_id = ${annMails[5]!}`;
+    const [lost] = await pg`SELECT allowlist_id::text AS id FROM spam_allowlist LIMIT 1`;
+    const into = Client.lazy(target);
+    // A target that loses a row unchanged since live, and leaves a changed
+    // mail's subject as it was.
+    const broken = new Proxy(into, {
+      get(db, key) {
+        if (key === "insert")
+          return (insert: Insert) => {
+            const c = insert.spec.onConflict;
+            return db.insert(c.kind === "do_update" ? new Insert({ ...insert.spec, onConflict: { ...c, set: c.set.filter((s) => s.column !== "subject") } }) : insert);
+          };
+        const v = Reflect.get(db, key, db);
+        return typeof v === "function" ? v.bind(db) : v;
+      },
+    });
+    try {
+      await into.delete(Delete.from("spam_allowlist").key([Uuid.parse(lost.id)]));
+      const io = quiet();
+      const synced = await withSource(db.sourceUrl, (s) => syncFromPostgres(s, broken, readState(state), io));
+      const n = async (table: string) => count(table);
+      expect({ ok: synced.ok, added: synced.added, changed: synced.changed, removed: synced.removed }).toEqual({ ok: false, added: 0, changed: 1, removed: 0 });
+      expect(io.errors).toEqual([
+        `check mails: ${await n("mails")} rows in Postgres, ${await n("mails")} in hoie-database, DIFFERENT`,
+        `check spam_allowlist: ${await n("spam_allowlist")} rows in Postgres, ${(await n("spam_allowlist")) - 1} in hoie-database, DIFFERENT`,
+      ]);
+    } finally {
+      into.close();
+    }
+  }, 120_000);
+
+  test("a new row's key too long for the target stops the sync before anything is applied, and the run exits 1", async () => {
+    const target = await newTarget("long");
+    const state = path.join(dir, "long");
+    expect((await live(target, state)).code).toBe(0);
+    const [user, mailbox] = [id(), "x".repeat(1000)];
+    await pg`INSERT INTO users (user_id, username) VALUES (${user}, 'long')`;
+    await pg`INSERT INTO mail_mailbox_uid (user_id, mailbox, mail_id, uid) VALUES (${ann}, ${mailbox}, ${annMails[6]!}, 1)`;
+    const into = Client.lazy(target);
+    try {
+      const { stdout, stderr, code } = await sync(target, state);
+      const uid = tables.find((t) => t.name === "mail_mailbox_uid")!;
+      expect({ stderr, code }).toEqual({
+        // The mailbox is twice in the key: 17 + 1,003 + 9 + 17 + 1,003 + 17.
+        stderr: `1 keys are longer than hoie-database takes, so nothing was copied:\n  - ${rowName(uid, [ann, mailbox, annMails[6]!])}: a key of 2066 bytes in mail_mailbox_uid_user_id_mailbox_uid_key, which takes 1900\n`,
+        code: 1,
+      });
+      expect(stdout).toContain("sync users: 1 new, 0 changed, 0 removed\n");
+      expect(stdout).not.toContain("check ");
+      expect(await into.get("users", [Uuid.parse(user)])).toBeNull();
+    } finally {
+      into.close();
+      await pg`DELETE FROM mail_mailbox_uid WHERE mailbox = ${mailbox}`;
+    }
+  }, 120_000);
+
+  test("a changed row the target refuses for another reason stops the sync where it is, named, and the run exits 1", async () => {
+    const target = await newTarget("deep");
+    const state = path.join(dir, "deep");
+    const removed = id();
+    await pg`INSERT INTO spam_allowlist (allowlist_id, user_id, pattern) VALUES (${removed}, ${ann}, '*@removed.example')`;
+    expect((await live(target, state)).code).toBe(0);
+    let deep: unknown = 1;
+    for (let i = 0; i < 101; i++) deep = [deep];
+    const mail = annMails[7]!;
+    await pg`UPDATE mails SET insight = ${deep}::jsonb WHERE mail_id = ${mail}`;
+    await pg`DELETE FROM spam_allowlist WHERE allowlist_id = ${removed}`;
+    const into = Client.lazy(target);
+    try {
+      const { stderr, code } = await sync(target, state);
+      expect({ stderr, code }).toEqual({ stderr: `the target refused mails mail_id="${mail}": OutOfRange: JSON nested more than 100 levels deep\n`, code: 1 });
+      // It stopped there: the removals, which come after the writes, weren't applied.
+      expect(await into.get("spam_allowlist", [Uuid.parse(removed)])).not.toBeNull();
+    } finally {
+      into.close();
+      await pg`UPDATE mails SET insight = NULL WHERE mail_id = ${mail}`;
+    }
+  }, 120_000);
+
+  test("live writes STATE only when every table matched", async () => {
+    const target = await newTarget("again");
+    expect((await live(target, path.join(dir, "again"))).code).toBe(0);
+    const into = Client.lazy(target);
+    try {
+      await into.update(Update.table("users").key([Uuid.parse(bob)]).set("email", "not bob's"));
+    } finally {
+      into.close();
+    }
+    const state = path.join(dir, "again, differing");
+    const { stderr, code } = await live(target, state);
+    expect(code).toBe(1);
+    expect(stderr).toContain("check users: ");
+    expect(existsSync(state)).toBe(false);
+    expect(existsSync(`${state}.tmp`)).toBe(false);
+  }, 120_000);
+
+  test("a STATE missing, unreadable, of another version or from another schema is refused, and the run exits 2", async () => {
+    const target = await newTarget("states");
+    const state = path.join(dir, "states");
+    expect((await live(target, state)).code).toBe(0);
+    const good = readFileSync(state, "utf8");
+    const refused = async (file: string, stderr: string, url = target) => expect({ file, ...(await sync(url, file)) }).toEqual({ file, stdout: "", stderr, code: 2 });
+    const missing = path.join(dir, "missing");
+    await refused(missing, `can't read STATE: ENOENT: no such file or directory, open '${missing}'\n`);
+    const folder = path.join(dir, "a folder");
+    mkdirSync(folder);
+    await refused(folder, `can't read STATE: EISDIR: illegal operation on a directory, read\n`);
+    const cut = path.join(dir, "cut");
+    writeFileSync(cut, good.slice(0, good.length / 2));
+    const cutRun = await sync(target, cut);
+    expect({ stdout: cutRun.stdout, code: cutRun.code }).toEqual({ stdout: "", code: 2 });
+    expect(cutRun.stderr).toStartWith("STATE isn't a state this script wrote: ");
+    const versioned = path.join(dir, "versioned");
+    writeFileSync(versioned, good.replace(`{"version": 1,`, `{"version": 2,`));
+    await refused(versioned, "STATE is of version 2, and this script reads version 1: run live again\n");
+    // A target whose schema isn't the one live copied into.
+    const other = await newTarget("other");
+    const into = Client.lazy(other);
+    try {
+      await into.addColumn("users", new ColumnDef("nickname", Type.Text).nullable());
+    } finally {
+      into.close();
+    }
+    await refused(state, "STATE is from another schema: run live again\n", other);
+    // The STATE itself is good.
+    expect((await sync(target, state)).code).toBe(0);
+  }, 120_000);
+
+  test("a Postgres without one of the target's foreign keys is refused before anything is copied or synced, and the run exits 2", async () => {
+    const synced = await newTarget("keys");
+    const state = path.join(dir, "keys");
+    expect((await live(synced, state)).code).toBe(0);
+    const before = await Promise.all(tables.map((t) => count(t.name)));
+    const target = await newTarget("keys_again");
+    const again = path.join(dir, "keys, again");
+    // A change for the sync to leave.
+    await pg`INSERT INTO users (user_id, username) VALUES (${id()}, 'keys')`;
+    await pg.unsafe("ALTER TABLE domain_roles DROP CONSTRAINT domain_roles_domain_id_fkey");
+    try {
+      const refused = {
+        stdout: "",
+        stderr:
+          "Postgres lacks foreign keys that hoie-database has, which the sync relies on, so nothing was copied:\n  - domain_roles_domain_id_fkey: domain_roles (domain_id) to domains (domain_id), on delete cascade\n",
+        code: 2,
+      };
+      expect(await live(target, again)).toEqual(refused);
+      expect(existsSync(again)).toBe(false);
+      expect(await sync(synced, state)).toEqual(refused);
+      // Nothing copied into the new target, nothing synced into the other.
+      for (const [url, rows] of [[target, tables.map(() => 0)], [synced, before]] as const) {
+        const into = Client.lazy(url);
+        try {
+          const held = [];
+          for (const t of tables) held.push((await holds(into, t)).count);
+          expect(held).toEqual([...rows]);
+        } finally {
+          into.close();
+        }
+      }
+    } finally {
+      await pg.unsafe("ALTER TABLE domain_roles ADD CONSTRAINT domain_roles_domain_id_fkey FOREIGN KEY (domain_id) REFERENCES domains (domain_id) ON DELETE CASCADE");
+    }
+  }, 120_000);
 });
