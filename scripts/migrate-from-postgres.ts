@@ -20,8 +20,11 @@
 // (parsed and written again by JavaScript, an integer past 2^53 would lose
 // digits). Postgres is read through a cursor, in one transaction, so a large
 // table is neither held in memory nor read again page after page. A mail holds
-// its whole body, so reads and writes are bounded by the size of their rows as
-// well as by their number, and a few writes are sent at once. Rows already in
+// its whole body, and hoie-database shares its memory with the other
+// applications on its host, so every page read and every batch written is
+// bounded by its bytes as well as its rows (a page planned from its rows'
+// sizes, read first), and only a few megabytes are written at once
+// (READ_BYTES below). Rows already in
 // the target are left as they are, so a run that stopped part way can be run
 // again.
 //
@@ -51,7 +54,7 @@
 // It exits 0 when every table matches, 1 when one doesn't or has a row that
 // can't be copied, 2 when it can't start, and changes nothing in Postgres.
 
-import { Bound, Client, col, DbError, type Db, ErrorCode, Expr, Insert, KeyRange, Query, Timestamp, Type, Update, Uuid, type Value } from "@hoie/database-client";
+import { Bound, Client, coalesce, col, DbError, type Db, ErrorCode, Expr, Insert, KeyRange, Query, Timestamp, Type, Update, Uuid, val, type Value } from "@hoie/database-client";
 import type { ast } from "@hoie/database-client";
 import { SQL } from "bun";
 import { createHash } from "node:crypto";
@@ -59,20 +62,27 @@ import { createHash } from "node:crypto";
 // Tables and columns Postgres had that hoie-database doesn't, on purpose.
 export const LEFT_BEHIND = ["schema_meta", "mails.search_vector"];
 
-// Rows read from Postgres at a time, and written to hoie-database at a time;
-// and their text, counted as JavaScript counts a string's length, which a
-// page or a batch of large mails reaches first. A character is at most 3
-// bytes in a request, so a batch stays far below the largest request the
-// client sends (MAX_FRAME, 256 MiB); a mail larger than BATCH_TEXT goes
-// alone.
+// What is read or written at a time, in bytes (`bytesOf`: a text's or a
+// JSON document's UTF-8, 16 for any other value) and in rows. hoie-database
+// holds a statement whole while it handles it, and a result whole until it
+// has sent it, at two to four times its bytes once decoded and indexed; and
+// it shares its memory with every other application on its host (192M in
+// production, where it peaks at about 90 MB on its own). So the copy keeps
+// a few megabytes there at once:
+// - READ_BYTES: a page read, from Postgres or from the target. Each page is
+//   planned from its rows' sizes, read first (SIZES at a time), so even the
+//   first holds no more;
+// - BATCH_BYTES: a batch written;
+// - WRITE_BYTES: the batches being written at once. The target writes one
+//   at a time, but decoding the next ones, and reading Postgres, overlap it.
+// A row larger than a page or a batch is read or written alone, and nothing
+// else is written while it is.
+export const READ_BYTES = 4 << 20;
+export const BATCH_BYTES = 1 << 20;
+export const WRITE_BYTES = 4 << 20;
 const PAGE = 1000;
-const PAGE_TEXT = 32 << 20;
 const BATCH = 500;
-const BATCH_TEXT = 8 << 20;
-
-// Batches sent at once. The target writes one at a time, but reading,
-// encoding and sending the next ones overlap it.
-const WRITERS = 4;
+const SIZES = 10_000;
 
 // The longest key the target stores (an index entry: its values, then the
 // row's primary key), and the longest leading keys of a full-text index.
@@ -85,7 +95,7 @@ export interface Source {
   // Runs a statement on Postgres; its rows as objects.
   query(sql: string): Promise<SourceRow[]>;
   // The rows of a statement, `size()` at a time, asked before each page.
-  pages(sql: string, size: () => number): AsyncIterable<SourceRow[]>;
+  pages(sql: string, size: () => number | Promise<number>): AsyncIterable<SourceRow[]>;
 }
 
 export interface Output {
@@ -205,37 +215,64 @@ export class Digest {
   }
 }
 
-// How much text a row carries: what bounds a page and a batch.
-export function textOf(values: Iterable<unknown>): number {
+// The bytes a row's values take: what bounds a page and a batch.
+export function bytesOf(values: Iterable<unknown>): number {
   let n = 0;
-  for (const v of values) n += typeof v === "string" ? v.length : v instanceof JsonText ? v.text.length : 16;
+  for (const v of values) n += typeof v === "string" ? Buffer.byteLength(v) : v instanceof JsonText ? Buffer.byteLength(v.text) : 16;
   return n;
 }
 
-// How many rows to read next, after a page whose largest row had this much
-// text: as many as PAGE_TEXT holds at that size, at least one, at most PAGE.
-export function pageSize(largest: number): number {
-  return Math.max(1, Math.min(PAGE, Math.floor(PAGE_TEXT / Math.max(largest, 1))));
-}
-
-// Rows in the batches they are written in: at most BATCH rows and BATCH_TEXT
-// of text each, a row larger than that alone.
-export function batches<T>(rows: T[], text: (row: T) => number): T[][] {
-  const out: T[][] = [];
-  let batch: T[] = [];
+// Rows of these sizes, in order, cut into runs of at most `rows` rows and
+// `bytes` bytes, a larger row alone: how many rows each run has.
+export function runs(sizes: readonly number[], bytes: number, rows: number): number[] {
+  const out: number[] = [];
+  let n = 0;
   let size = 0;
-  for (const row of rows) {
-    const n = text(row);
-    if (batch.length && (batch.length === BATCH || size + n > BATCH_TEXT)) {
-      out.push(batch);
-      batch = [];
+  for (const s of sizes) {
+    if (n && (n === rows || size + s > bytes)) {
+      out.push(n);
+      n = 0;
       size = 0;
     }
-    batch.push(row);
-    size += n;
+    n++;
+    size += s;
   }
-  if (batch.length) out.push(batch);
+  if (n) out.push(n);
   return out;
+}
+
+// Rows in the batches they are written in: at most BATCH rows and
+// BATCH_BYTES each, a row larger than that alone.
+export function batches<T>(rows: T[], bytes: (row: T) => number): T[][] {
+  const out: T[][] = [];
+  let at = 0;
+  for (const n of runs(rows.map(bytes), BATCH_BYTES, BATCH)) out.push(rows.slice(at, (at += n)));
+  return out;
+}
+
+// A row's size as `bytesOf` counts its values, reckoned by each side without
+// reading them: Postgres's octet_length reads a large text's header, and
+// hoie-database's its reference. A JSON document is turned into text to be
+// measured, as the copy sends it; a derived value is an MD5's hex.
+export function sourceSize(table: Table): string {
+  return table.columns
+    .map((c) => {
+      if (derivedOf(table.name, c.name)) return "32";
+      if (c.type.kind === "text") return `coalesce(octet_length(${ident(c.name)})::bigint, 16)`;
+      if (c.type.kind === "json") return `coalesce(octet_length(${ident(c.name)}::text)::bigint, 16)`;
+      return "16";
+    })
+    .join(" + ");
+}
+
+// The same, as hoie-database reckons it.
+function targetSize(table: Table): Expr {
+  const sizes = table.columns.map((c) => {
+    if (c.type.kind === "text") return coalesce([col(c.name).octetLength(), 16n]);
+    if (c.type.kind === "json") return coalesce([col(c.name).cast(Type.Text).octetLength(), 16n]);
+    return val(16n);
+  });
+  return sizes.reduce((sum, size) => sum.add(size));
 }
 
 // What a value of each type Postgres has may become in the target.
@@ -393,7 +430,7 @@ export function sourceColumns(table: Table): Column[] {
 
 // A row of `table` as the copy writes it, in the order of its columns, from
 // the row Postgres gave.
-function rowValues(table: Table, raw: SourceRow): (Value | JsonText)[] {
+export function rowValues(table: Table, raw: SourceRow): (Value | JsonText)[] {
   return table.columns.map((c) => {
     const derived = derivedOf(table.name, c.name);
     return derived ? derived.value(String(raw[derived.from] ?? "")) : targetValue(c, raw[c.name]);
@@ -764,28 +801,36 @@ async function insertRows(target: Db, table: Table, names: string[], rows: Row[]
   return inserted;
 }
 
-// Runs writes `limit` at a time. The first to fail stops the copy: `write`
-// and `done` throw its error, once `settled` has let the others finish.
-export function writers(limit: number) {
+// Runs writes as long as the bytes they carry together stay within
+// `budget`; one larger than that runs alone. `write` starts one once there
+// is room for it. The first to fail stops the copy: `write` and `done` throw
+// its error, once `settled` has let the others finish.
+export function writers(budget: number) {
   const running = new Set<Promise<void>>();
+  let carried = 0;
   let failed: { error: unknown } | undefined;
   const settled = () => Promise.all(running).then(() => {});
   const check = () => {
     if (failed) throw failed.error;
   };
   return {
-    async write(work: () => Promise<void>): Promise<void> {
+    async write(bytes: number, work: () => Promise<void>): Promise<void> {
       check();
+      while (running.size && carried + bytes > budget) await Promise.race(running);
+      check();
+      carried += bytes;
       const p: Promise<void> = work().then(
-        () => void running.delete(p),
+        () => {
+          running.delete(p);
+          carried -= bytes;
+        },
         (error: unknown) => {
           running.delete(p);
+          carried -= bytes;
           failed ??= { error };
         },
       );
       running.add(p);
-      if (running.size >= limit) await Promise.race(running);
-      check();
     },
     async done(): Promise<void> {
       await settled();
@@ -800,15 +845,28 @@ async function copyTable(source: Source, target: Db, table: Table, io: Output): 
   const deferred = selfReferences(table);
   const later: { key: Value[]; values: Value[] }[] = [];
   const digest = new Digest();
-  const select = `SELECT ${sourceColumns(table).map((c) => sourceExpression(table.name, c)).join(", ")} FROM ${ident(table.name)} ORDER BY ${table.primaryKey.map(ident).join(", ")}`;
+  const order = `FROM ${ident(table.name)} ORDER BY ${table.primaryKey.map(ident).join(", ")}`;
+  const select = `SELECT ${sourceColumns(table).map((c) => sourceExpression(table.name, c)).join(", ")} ${order}`;
+  // The rows' sizes, read ahead in the same order: each page holds as many
+  // rows as READ_BYTES does.
+  const sizes = source.pages(`SELECT ${sourceSize(table)} AS row_bytes ${order}`, () => SIZES)[Symbol.asyncIterator]();
+  let planned: number[] = [];
+  let next = 0;
+  const size = async () => {
+    if (next === planned.length) {
+      const known = await sizes.next();
+      planned = known.done ? [] : runs(known.value.map((r) => Number(r.row_bytes)), READ_BYTES, PAGE);
+      next = 0;
+    }
+    // Past the last row: one more, which isn't there.
+    return planned[next++] ?? 1;
+  };
   let read = 0;
   let inserted = 0;
   let fitted = 0;
-  let size = PAGE;
-  const writes = writers(WRITERS);
+  const writes = writers(WRITE_BYTES);
   try {
-    for await (const page of source.pages(select, () => size)) {
-      let largest = 0;
+    for await (const page of source.pages(select, size)) {
       const rows = page.map((raw) => {
         const values = rowValues(table, raw);
         // Digested as written, so a fitted row still checks.
@@ -818,25 +876,24 @@ async function copyTable(source: Source, target: Db, table: Table, io: Output): 
           later.push({ key: table.primaryKey.map((k) => values[names.indexOf(k)] as Value), values: deferred.map((c) => values[names.indexOf(c)] as Value) });
           for (const c of deferred) values[names.indexOf(c)] = null;
         }
-        const text = textOf(values);
-        largest = Math.max(largest, text);
-        return { values, text };
+        return { values, bytes: bytesOf(values) };
       });
-      for (const batch of batches(rows, (r) => r.text)) {
-        await writes.write(async () => {
+      for (const batch of batches(rows, (r) => r.bytes)) {
+        await writes.write(batch.reduce((n, r) => n + r.bytes, 0), async () => {
           // Counted once written: `inserted += await …` would add to the
           // count as it was before the other writes.
           const n = await insertRows(target, table, names, batch.map((r) => r.values));
           inserted += n;
         });
       }
-      size = pageSize(largest);
       if (Math.floor((read + page.length) / PAGE) > Math.floor(read / PAGE)) io.out(`  ${table.name}: ${read + page.length} rows read`);
       read += page.length;
     }
     await writes.done();
   } finally {
     await writes.settled();
+    // Its cursor closed; after a failure, that failure is what is reported.
+    await sizes.return?.().catch(() => {});
   }
   for (const { key, values } of later) {
     let update = Update.table(table.name).key(key);
@@ -853,29 +910,30 @@ async function copyTable(source: Source, target: Db, table: Table, io: Output): 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 // The target's rows of `table`, digested as copyTable digests the source's,
-// read a page at a time in key order.
+// read a page at a time in key order: the rows' sizes first, SIZES at a
+// time, then the pages they make.
 async function targetDigest(target: Db, table: Table): Promise<Digest> {
   const digest = new Digest();
   const columns = table.columns;
   const names = columns.map((c) => c.name);
   const text = columns.map((c) => c.type.kind === "text");
   const all = columns.reduce((q, c, i) => q.select(c.name, text[i] ? col(c.name).cast(Type.Bytes) : col(c.name)), Query.table(table.name));
+  const sized = Query.table(table.name).select("row_bytes", targetSize(table));
   let after: Value[] | null = null;
-  let size = PAGE;
+  const past = (query: Query) => (after ? query.range(KeyRange.of(Bound.excluded(after), Bound.Unbounded)) : query);
   for (;;) {
-    let query = all.limit(size);
-    if (after) query = query.range(KeyRange.of(Bound.excluded(after), Bound.Unbounded));
-    const rows = await target.query(query);
-    let largest = 0;
-    let values: Value[] = [];
-    for (const row of rows) {
-      values = row.values.map((v, i) => (text[i] && v instanceof Uint8Array ? utf8.decode(v) : v)) as Value[];
-      digest.add(values);
-      largest = Math.max(largest, textOf(values));
+    const sizes = (await target.query(past(sized.limit(SIZES)))).column().map(Number);
+    for (const n of runs(sizes, READ_BYTES, PAGE)) {
+      const rows = await target.query(past(all.limit(n)));
+      let values: Value[] = [];
+      for (const row of rows) {
+        values = row.values.map((v, i) => (text[i] && v instanceof Uint8Array ? utf8.decode(v) : v)) as Value[];
+        digest.add(values);
+      }
+      if (rows.length < n) return digest;
+      after = table.primaryKey.map((k) => values[names.indexOf(k)]!);
     }
-    if (rows.length < size) return digest;
-    after = table.primaryKey.map((k) => values[names.indexOf(k)]!);
-    size = pageSize(largest);
+    if (sizes.length < SIZES) return digest;
   }
 }
 
@@ -936,7 +994,7 @@ export function postgresSource(pg: SQL): Source {
       await pg.unsafe(`DECLARE ${name} NO SCROLL CURSOR FOR ${sql}`);
       try {
         for (;;) {
-          const n = size();
+          const n = await size();
           const rows = (await pg.unsafe(`FETCH FORWARD ${n} FROM ${name}`)) as SourceRow[];
           if (rows.length) yield [...rows];
           if (rows.length < n) return;

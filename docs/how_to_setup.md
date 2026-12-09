@@ -236,6 +236,17 @@ the previous image with the previous settings.
    one doesn't, and 2 when it can't start (for instance, a target without
    the schema). A run that stopped part way can be run again. Its time
    follows the size of the mail bodies more than the number of mails.
+
+   It keeps a few megabytes in the database at a time, so it can run beside
+   the other applications on a database with the stack's memory limit
+   (192M). A mail larger than that is written and read alone, and while it
+   is written the database holds about four times its size: about 110 MB for
+   a 25 MB mail, on top of the 40 to 50 MB it holds itself. A mail much over
+   30 MB would not fit in that limit; this gives the largest, in bytes:
+
+   ```
+   SELECT max(octet_length(html) + octet_length(text)) FROM mails;
+   ```
 4. Replace the `POSTGRES_*` settings with `DATABASE_URL`, and start the
    server.
 

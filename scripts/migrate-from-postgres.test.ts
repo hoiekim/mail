@@ -33,6 +33,8 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import {
   batches,
+  BATCH_BYTES,
+  bytesOf,
   copyOrder,
   DERIVED,
   Digest,
@@ -43,19 +45,22 @@ import {
   keyChecks,
   migrateFromPostgres,
   normalizeSubject,
-  pageSize,
   postgresSource,
+  READ_BYTES,
   Refused,
   rowName,
+  rowValues,
+  runs,
   selfReferences,
   sourceColumns,
   sourceExpression,
+  sourceSize,
   targetValue,
-  textOf,
   threadSubjectKey,
   type Output,
   type Source,
   type SourceRow,
+  WRITE_BYTES,
   writers,
 } from "./migrate-from-postgres";
 
@@ -451,19 +456,25 @@ describe("Digest", () => {
 });
 
 describe("pages and batches", () => {
-  test("a page holds 1,000 small rows, and as many large ones as 32 Mi characters hold", () => {
-    expect(pageSize(2_000)).toBe(1000);
-    expect(pageSize(5 << 20)).toBe(6);
-    expect(pageSize(300 << 20)).toBe(1);
-    expect(pageSize(0)).toBe(1000);
+  test("a row's bytes are its texts' and JSON documents' UTF-8, and 16 for any other value", () => {
+    expect(bytesOf(["abc", "é✓", new JsonText('["ü"]'), null, 5n, Uuid.parse("6f1c8f5e-1c2b-4d3a-9e8f-0a1b2c3d4e5f")])).toBe(3 + 5 + 6 + 16 + 16 + 16);
   });
 
-  test("a batch is at most 500 rows and 8 Mi characters, a larger row alone", () => {
-    expect(textOf(["abc", new JsonText("[1]"), null, 5n])).toBe(3 + 3 + 16 + 16);
+  test("runs are cut at a number of rows or of bytes, a larger row alone", () => {
+    expect(runs(Array(2500).fill(100), READ_BYTES, 1000)).toEqual([1000, 1000, 500]);
+    expect(runs([3 << 20, 1 << 20, 1, 3 << 20], 4 << 20, 1000)).toEqual([2, 2]);
+    expect(runs([100, 25 << 20, 100, 100], 4 << 20, 1000)).toEqual([1, 1, 2]);
+    expect(runs([25 << 20], 4 << 20, 1000)).toEqual([1]);
+    expect(runs([], 1, 1)).toEqual([]);
+  });
+
+  test("a batch is at most 500 rows and 1 MiB, a larger row alone", () => {
+    expect(BATCH_BYTES).toBe(1 << 20);
     const sizes = (rows: number[]) => batches(rows, (n) => n).map((b) => b.length);
     expect(sizes(Array(1200).fill(100))).toEqual([500, 500, 200]);
-    expect(sizes([3 << 20, 3 << 20, 3 << 20, 3 << 20])).toEqual([2, 2]);
-    expect(sizes([100, 20 << 20, 100, 100])).toEqual([1, 1, 2]);
+    expect(sizes(Array(8).fill(300 << 10))).toEqual([3, 3, 2]);
+    expect(sizes([100, 25 << 20, 100, 100])).toEqual([1, 1, 2]);
+    expect(batches(["a", "b", "c"], () => 1)).toEqual([["a", "b", "c"]]);
     expect(batches([], () => 1)).toEqual([]);
   });
 });
@@ -476,52 +487,70 @@ describe("writers", () => {
     return { promise, open, shut };
   };
 
-  test("runs at most `limit` writes at once, and waits for the last", async () => {
-    const w = writers(2);
-    const gates = [later(), later(), later()];
+  test("runs writes while their bytes fit the budget, a larger one alone, and waits for the last", async () => {
+    expect(WRITE_BYTES).toBe(4 * BATCH_BYTES);
+    const w = writers(10);
+    const gates = [later(), later(), later(), later()];
+    const started: number[] = [];
     const done: number[] = [];
-    let running = 0;
+    let carried = 0;
     let most = 0;
-    const work = (i: number) => async () => {
-      most = Math.max(most, ++running);
+    const work = (i: number, bytes: number) => async () => {
+      started.push(i);
+      most = Math.max(most, (carried += bytes));
       await gates[i]!.promise;
-      running--;
+      carried -= bytes;
       done.push(i);
     };
-    // One running: the next may start.
-    await w.write(work(0));
-    // Two: the caller waits until one ends.
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
+    // 4 and 6 bytes fit: both start, and the caller goes on.
+    await w.write(4, work(0, 4));
+    await w.write(6, work(1, 6));
+    // 1 more doesn't: it waits until one ends.
     let returned = false;
-    const second = w.write(work(1)).then(() => (returned = true));
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(returned).toBe(false);
-    gates[1]!.open();
-    await second;
-    const third = w.write(work(2));
+    const third = w.write(1, work(2, 1)).then(() => (returned = true));
+    await tick();
+    expect({ returned, started }).toEqual({ returned: false, started: [0, 1] });
     gates[0]!.open();
     await third;
-    const all = w.done();
+    expect(started).toEqual([0, 1, 2]);
+    // One larger than the budget waits for every write, and runs alone.
+    let alone = false;
+    const large = w.write(25, work(3, 25)).then(() => (alone = true));
     gates[2]!.open();
+    await tick();
+    expect(alone).toBe(false);
+    gates[1]!.open();
+    await large;
+    expect(started).toEqual([0, 1, 2, 3]);
+    let after = false;
+    const next = w.write(1, async () => void (after = true));
+    await tick();
+    expect(after).toBe(false);
+    const all = w.done();
+    gates[3]!.open();
+    await next;
     await all;
-    expect(done).toEqual([1, 0, 2]);
-    expect(most).toBe(2);
+    expect(done).toEqual([0, 2, 1, 3]);
+    expect(after).toBe(true);
+    expect(most).toBe(25);
   });
 
   test("the first failure is thrown, once the writes already running have ended", async () => {
     const w = writers(4);
     const slow = later();
     let slowEnded = false;
-    await w.write(async () => {
+    await w.write(1, async () => {
       await slow.promise;
       slowEnded = true;
     });
-    await w.write(async () => {
+    await w.write(1, async () => {
       throw new Refused("the first");
     });
-    await w.write(async () => {
+    await w.write(1, async () => {
       throw new Error("the second");
     }).catch(() => {});
-    await expect(w.write(async () => {})).rejects.toThrow("the first");
+    await expect(w.write(1, async () => {})).rejects.toThrow("the first");
     const done = w.done();
     slow.open();
     await expect(done).rejects.toThrow("the first");
@@ -987,7 +1016,7 @@ describe.skipIf(!POSTGRES_URL || !DATABASE_URL)("a copy from Postgres", () => {
     for (const row of await db.query(query)) d.add(row.values.map((v) => (v instanceof Uint8Array ? keepBom.decode(v) : v)));
     return d;
   };
-  const bytesOf = async (db: Db, id: string, column: string): Promise<string> => {
+  const hexOf = async (db: Db, id: string, column: string): Promise<string> => {
     const row = await db.queryOne(Query.table("mails").key([Uuid.parse(id)]).select(column, col(column).cast(Type.Bytes)));
     return Buffer.from(row.get(column) as Uint8Array).toString("hex");
   };
@@ -1031,6 +1060,60 @@ describe.skipIf(!POSTGRES_URL || !DATABASE_URL)("a copy from Postgres", () => {
       const want = new Digest();
       for (const row of rowsOf(t.name)) want.add(row);
       expect({ table: t.name, digest: (await holds(target, t)).value }).toEqual({ table: t.name, digest: want.value });
+    }
+  }, 120_000);
+
+  test("each side sizes a row as the copy counts it, and no page holds more than READ_BYTES but a larger row alone", async () => {
+    // Postgres reckons each row's size, to plan its pages, as the bytes the
+    // copy then has of it.
+    for (const t of tables) {
+      const raw: SourceRow[] = await pg.unsafe(`SELECT ${sourceColumns(t).map((c) => sourceExpression(t.name, c)).join(", ")}, ${sourceSize(t)} AS row_bytes FROM "${t.name}"`);
+      expect({ table: t.name, sizes: raw.map((r) => Number(r.row_bytes)) }).toEqual({ table: t.name, sizes: raw.map((r) => bytesOf(rowValues(t, r))) });
+    }
+    const name = `${NAME}_paged`;
+    const password = crypto.randomUUID();
+    await admin.admin.createDatabase(name, password);
+    const url = urlFor(DATABASE_URL!, name, password);
+    const into = Client.lazy(url);
+    // The bytes of each row of each page read, from Postgres and from the target.
+    const pages: { side: "postgres" | "target"; bytes: number[] }[] = [];
+    const recorded = (source: Source): Source => ({
+      query: source.query,
+      async *pages(sql, size) {
+        const t = tables.find((x) => sql.includes(`FROM "${x.name}"`))!;
+        for await (const page of source.pages(sql, size)) {
+          if (!sql.includes(" AS row_bytes ")) pages.push({ side: "postgres", bytes: page.map((r) => bytesOf(rowValues(t, r))) });
+          yield page;
+        }
+      },
+    });
+    const sizeOf = (v: unknown) => (v instanceof Uint8Array ? v.length : typeof v === "string" ? Buffer.byteLength(v) : 16);
+    const reads = new Proxy(into, {
+      get(db, key) {
+        if (key === "query")
+          return async (q: Query) => {
+            const rows = await db.query(q);
+            pages.push({ side: "target", bytes: [...rows].map((row) => row.values.reduce((n: number, v) => n + sizeOf(v), 0)) });
+            return rows;
+          };
+        const v = Reflect.get(db, key, db);
+        return typeof v === "function" ? v.bind(db) : v;
+      },
+    });
+    try {
+      await migrate(url);
+      expect(await withSource(main.sourceUrl, (s) => migrateFromPostgres(recorded(s), reads, quiet()))).toMatchObject({ ok: true });
+      for (const side of ["postgres", "target"]) {
+        const read = pages.filter((p) => p.side === side);
+        const over = read.filter((p) => p.bytes.length > 1 && p.bytes.reduce((a, b) => a + b, 0) > READ_BYTES);
+        expect({ side, over }).toEqual({ side, over: [] });
+        // The 5 and 8 MiB mails alone; pages of many rows otherwise.
+        expect({ side, alone: read.filter((p) => p.bytes.length === 1 && p.bytes[0]! > READ_BYTES).length }).toEqual({ side, alone: 2 });
+        expect(Math.max(...read.map((p) => p.bytes.length))).toBeGreaterThan(30);
+      }
+    } finally {
+      into.close();
+      await admin.admin.dropDatabaseIfExists(name);
     }
   }, 120_000);
 
@@ -1084,7 +1167,7 @@ describe.skipIf(!POSTGRES_URL || !DATABASE_URL)("a copy from Postgres", () => {
     );
     expect(source.subject.startsWith("efbbbf")).toBe(true);
     expect(source.text).toBe("efbbbf");
-    for (const column of ["subject", "html", "text", "from_text"]) expect({ column, hex: await bytesOf(target, id, column) }).toEqual({ column, hex: source[column] });
+    for (const column of ["subject", "html", "text", "from_text"]) expect({ column, hex: await hexOf(target, id, column) }).toEqual({ column, hex: source[column] });
     // What the client's own read gives, and why the check doesn't use it.
     const read = (await target.queryOne(Query.table("mails").key([Uuid.parse(id)]).columns(["subject", "text"]))).toObject();
     expect(read).toEqual({ subject: "Subject after a BOM", text: "" });
@@ -1099,7 +1182,7 @@ describe.skipIf(!POSTGRES_URL || !DATABASE_URL)("a copy from Postgres", () => {
     } finally {
       await target.update(Update.table("mails").key([Uuid.parse(id)]).set("subject", "\uFEFFSubject after a BOM"));
     }
-    expect(await bytesOf(target, id, "subject")).toBe(source.subject);
+    expect(await hexOf(target, id, "subject")).toBe(source.subject);
   }, 120_000);
 
   test("a second run writes nothing and still finds every table the same", async () => {
@@ -1160,7 +1243,7 @@ describe.skipIf(!POSTGRES_URL || !DATABASE_URL)("a copy from Postgres", () => {
       await expect(withSource(main.sourceUrl, (s) => migrateFromPostgres(stopping(s, "mails", 3), into, second))).rejects.toThrow("the connection was lost");
       expect(second.lines).toContain(`copied mailboxes: ${n("mailboxes")} rows read, ${n("mailboxes") - 2} written`);
       expect(await count("mails")).toBe(6);
-      expect(await bytesOf(into, mail.bom!, "subject")).toBe(await bytesOf(target, mail.bom!, "subject"));
+      expect(await hexOf(into, mail.bom!, "subject")).toBe(await hexOf(target, mail.bom!, "subject"));
       expect(await count("mail_mailbox_uid")).toBe(0);
 
       const { stdout, stderr, code } = await copy(main.sourceUrl, url);
