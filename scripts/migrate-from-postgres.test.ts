@@ -811,7 +811,7 @@ test("missing settings are refused, and the run exits 2", async () => {
 test("a malformed URL is reported in a line, and the run exits 2", async () => {
   const settings: [Record<string, string>, string][] = [
     [{ SOURCE_POSTGRES_URL: "postgres://127.0.0.1:1/mail", TARGET_DATABASE_URL: "postgres://127.0.0.1:1/mail" }, "invalid database URL: it must start with database://\n"],
-    [{ SOURCE_POSTGRES_URL: "postgres://u:p@[bad", TARGET_DATABASE_URL: "database://127.0.0.1:1" }, "Invalid URL\n"],
+    [{ SOURCE_POSTGRES_URL: "postgres://[bad", TARGET_DATABASE_URL: "database://127.0.0.1:1" }, "Invalid URL\n"],
   ];
   for (const [env, stderr] of settings) expect({ env, ...(await run([process.execPath, SCRIPT], env)) }).toEqual({ env, stdout: "", stderr, code: 2 });
 });
