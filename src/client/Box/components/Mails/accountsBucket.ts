@@ -5,6 +5,7 @@ import {
   AccountsGetResponse
 } from "client/common";
 import { Category } from "client";
+import { withOwnAccounts } from "../Accounts/sharedAccounts";
 
 export type AccountsBucket = "received" | "sent" | "spam";
 
@@ -212,10 +213,12 @@ export const accountCountForCategory = (
  * header renders the view name alone instead of a stale zero.
  */
 export const allAccountsCount = (
-  data: AccountsGetResponse | undefined,
+  payload: AccountsGetResponse | undefined,
   category: Category = Category.AllMails
 ): { count: number; noun: "unread" | "saved" | "emails" } | null => {
-  if (!data) return null;
+  if (!payload) return null;
+  // The unified lists read the user's own accounts, not the domains they view.
+  const data = withOwnAccounts(payload);
   const sum = (
     list: Account[],
     key: "doc_count" | "unread_doc_count" | "saved_doc_count"

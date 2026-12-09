@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useState,
   useContext,
   useEffect,
@@ -60,14 +61,12 @@ import {
   accountsQueryUrl,
   fetchAccounts
 } from "client/Box/components/Accounts";
-import { getMailsQueryUrl } from "./mailsQuery";
+import { UNIFIED_LIST_PREFIX, getMailsQueryUrl } from "./mailsQuery";
 import {
   fetchList,
   fetchNextListPage,
   hasNextListPage,
-  listCountInAccounts,
-  restoreListPaging,
-  snapshotListPaging
+  listCountInAccounts
 } from "./listPages";
 
 /** Rows kept loaded beyond the ones on screen: three scroll steps of eight. */
@@ -80,7 +79,7 @@ import {
   ownAddressesFor
 } from "./conversations";
 import { openMailInNewTab, useStartReply } from "./mailActions";
-import { FROM_LIST_STATE, mailPagePath } from "./mailPage";
+import { FROM_LIST_STATE, mailPagePath, openedFromList } from "./mailPage";
 import {
   UNDO_WINDOW_MS,
   cancelDelete,
@@ -105,6 +104,14 @@ import {
   evictAccountFromCategory,
   updateAccountInBuckets
 } from "./accountsBucket";
+
+import {
+  restoreCaches,
+  snapshotCaches,
+  threadQueryUrl,
+  updateMailInCaches
+} from "../Thread/threadState";
+import { isPageEscape } from "../../pageEscape";
 
 import "./index.scss";
 
@@ -676,7 +683,10 @@ const RenderedMails = ({
     selectedCategory: contextCategory,
     isAllAccounts: contextAllAccounts,
     domains = [],
-    density
+    density,
+    isWriterOpen,
+    isSettingsOpen,
+    isAccountsOpen
   } = useContext(Context);
   const selectedAccount = accountProp ?? contextAccount;
   const selectedCategory = categoryProp ?? contextCategory;
@@ -700,6 +710,33 @@ const RenderedMails = ({
   // The row the last plain click picked or dropped: a shift-click extends
   // from it.
   const lastPicked = useRef<number | null>(null);
+
+  const stopSelecting = useCallback(() => {
+    setIsSelecting(false);
+    setPickedKeys(new Set());
+    lastPicked.current = null;
+  }, []);
+
+  // Escape leaves select mode wherever focus is: the Select button that
+  // started it is gone, so focus is often on the page itself. It listens on
+  // the document, ahead of the reading pane's window listener, so a mail
+  // open beside the list stays open; a row's open menu stops it first.
+  const overlayOpen = !!(isWriterOpen || isSettingsOpen || isAccountsOpen);
+  useEffect(() => {
+    if (!isSelecting) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!isPageEscape(e, overlayOpen)) return;
+      e.preventDefault();
+      stopSelecting();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [isSelecting, overlayOpen, stopSelecting]);
+
+  // The mail open beside the list (the reading pane on wide screens).
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { mailId: openMailId } = useParams<{ mailId?: string }>();
 
   const accountsCache = new AccountsCache();
 
@@ -788,11 +825,7 @@ const RenderedMails = ({
 
   // Another account, folder or search term is another list: select mode
   // and its picks belong to the one they were made in.
-  useEffect(() => {
-    setIsSelecting(false);
-    setPickedKeys(new Set());
-    lastPicked.current = null;
-  }, [queryUrl]);
+  useEffect(stopSelecting, [queryUrl, stopSelecting]);
 
   if (query.isLoading) {
     return (
@@ -913,6 +946,9 @@ const RenderedMails = ({
 
   const markSavedInQueryData = (mail: MailHeaderData, save: boolean) => {
     const mailId = mail.id;
+    // Saved never lists spam, starred or not: a star in Spam flips the row's
+    // star and leaves the Saved lists alone.
+    const isSpam = selectedCategory === Category.SpamMails || !!mail.spam;
     const mailAccount =
       accountForMail(mail, accountsQuery.data, selectedCategory) ??
       selectedAccount;
@@ -942,8 +978,8 @@ const RenderedMails = ({
           });
         }
         if (e === Category.SavedMails) {
-          if (foundIndex !== -1) newData.splice(foundIndex, 1);
-          else if (save) {
+          if (!save && foundIndex !== -1) newData.splice(foundIndex, 1);
+          else if (save && foundIndex === -1 && !isSpam) {
             let i = 0;
             while (new Date(newData[i]?.date) > new Date(mail.date)) i++;
             newData.splice(
@@ -973,8 +1009,8 @@ const RenderedMails = ({
           });
         }
         if (e === Category.SavedMails) {
-          if (foundIndex !== -1) newData.splice(foundIndex, 1);
-          else if (save) {
+          if (!save && foundIndex !== -1) newData.splice(foundIndex, 1);
+          else if (save && foundIndex === -1 && !isSpam) {
             let i = 0;
             while (new Date(newData[i]?.date) > new Date(mail.date)) i++;
             newData.splice(i, 0, new MailHeaderData({ ...mail, saved: save }));
@@ -983,6 +1019,12 @@ const RenderedMails = ({
         return newData;
       });
     });
+
+    // And everywhere else the row shows: the reading pane's conversation,
+    // search, the other accounts' lists.
+    updateMailInCaches(queryClient, mailId, (m) =>
+      m.saved === save ? m : new MailHeaderData({ ...m, saved: save })
+    );
   };
 
   // The account a mail in this list belongs to. In the unified view that is
@@ -997,6 +1039,7 @@ const RenderedMails = ({
   // accounts payload.
   const removeFromList = (removed: MailHeaderData[]) => {
     const ids = new Set(removed.map((m) => m.id));
+    closeOpenMailIfRemoved(ids);
     accountsCache.set((oldData) => {
       if (!oldData) return oldData;
       return removed.reduce((oldData, mail) => {
@@ -1028,6 +1071,26 @@ const RenderedMails = ({
         return newData;
       }
     );
+    // The other lists the rows were cached in: the other unified folders
+    // (Saved holds received and sent mail alike) and the per-account ones.
+    // Unified lists are not refetched on mount, so a row left there would
+    // stay until the next full refresh.
+    ids.forEach((id) => updateMailInCaches(queryClient, id, () => null));
+  };
+
+  // A row taken out of the list takes the reading pane beside it with it:
+  // the pane would go on showing, and acting on, a mail the list no longer
+  // has. Close it the way its Close button does.
+  const closeOpenMailIfRemoved = (ids: Set<string>) => {
+    if (!openMailId) return;
+    const openThread = queryClient.getQueryData<MailHeaderData[]>(
+      threadQueryUrl(openMailId)
+    );
+    const isRemoved =
+      ids.has(openMailId) || !!openThread?.some((m) => ids.has(m.id));
+    if (!isRemoved) return;
+    if (openedFromList(location.state)) navigate(-1);
+    else navigate("/", { replace: true });
   };
 
   const actions: ConversationActions = {
@@ -1048,12 +1111,8 @@ const RenderedMails = ({
       const mails = rows.flatMap((row) => row.mails);
 
       // Snapshot the caches so Undo can put the rows back exactly where
-      // they were.
-      const listBefore = queryClient.getQueryData<MailHeaderData[]>(queryUrl);
-      const pagingBefore = snapshotListPaging(queryUrl);
-      const accountsBefore = queryClient.getQueryData<AccountsGetResponse>(
-        accountsCache.key
-      );
+      // they were, in every list they left.
+      const before = snapshotCaches(queryClient);
 
       removeFromList(mails);
 
@@ -1075,13 +1134,7 @@ const RenderedMails = ({
           onClick: () => {
             const cancelled = mails.map((m) => cancelDelete(m.id));
             if (!cancelled.some(Boolean)) return;
-            if (listBefore) {
-              queryClient.setQueryData(queryUrl, listBefore);
-              restoreListPaging(queryUrl, pagingBefore);
-            }
-            if (accountsBefore) {
-              queryClient.setQueryData(accountsCache.key, accountsBefore);
-            }
+            restoreCaches(queryClient, before);
           }
         }
       });
@@ -1130,6 +1183,15 @@ const RenderedMails = ({
           // The mail moved buckets — refresh the destination list so it
           // shows up fresh instead of relying on whatever was cached there.
           destUrls.forEach((destUrl) => queryClient.invalidateQueries(destUrl));
+          // The unified folders as well. They are not refetched on mount, so
+          // an invalidated one that isn't on screen must refetch now or it
+          // would show the mail missing from Spam (or All) when opened.
+          queryClient.invalidateQueries({
+            predicate: ({ queryKey }) =>
+              typeof queryKey === "string" &&
+              queryKey.startsWith(UNIFIED_LIST_PREFIX),
+            refetchInactive: true
+          });
         })
         .catch(() => {
           // The optimistic removal below already took the rows out of the
@@ -1201,12 +1263,6 @@ const RenderedMails = ({
       setOpenedKebab("");
       setIsSelecting(true);
     };
-    const stopSelecting = () => {
-      setIsSelecting(false);
-      setPickedKeys(new Set());
-      lastPicked.current = null;
-    };
-
     // A plain click flips the row; a shift-click gives every row from the
     // last plain click to this one the state this row is taking.
     const togglePicked = (index: number, extend: boolean) => {
@@ -1296,16 +1352,7 @@ const RenderedMails = ({
     }
 
     return (
-      <div
-        className={containerClass}
-        onKeyDown={(e) => {
-          // Escape leaves select mode, unless something inside (a row's
-          // open menu) already used it.
-          if (e.key !== "Escape" || !isSelecting || e.defaultPrevented) return;
-          e.preventDefault();
-          stopSelecting();
-        }}
-      >
+      <div className={containerClass}>
         {listHeader}
         {staleNotice}
         {result}

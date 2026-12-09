@@ -58,11 +58,13 @@ const list = [
 
 let originalGet: typeof call.get;
 let originalPost: typeof call.post;
+let originalFetch: typeof fetch;
 
 beforeEach(() => {
   window.localStorage.clear();
   originalGet = call.get;
   originalPost = call.post;
+  originalFetch = globalThis.fetch;
   call.post = (async () => ({ status: "success" })) as typeof call.post;
   call.get = (async (url: string) => {
     if (url.startsWith("/api/mails/headers/")) {
@@ -71,26 +73,41 @@ beforeEach(() => {
         body: { next_cursor: null, headers: structuredClone(list) }
       };
     }
+    // The open conversation: the mail itself.
+    const thread = url.match(/^\/api\/mails\/thread\/(.+)$/)?.[1];
+    if (thread) {
+      return {
+        status: "success",
+        body: structuredClone(list.filter((m) => m.id === thread))
+      };
+    }
     return { status: "success", body: [] };
   }) as typeof call.get;
+  globalThis.fetch = (async () =>
+    new Response("{}")) as unknown as typeof fetch;
 });
 
-afterEach(() => {
+afterEach(async () => {
+  // A delete a test left pending must not hide rows in the next one.
+  (await import("./pendingDeletes")).flushDeletes();
   call.get = originalGet;
   call.post = originalPost;
+  globalThis.fetch = originalFetch;
 });
 
 type Entry = string | { pathname: string; state?: unknown };
 
-const mountList = async (entries: Entry[]) => {
-  const { createElement, act } = await import("react");
+/** Mounts the list on both routes; `withThread` opens the mail beside it, as the app does. */
+const mountList = async (entries: Entry[], { withThread = false } = {}) => {
+  const { createElement, act, Fragment } = await import("react");
   const { createRoot } = await import("react-dom/client");
   const { QueryClientProvider } = await import("react-query");
-  const { MemoryRouter, Routes, Route, useLocation, useNavigate } =
+  const { MemoryRouter, Routes, Route, useLocation, useNavigate, useParams } =
     await import("react-router-dom");
   const { FeedbackProvider } = await import("client/lib/feedback");
   const { Context, IsOnlineProvider, queryClient } = await import("client");
   const Mails = (await import("./index")).default;
+  const Thread = (await import("../Thread")).default;
 
   queryClient.clear();
   const contextValue = {
@@ -120,6 +137,13 @@ const mountList = async (entries: Entry[]) => {
   };
   // As in the app, the list is mounted on both routes.
   const list = createElement(Mails, { page: 1, loadMoreIfShort: () => {} });
+  const OpenMail = () => {
+    const { mailId = "" } = useParams();
+    return createElement(Thread, { mailId });
+  };
+  const listAndMail = withThread
+    ? createElement(Fragment, null, list, createElement(OpenMail))
+    : list;
 
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -146,7 +170,10 @@ const mountList = async (entries: Entry[]) => {
                   Routes,
                   null,
                   createElement(Route, { path: "/", element: list }),
-                  createElement(Route, { path: "/mail/:mailId", element: list })
+                  createElement(Route, {
+                    path: "/mail/:mailId",
+                    element: listAndMail
+                  })
                 )
               )
             )
@@ -181,12 +208,49 @@ const mountList = async (entries: Entry[]) => {
   const back = async () => {
     await act(async () => navigate(-1));
   };
+  const button = (label: string) =>
+    Array.from(container.querySelectorAll("button")).find(
+      (b) => b.textContent === label || b.getAttribute("aria-label") === label
+    ) as HTMLButtonElement | undefined;
+  const click = async (el: Element | undefined | null) => {
+    if (!el) throw new Error("nothing to click");
+    await act(async () => {
+      el.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, cancelable: true })
+      );
+    });
+  };
+  // Picks row `i` in select mode and runs the bulk bar's `action` on it.
+  const actOnRow = async (i: number, action: string) => {
+    await click(button("Select"));
+    await click(rows()[i].querySelector(".row-select"));
+    await click(button(action));
+  };
+  const pressEscape = async (target: EventTarget = document.body) => {
+    await act(async () => {
+      target.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true
+        })
+      );
+    });
+  };
 
   return {
+    container,
+    queryClient,
+    waitFor,
     rows,
     openRows,
     openRow,
     back,
+    button,
+    click,
+    actOnRow,
+    pressEscape,
+    isSelecting: () => !!container.querySelector(".row-select"),
     location: () => location,
     teardown: async () => {
       await act(async () => root.unmount());
@@ -250,6 +314,103 @@ describe("the list beside an open mail", () => {
       expect(mount.openRows()).toEqual([0]);
       await mount.back();
       expect(mount.location().pathname).toBe("/");
+    } finally {
+      await mount.teardown();
+    }
+  });
+});
+
+describe("the mail open beside the list, as the list changes", () => {
+  const opened = [
+    "/",
+    { pathname: "/mail/m2", state: { fromList: true } }
+  ] as Entry[];
+
+  it("Escape leaves select mode and keeps the mail open; the next one closes it", async () => {
+    const mount = await mountList(opened, { withThread: true });
+    try {
+      await mount.waitFor(() => mount.container.querySelector(".thread-back"));
+      await mount.click(mount.button("Select"));
+      // The Select button is gone, so focus is on the page.
+      await mount.pressEscape();
+      expect(mount.isSelecting()).toBe(false);
+      expect(mount.location().pathname).toBe("/mail/m2");
+      await mount.pressEscape();
+      expect(mount.location().pathname).toBe("/");
+    } finally {
+      await mount.teardown();
+    }
+  });
+
+  it("Escape on a row's checkbox leaves select mode, not the open mail", async () => {
+    const mount = await mountList(opened, { withThread: true });
+    try {
+      await mount.click(mount.button("Select"));
+      await mount.pressEscape(mount.rows()[0].querySelector(".row-select")!);
+      expect(mount.isSelecting()).toBe(false);
+      expect(mount.location().pathname).toBe("/mail/m2");
+    } finally {
+      await mount.teardown();
+    }
+  });
+
+  it("deleting the open mail's row closes it", async () => {
+    const mount = await mountList(opened);
+    try {
+      await mount.actOnRow(1, "Delete");
+      expect(mount.rows().length).toBe(1);
+      expect(mount.location().pathname).toBe("/");
+    } finally {
+      await mount.teardown();
+    }
+  });
+
+  it("moving the open mail's row to spam closes it", async () => {
+    const mount = await mountList(opened);
+    try {
+      await mount.actOnRow(1, "Spam");
+      expect(mount.location().pathname).toBe("/");
+    } finally {
+      await mount.teardown();
+    }
+  });
+
+  it("closes it when the removed row holds the open mail as an older message", async () => {
+    const mount = await mountList([
+      "/",
+      { pathname: "/mail/m1", state: { fromList: true } }
+    ]);
+    try {
+      await mount.actOnRow(0, "Delete");
+      expect(mount.location().pathname).toBe("/");
+    } finally {
+      await mount.teardown();
+    }
+  });
+
+  it("leaves it open when another row is deleted", async () => {
+    const mount = await mountList(opened);
+    try {
+      await mount.actOnRow(0, "Delete");
+      expect(mount.location().pathname).toBe("/mail/m2");
+      expect(mount.openRows()).toEqual([0]);
+    } finally {
+      await mount.teardown();
+    }
+  });
+
+  it("starring its row stars it in the open conversation too", async () => {
+    const mount = await mountList(opened, { withThread: true });
+    try {
+      const { threadQueryUrl } = await import("../Thread/threadState");
+      const thread = () =>
+        mount.queryClient.getQueryData<{ id: string; saved: boolean }[]>(
+          threadQueryUrl("m2")
+        );
+      await mount.waitFor(() => thread()?.length);
+      expect(thread()?.[0].saved).toBe(false);
+      await mount.actOnRow(1, "Save");
+      expect(thread()?.[0].saved).toBe(true);
     } finally {
       await mount.teardown();
     }

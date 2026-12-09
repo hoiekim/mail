@@ -1,5 +1,8 @@
 import { Category } from "client";
 
+/** Every unified folder's list URL starts with this. */
+export const UNIFIED_LIST_PREFIX = "/api/mails/unified";
+
 export const getMailsQueryUrl = (
   account: string,
   category: Category,
@@ -30,7 +33,7 @@ export const getMailsQueryUrl = (
   // per-account even from the unified view — the search branch wins over
   // the flag — so entering search parks the account as usual and clearing
   // it returns to the view.
-  if (allAccounts) return `/api/mails/unified${queryOption}`;
+  if (allAccounts) return `${UNIFIED_LIST_PREFIX}${queryOption}`;
 
   return `/api/mails/headers/${account}${queryOption}`;
 };

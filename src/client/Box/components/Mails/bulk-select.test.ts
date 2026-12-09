@@ -97,7 +97,7 @@ afterEach(async () => {
   globalThis.fetch = originalFetch;
 });
 
-const mountMails = async () => {
+const mountMails = async (overrides: Record<string, unknown> = {}) => {
   const { createElement, act } = await import("react");
   const { createRoot } = await import("react-dom/client");
   const { QueryClientProvider } = await import("react-query");
@@ -121,7 +121,8 @@ const mountMails = async () => {
     exitSearch: () => {},
     setReplyData: () => {},
     setIsWriterOpen: () => {},
-    density: "comfortable"
+    density: "comfortable",
+    ...overrides
   };
 
   const container = document.createElement("div");
@@ -200,6 +201,11 @@ const mountMails = async () => {
     startSelecting: () => click(button("Select")),
     switchAccount: (selectedAccount: string) =>
       act(async () => render({ ...contextValue, selectedAccount })),
+    switchCategory: async (selectedCategory: Category) => {
+      await act(async () => render({ ...contextValue, selectedCategory }));
+      await waitFor(() => container.querySelector(".mailcard"));
+    },
+    queryClient,
     teardown: async () => {
       await act(async () => root.unmount());
       container.remove();
@@ -422,6 +428,167 @@ describe("select mode", () => {
       await mount.waitFor(() => mount.container.querySelector(".mailcard"));
       expect(mount.container.querySelector(".row-select")).toBeNull();
       expect(mount.container.querySelector(".mailcard.selected")).toBeNull();
+    } finally {
+      await mount.teardown();
+    }
+  });
+});
+
+describe("the unified folders' caches", () => {
+  // The unified lists are not refetched on mount, so a folder visited
+  // earlier shows what it cached unless a move refreshes or edits it.
+  const ALL = "/api/mails/unified";
+  const SAVED = "/api/mails/unified?saved=1";
+  const SPAM = "/api/mails/unified?spam=1";
+  const spamMail = message("s1", 6, { subject: "Spam s1" });
+  let spamIds: Set<string>;
+  let fetched: string[];
+
+  beforeEach(() => {
+    spamIds = new Set(["s1"]);
+    fetched = [];
+    // The list URL carries its paging after the folder's flag.
+    const folderOf = (url: string) => {
+      const query = new URL(url, "http://localhost").searchParams;
+      return query.has("spam") ? SPAM : query.has("saved") ? SAVED : ALL;
+    };
+    const byFolder = (url: string) => {
+      const all = [spamMail, ...list];
+      if (url === SPAM) return all.filter((m) => spamIds.has(m.id));
+      if (url === SAVED) {
+        return all.filter(
+          (m) => !spamIds.has(m.id) && (m.saved || m.id === "m4")
+        );
+      }
+      return all.filter((m) => !spamIds.has(m.id));
+    };
+    call.get = (async (url: string) => {
+      if (url.startsWith(ALL)) {
+        const folder = folderOf(url);
+        fetched.push(folder);
+        return {
+          status: "success",
+          body: {
+            next_cursor: null,
+            headers: structuredClone(byFolder(folder))
+          }
+        };
+      }
+      return { status: "success", body: [] };
+    }) as typeof call.get;
+    call.post = (async (url: string, body: Record<string, unknown>) => {
+      posted.push({ url, body });
+      if (url === "/api/mails/spam/mark") {
+        const id = body.mail_id as string;
+        if (body.is_spam) spamIds.add(id);
+        else spamIds.delete(id);
+      }
+      return { status: "success" };
+    }) as typeof call.post;
+  });
+
+  const subjects = (rows: Element[]) =>
+    rows.map((r) => r.querySelector(".subject")?.textContent ?? r.textContent);
+  const cachedIds = (
+    queryClient: { getQueryData: (key: string) => unknown },
+    key: string
+  ) =>
+    ((queryClient.getQueryData(key) ?? []) as { id: string }[]).map(
+      (m) => m.id
+    );
+
+  it("a mail moved to spam from All is in Spam when Spam opens again", async () => {
+    const mount = await mountMails({
+      isAllAccounts: true,
+      selectedCategory: Category.SpamMails
+    });
+    try {
+      expect(mount.rows().length).toBe(1);
+      await mount.switchCategory(Category.AllMails);
+      // m4 is the second row.
+      await mount.startSelecting();
+      await mount.click(mount.checkbox(1));
+      await mount.click(mount.button("Spam"));
+      await mount.waitFor(
+        () => fetched.filter((url) => url === SPAM).length >= 2
+      );
+      await mount.switchCategory(Category.SpamMails);
+      await mount.waitFor(() => mount.rows().length === 2);
+      expect(
+        subjects(mount.rows()).some((s) => s?.includes("Subject m4"))
+      ).toBe(true);
+    } finally {
+      await mount.teardown();
+    }
+  });
+
+  it("a mail marked Not spam is in All when All opens again", async () => {
+    const mount = await mountMails({ isAllAccounts: true });
+    try {
+      const before = mount.rows().length;
+      await mount.switchCategory(Category.SpamMails);
+      await mount.startSelecting();
+      await mount.click(mount.checkbox(0));
+      await mount.click(mount.button("Not spam"));
+      await mount.waitFor(
+        () => fetched.filter((url) => url === ALL).length >= 2
+      );
+      await mount.switchCategory(Category.AllMails);
+      await mount.waitFor(() => mount.rows().length === before + 1);
+    } finally {
+      await mount.teardown();
+    }
+  });
+
+  it("deleting a row in All takes it out of the cached Saved folder, and Undo puts it back", async () => {
+    const mount = await mountMails({
+      isAllAccounts: true,
+      selectedCategory: Category.SavedMails
+    });
+    try {
+      expect(cachedIds(mount.queryClient, SAVED)).toEqual(["m4"]);
+      await mount.switchCategory(Category.AllMails);
+      await mount.startSelecting();
+      await mount.click(mount.checkbox(1));
+      await mount.click(mount.button("Delete"));
+      expect(cachedIds(mount.queryClient, SAVED)).toEqual([]);
+      await mount.click(mount.button("Undo"));
+      expect(cachedIds(mount.queryClient, SAVED)).toEqual(["m4"]);
+      expect(cachedIds(mount.queryClient, ALL)).toContain("m4");
+    } finally {
+      await mount.teardown();
+    }
+  });
+
+  it("a star in Spam leaves the Saved folders alone", async () => {
+    const mount = await mountMails({
+      isAllAccounts: true,
+      selectedCategory: Category.SavedMails
+    });
+    try {
+      await mount.switchCategory(Category.SpamMails);
+      await mount.startSelecting();
+      await mount.click(mount.checkbox(0));
+      await mount.click(mount.button("Save"));
+      expect(posted.some(({ url }) => url === "/api/mails/mark")).toBe(true);
+      expect(cachedIds(mount.queryClient, SAVED)).toEqual(["m4"]);
+    } finally {
+      await mount.teardown();
+    }
+  });
+
+  it("saving a row the Saved folder already holds keeps it there", async () => {
+    const mount = await mountMails({
+      isAllAccounts: true,
+      selectedCategory: Category.SavedMails
+    });
+    try {
+      // All still shows m4 unstarred; Saved already holds it.
+      await mount.switchCategory(Category.AllMails);
+      await mount.startSelecting();
+      await mount.click(mount.checkbox(1));
+      await mount.click(mount.button("Save"));
+      expect(cachedIds(mount.queryClient, SAVED)).toEqual(["m4"]);
     } finally {
       await mount.teardown();
     }

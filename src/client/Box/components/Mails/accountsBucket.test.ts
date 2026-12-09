@@ -1,6 +1,7 @@
 import { describe, it, expect } from "bun:test";
 import { Account, MailHeaderData } from "client/common";
 import { Category } from "client";
+import { withSharedAccounts } from "../Accounts/sharedAccounts";
 import {
   accountCountForCategory,
   accountForMail,
@@ -556,5 +557,21 @@ describe("allAccountsCount", () => {
 
   it("returns null before the accounts payload loads", () => {
     expect(allAccountsCount(undefined)).toBeNull();
+  });
+
+  it("leaves out the accounts of a domain the user only views", () => {
+    // As the client holds the payload: the viewed domain's accounts folded
+    // into received and sent.
+    const viewed = makeAccount("v@viewed.com", 9, 9, 9);
+    const payload = withSharedAccounts({
+      ...data(),
+      shared: [
+        { domain: "viewed.com", owner: "o", received: [viewed], sent: [viewed] }
+      ]
+    });
+    expect(payload.received.map((a) => a.key)).toContain("v@viewed.com");
+    expect(allAccountsCount(payload)).toEqual({ count: 4, noun: "unread" });
+    expect(allAccountsCount(payload, Category.SavedMails)?.count).toBe(3);
+    expect(allAccountsCount(payload, Category.SentMails)?.count).toBe(5);
   });
 });

@@ -39,6 +39,7 @@ import {
 import { AddressList } from "../Mails/components/MailHeader";
 import { openMailInNewTab, useStartReply } from "../Mails/mailActions";
 import { mailPagePath, openedFromList } from "../Mails/mailPage";
+import { isPageEscape } from "../../pageEscape";
 import { hasReadingPane } from "../../readingPane";
 import {
   UNDO_WINDOW_MS,
@@ -314,21 +315,9 @@ const Thread = ({ mailId }: { mailId: string }) => {
   // Escape goes back to the list, unless something on top owns it.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
-      // The writer, Settings and the accounts menu each close on Escape
-      // themselves; the page stays.
-      if (isWriterOpen || isSettingsOpen || isAccountsOpen) return;
-      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
+      // The list's select mode, beside the pane, takes it first.
+      const overlayOpen = !!(isWriterOpen || isSettingsOpen || isAccountsOpen);
+      if (!isPageEscape(e, overlayOpen)) return;
       goBack();
     };
     window.addEventListener("keydown", onKeyDown);

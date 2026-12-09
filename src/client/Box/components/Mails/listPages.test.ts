@@ -3,6 +3,7 @@ import { MailHeaderData, AccountsGetResponse } from "client/common";
 import { call } from "client";
 import { queryClient } from "../../../lib/queryClient";
 import { Category } from "client";
+import { withSharedAccounts } from "../Accounts/sharedAccounts";
 import {
   LIST_PAGE_SIZE,
   fetchList,
@@ -213,5 +214,22 @@ describe("the count a list is measured against", () => {
     expect(unified(Category.SpamMails)).toBe(6);
     // Saved mail on either side: 2 + 0 received, 1 + 4 sent.
     expect(unified(Category.SavedMails)).toBe(7);
+  });
+
+  it("leaves the domains the user only views out of the unified count", () => {
+    const viewed = { key: "v@viewed.com", doc_count: 50, saved_doc_count: 50 };
+    const withViewed = withSharedAccounts({
+      ...accounts,
+      shared: [
+        { domain: "viewed.com", owner: "o", received: [viewed], sent: [viewed] }
+      ]
+    } as unknown as AccountsGetResponse);
+    const unified = (category: Category) =>
+      listCountInAccounts(withViewed, "a@x.com", category, true);
+    expect(unified(Category.AllMails)).toBe(15);
+    expect(unified(Category.SentMails)).toBe(10);
+    expect(unified(Category.SavedMails)).toBe(7);
+    // One viewed account's own list still counts it.
+    expect(listCountInAccounts(withViewed, "v@viewed.com", Category.AllMails, false)).toBe(50);
   });
 });
