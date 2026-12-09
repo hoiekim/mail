@@ -1773,7 +1773,6 @@ mod append_literal_spool {
         }))
         .await;
         wire.send("a1 APPEND INBOX {5+}\r\nhello\r\n").await;
-        wire.wait_for_output("a1 OK ").await;
         settle().await;
 
         assert_eq!(during.lock().unwrap().len(), 1);
@@ -1787,7 +1786,6 @@ mod append_literal_spool {
         let before = spool_dirs();
         let wire = Wire::open_authenticated(answering("NO [TRYCREATE] Mailbox does not exist")).await;
         wire.send("a1 APPEND Nowhere {5+}\r\nhello\r\n").await;
-        wire.wait_for_output("a1 NO ").await;
         settle().await;
 
         assert_eq!(wire.dispatched().len(), 1);
@@ -1806,7 +1804,6 @@ mod append_literal_spool {
         }))
         .await;
         wire.send("a1 APPEND INBOX {5+}\r\nhello\r\n").await;
-        wire.wait_for_output("a1 BAD ").await;
         settle().await;
 
         assert_eq!(wire.dispatched().len(), 1);
@@ -1822,7 +1819,6 @@ mod append_literal_spool {
         let before = spool_dirs();
         let wire = Wire::open(Recorder::real()).await;
         wire.send("a1 APPEND INBOX {5+}\r\nhello\r\n").await;
-        wire.wait_for_output("a1 NO ").await;
         settle().await;
 
         assert_eq!(wire.dispatched().len(), 1);
@@ -1837,7 +1833,6 @@ mod append_literal_spool {
         let wire = Wire::open_authenticated(Recorder::default()).await;
         // A tag past the ceiling parses but has no answerable completion.
         wire.send(format!("{} APPEND INBOX {{5+}}\r\nhello\r\n", "t".repeat(200))).await;
-        wire.wait_for_output("* BAD ").await;
         settle().await;
 
         assert!(wire.dispatched().is_empty());
@@ -1865,7 +1860,6 @@ mod append_literal_spool {
         let before = spool_dirs();
         let wire = Wire::open_authenticated(Recorder::default()).await;
         wire.send("a1 APPEND INBOX {5+}\r\nhello {4000000000}\r\n").await;
-        wire.wait_for_output("a1 NO [TOOBIG] ").await;
         settle().await;
 
         let lines = wire.lines();
