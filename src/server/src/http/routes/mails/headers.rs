@@ -167,5 +167,7 @@ mod tests {
         assert_eq!(unified_addresses(accounts(), &folder(true, false, false)), ["b@x.test", "c@x.test"]);
         assert_eq!(unified_addresses(accounts(), &folder(false, false, true)), ["s@x.test"]);
         assert_eq!(unified_addresses(accounts(), &folder(false, true, false)), ["a@x.test", "b@x.test", "c@x.test"]);
+        // Spam wins over the other flags, as the query's does.
+        assert_eq!(unified_addresses(accounts(), &folder(true, true, true)), ["s@x.test"]);
     }
 }

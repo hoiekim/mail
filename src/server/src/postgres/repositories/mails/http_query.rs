@@ -233,10 +233,13 @@ pub fn build_unified_sender_condition(param_index: usize) -> String {
 
 /// The addresses a unified folder matches, as the per-account list's
 /// [`build_header_address_condition`]: the sender for Sent, either side for
-/// Saved, the recipients otherwise.
+/// Saved, the recipients otherwise. Spam is received mail whatever else is
+/// asked, as its flags are.
 fn build_unified_folder_condition(options: &UnifiedMailHeadersOptions, param_index: usize) -> String {
     let received = build_unified_address_condition(param_index);
-    if options.saved && !options.sent {
+    if options.spam {
+        received
+    } else if options.saved && !options.sent {
         format!("({} OR {received})", build_unified_sender_condition(param_index))
     } else if options.sent {
         build_unified_sender_condition(param_index)
@@ -565,6 +568,10 @@ mod tests {
         assert!(!spam.contains("AS sender"));
         assert!(spam.contains("AND is_spam = TRUE AND sent = FALSE"));
         assert!(!spam.contains("is_spam = FALSE"));
+
+        // Spam wins over the other flags, side and all.
+        let every = query(UnifiedMailHeadersOptions { sent: true, saved: true, spam: true, ..Default::default() });
+        assert_eq!(every, spam);
     }
 
     #[test]
