@@ -267,14 +267,21 @@ other domains as it adds.
 ### Adding a domain
 
 In **Settings > Domains**, add the domain (for example `example.org`). Mail
-answers with a TXT record to publish:
+answers with the two DNS records to publish:
 
 | Type | Name | Value |
 |---|---|---|
 | TXT | `_mail-verification.example.org` | `mail-verification=<token>` |
+| MX | `example.org` | each host `<EMAIL_DOMAIN>`'s own MX records name, with the same priority |
 
-Publish it, point the domain's MX record at this server, and press
-**Verify**. Until the record is verified nothing changes: mail for the domain
+The page looks up `<EMAIL_DOMAIN>`'s MX records to fill in the second one
+(`GET /api/domains/mail-servers`), so the served zone's MX records have to be
+in place first. When the lookup finds none, or DNS can't be reached, the page
+says to point the MX record at the same host as `<EMAIL_DOMAIN>`'s instead.
+
+Publish both and press **Verify**. Verify checks the TXT record only; mail
+arrives once the MX record is in place too. Until the record is verified
+nothing changes: mail for the domain
 is not received, and you cannot send from it. Adding a domain someone else
 has added but not verified blocks no one; the first to publish their record
 gets it. A name under the served zone cannot be added this way: the server

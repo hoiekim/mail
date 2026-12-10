@@ -8,8 +8,8 @@ use serde_json::{json, Value};
 
 use super::route::{auth_required, dispatch, ApiResponse, Reply, Route};
 use crate::domains::{
-    check_verification_record, is_in_served_zone, new_verification_token, normalize_domain_name, served_zone,
-    verification_record, VerificationCheck, VerificationRecord,
+    check_verification_record, is_in_served_zone, mail_servers_of, new_verification_token, normalize_domain_name,
+    served_zone, verification_record, VerificationCheck, VerificationRecord,
 };
 use crate::http::request::HttpRequest;
 use crate::http::respond::Response;
@@ -88,6 +88,14 @@ async fn get_domains(req: &mut HttpRequest) -> anyhow::Result<Reply> {
     }
     let claims: Vec<DomainClaimEntry> = claims.iter().map(to_claim_entry).collect();
     Ok(ApiResponse::success_with(json!({ "zone": served_zone(), "domains": domains, "claims": claims })).into())
+}
+
+/// Where a domain added here points its MX records: the served zone's mail
+/// servers. Its own route so the domain list, which the whole app reads,
+/// doesn't wait on DNS.
+async fn get_mail_servers(_req: &mut HttpRequest) -> anyhow::Result<Reply> {
+    let mail_servers = mail_servers_of(&served_zone()).await;
+    Ok(ApiResponse::success_with(json!({ "mailServers": mail_servers })).into())
 }
 
 async fn post_domain(req: &mut HttpRequest) -> anyhow::Result<Reply> {
@@ -233,6 +241,7 @@ fn routes() -> &'static [Route] {
     ROUTES.get_or_init(|| {
         vec![
             Route::new("GET", "/", |req| Box::pin(get_domains(req))),
+            Route::new("GET", "/mail-servers", |req| Box::pin(get_mail_servers(req))),
             Route::new("POST", "/", |req| Box::pin(post_domain(req))),
             Route::new("POST", "/verify", |req| Box::pin(post_verify(req))),
             Route::new("POST", "/viewers", |req| Box::pin(post_viewer(req))),
