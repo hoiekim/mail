@@ -170,6 +170,14 @@ describe("Settings › Domains", () => {
   });
 
   it("does not look up mail servers without a domain of the user's own", async () => {
+    // Someone else's domain, shared read-only, has no record to show here.
+    domains = {
+      ...domains,
+      domains: [
+        ownName,
+        { ...ownName, name: "shared.example", role: "viewer", owner: "bob", managedByServer: false }
+      ]
+    };
     const { teardown } = await mountDomains();
     try {
       expect(requested).toEqual(["/api/domains"]);

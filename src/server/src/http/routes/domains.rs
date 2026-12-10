@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use super::route::{auth_required, dispatch, ApiResponse, Reply, Route};
 use crate::domains::{
     check_verification_record, is_in_served_zone, mail_servers_of, new_verification_token, normalize_domain_name,
-    served_zone, verification_record, VerificationCheck, VerificationRecord,
+    served_zone, verification_record, MailServer, VerificationCheck, VerificationRecord,
 };
 use crate::http::request::HttpRequest;
 use crate::http::respond::Response;
@@ -94,8 +94,12 @@ async fn get_domains(req: &mut HttpRequest) -> anyhow::Result<Reply> {
 /// servers. Its own route so the domain list, which the whole app reads,
 /// doesn't wait on DNS.
 async fn get_mail_servers(_req: &mut HttpRequest) -> anyhow::Result<Reply> {
-    let mail_servers = mail_servers_of(&served_zone()).await;
-    Ok(ApiResponse::success_with(json!({ "mailServers": mail_servers })).into())
+    Ok(mail_servers_response(mail_servers_of(&served_zone()).await).into())
+}
+
+/// `MailServersGetResponse`: null when DNS could not be asked.
+fn mail_servers_response(mail_servers: Option<Vec<MailServer>>) -> ApiResponse {
+    ApiResponse::success_with(json!({ "mailServers": mail_servers }))
 }
 
 async fn post_domain(req: &mut HttpRequest) -> anyhow::Result<Reply> {
@@ -263,6 +267,24 @@ pub async fn handle_domains(req: &mut HttpRequest, path: &str) -> anyhow::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mail_servers_are_routed() {
+        let routed = routes().iter().filter(|route| route.matches("GET", "/mail-servers").unwrap().is_some()).count();
+        assert_eq!(routed, 1);
+    }
+
+    #[test]
+    fn mail_servers_serialize_as_the_client_reads_them() {
+        let body = |mail_servers| serde_json::to_value(mail_servers_response(mail_servers)).unwrap();
+        let found = vec![MailServer { priority: 10, host: "mail.example.com".into() }];
+        assert_eq!(
+            body(Some(found)),
+            json!({ "status": "success", "body": { "mailServers": [{ "priority": 10, "host": "mail.example.com" }] } })
+        );
+        assert_eq!(body(Some(vec![])), json!({ "status": "success", "body": { "mailServers": [] } }));
+        assert_eq!(body(None), json!({ "status": "success", "body": { "mailServers": null } }));
+    }
 
     #[test]
     fn entries_serialize_as_the_client_reads_them() {

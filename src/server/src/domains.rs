@@ -114,9 +114,17 @@ fn system_resolver() -> Result<hickory_resolver::TokioAsyncResolver, DnsLookupEr
     hickory_resolver::TokioAsyncResolver::tokio_from_system_conf().map_err(|_| DnsLookupError::Unavailable)
 }
 
+/// Only an answer that the name or the record doesn't exist means "no record":
+/// hickory reports SERVFAIL, REFUSED and the other error codes as
+/// `NoRecordsFound` too, and those are DNS failing to answer.
 fn lookup_error(error: &hickory_resolver::error::ResolveError) -> DnsLookupError {
+    use hickory_resolver::error::ResolveErrorKind;
+    use hickory_resolver::proto::op::ResponseCode;
     match error.kind() {
-        hickory_resolver::error::ResolveErrorKind::NoRecordsFound { .. } => DnsLookupError::NoRecord,
+        ResolveErrorKind::NoRecordsFound {
+            response_code: ResponseCode::NXDomain | ResponseCode::NoError,
+            ..
+        } => DnsLookupError::NoRecord,
         _ => DnsLookupError::Unavailable,
     }
 }
@@ -427,9 +435,16 @@ mod tests {
     #[tokio::test]
     async fn mail_servers_are_the_zones_mx_hosts_most_preferred_first() {
         assert_eq!(
-            mail_servers(Ok(vec![(20, "Backup.Example.com."), (10, "mail.example.com."), (10, "mail.example.com.")]))
-                .await,
-            Some(vec![server(10, "mail.example.com"), server(20, "backup.example.com")])
+            mail_servers(Ok(vec![
+                (20, "Backup.Example.com."),
+                (10, "mx-b.example.com."),
+                (10, "mx-a.example.com."),
+                (10, "MX-B.example.com."),
+            ]))
+            .await,
+            // Hosts that share a priority come in one order whatever order DNS
+            // answered in, and a host listed twice comes once.
+            Some(vec![server(10, "mx-a.example.com"), server(10, "mx-b.example.com"), server(20, "backup.example.com")])
         );
     }
 
@@ -442,6 +457,35 @@ mod tests {
     #[tokio::test]
     async fn mail_servers_are_unknown_when_dns_cannot_be_asked() {
         assert_eq!(mail_servers(Err(DnsLookupError::Unavailable)).await, None);
+    }
+
+    #[tokio::test]
+    async fn mail_servers_of_asks_the_replaceable_resolver() {
+        let answer = Ok(vec![(10, "mail.example.com.".to_string())]);
+        let previous = set_dns_resolver(Arc::new(FixedMx(answer)));
+        let servers = mail_servers_of("example.com").await;
+        set_dns_resolver(previous);
+        assert_eq!(servers, Some(vec![server(10, "mail.example.com")]));
+    }
+
+    #[test]
+    fn only_a_name_or_record_that_does_not_exist_is_no_record() {
+        use hickory_resolver::error::{ResolveError, ResolveErrorKind};
+        use hickory_resolver::proto::op::{Query, ResponseCode};
+        let answered = |response_code| {
+            lookup_error(&ResolveError::from(ResolveErrorKind::NoRecordsFound {
+                query: Box::new(Query::default()),
+                soa: None,
+                negative_ttl: None,
+                response_code,
+                trusted: false,
+            }))
+        };
+        assert_eq!(answered(ResponseCode::NXDomain), DnsLookupError::NoRecord);
+        assert_eq!(answered(ResponseCode::NoError), DnsLookupError::NoRecord);
+        assert_eq!(answered(ResponseCode::ServFail), DnsLookupError::Unavailable);
+        assert_eq!(answered(ResponseCode::Refused), DnsLookupError::Unavailable);
+        assert_eq!(lookup_error(&ResolveError::from("timed out")), DnsLookupError::Unavailable);
     }
 
     #[test]
