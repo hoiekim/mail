@@ -12,6 +12,8 @@ use crate::domains::{default_domain, is_in_served_zone, owned_domain_names};
 use crate::http::upload::UploadedFile;
 use crate::mime::header::MAX_REFERENCE_IDS;
 use crate::models::SignedUser;
+use crate::imap::idle_manager;
+use crate::postgres::repositories::mails::inbox_filing::{own_recipient, reserve_inbox_filing, sent_copy_message_id};
 use crate::postgres::repositories::mails::thread::get_reference_ids_by_message_id;
 use crate::postgres::repositories::mails::{get_account_uid_next, get_domain_uid_next};
 use crate::users::AuthenticationMail;
@@ -323,7 +325,7 @@ pub async fn send_mail(
         None => uuid::Uuid::new_v4().to_string(),
     };
     let mailgun_id_json = mailgun_id.clone().unwrap_or(Value::Null);
-    let sent_mail = match get_sent_mail(user, &mail, &message_id, files).await {
+    let sent_mail = match get_sent_mail(user, &mail, &message_id, files, &owned).await {
         Ok(sent_mail) => sent_mail,
         Err(error) => {
             logger::error_with(
@@ -343,15 +345,30 @@ pub async fn send_mail(
             return Ok(response);
         }
     };
-    if let Err(error) = save_mail(&sent_mail, Some(&user.id), None).await {
-        // save_mail already alarmed and dumped the mail.
-        logger::error_with(
-            "Mailgun accepted the send but local Sent-record save failed — recipient got the mail, per-mailbox mapping missing",
-            json!({ "mailgunMessageId": mailgun_id_json }),
-            &error,
-        );
+    match save_mail(&sent_mail, Some(&user.id), None).await {
+        Ok(Some(_)) => notify_inbox_filing(user, &sent_mail).await,
+        Ok(None) => {}
+        Err(error) => {
+            // save_mail already alarmed and dumped the mail.
+            logger::error_with(
+                "Mailgun accepted the send but local Sent-record save failed — recipient got the mail, per-mailbox mapping missing",
+                json!({ "mailgunMessageId": mailgun_id_json }),
+                &error,
+            );
+        }
     }
     Ok(response)
+}
+
+/// Tells the sender's IDLE sessions on INBOX and on the account box of a mail
+/// they addressed to themselves that it arrived there, as a delivery would.
+/// A send is no news to a session on a Sent view, as before.
+async fn notify_inbox_filing(user: &SignedUser, sent_mail: &Mail) {
+    let Some(filing) = &sent_mail.inbox_filing else {
+        return;
+    };
+    let mailboxes: Vec<String> = filing.mailbox.iter().cloned().collect();
+    idle_manager::notify_new_mail(std::slice::from_ref(&user.username), Some(&mailboxes)).await;
 }
 
 /// A comma-separated address list as stored: trimmed, empty items dropped,
@@ -423,19 +440,30 @@ async fn attachments_to_save(files: &[UploadedFile]) -> anyhow::Result<Vec<Attac
 }
 
 /// The sender's copy of a sent mail, under the Message-ID Mailgun gave it.
+/// A mail addressed to one of the sender's own addresses, on the domains
+/// they own (`owned`), is filed into INBOX too ([`own_recipient`]).
 async fn get_sent_mail(
     user: &SignedUser,
     mail: &MailDataToSend,
     message_id: &str,
     files: &[UploadedFile],
+    owned: &[String],
 ) -> anyhow::Result<Mail> {
     let text = text_of_html(&mail.html)?;
     // `send_mail` has already settled the domain to one the user owns.
     let user_domain = mail.sender_domain.as_ref().and_then(Value::as_str).unwrap_or_default().to_string();
     let from_email = format!("{}@{user_domain}", js_string(&mail.sender)).to_lowercase();
     let attachments = attachments_to_save(files).await?;
-    let (domain_uid, account_uid) =
-        tokio::join!(get_domain_uid_next(&user.id, true), get_account_uid_next(&user.id, &from_email, true));
+    let envelope_to = envelope_recipients(&[mail.to_list(), mail.cc_list(), mail.bcc_list()]);
+    let own_address = own_recipient(envelope_to.iter().map(|recipient| recipient.address.as_str()), owned);
+    let filing = async {
+        match &own_address {
+            Some(address) => reserve_inbox_filing(&user.id, address).await.map(Some),
+            None => Ok(None),
+        }
+    };
+    let (domain_uid, account_uid, inbox_filing) =
+        tokio::join!(get_domain_uid_next(&user.id, true), get_account_uid_next(&user.id, &from_email, true), filing);
     let uid = MailUid { domain: domain_uid?, account: account_uid? };
 
     let name = Some(mail.sender_full_name.clone()).filter(js::is_truthy);
@@ -450,13 +478,13 @@ async fn get_sent_mail(
         html: pg_text(&mail.html),
         date: js::now_iso(),
         attachments,
-        message_id: format!("<{message_id}@{user_domain}>"),
+        message_id: sent_copy_message_id(message_id, &user_domain),
         from: Some(MailAddress { value: vec![sender.clone()], text: from_text }),
         to: address_field(mail.to_list()),
         cc: address_field(mail.cc_list()),
         bcc: address_field(mail.bcc_list()),
         envelope_from: Some(vec![sender.clone()]),
-        envelope_to: envelope_recipients(&[mail.to_list(), mail.cc_list(), mail.bcc_list()]),
+        envelope_to,
         reply_to: Some(MailAddress { value: vec![sender], text: from_email }),
         read: true,
         sent: true,
@@ -464,6 +492,7 @@ async fn get_sent_mail(
         in_reply_to: mail.in_reply_to_text(),
         references: mail.references.clone(),
         uid,
+        inbox_filing: inbox_filing?,
         ..Default::default()
     })
 }

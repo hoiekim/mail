@@ -539,6 +539,7 @@ fn save_mail_input(args: &Value) -> SaveMailInput {
         }),
         mailbox: string("mailbox"),
         domain_mailbox: string("domain_mailbox"),
+        inbox_filing: None,
     }
 }
 

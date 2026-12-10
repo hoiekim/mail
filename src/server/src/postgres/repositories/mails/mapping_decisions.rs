@@ -28,8 +28,11 @@ pub struct MappingWriteInput {
     pub uid_mailbox: Option<i64>,
     /// A domain view the mail belongs to; draws `uid_domain`.
     pub domain_mailbox: Option<String>,
+    /// The row's UID on the side `sent` names: its `uid_domain`, or, for a
+    /// sent row filed into INBOX, its `uid_inbox`.
     pub uid_domain: Option<i64>,
-    /// The `sent` flag of the row being written, not of the incoming mail.
+    /// The side `uid_domain` is drawn on: the `sent` flag of the row being
+    /// written, not of the incoming mail; false for a sent row's `uid_inbox`.
     pub sent: bool,
 }
 
@@ -43,7 +46,9 @@ pub struct MappingWriteInput {
 /// independent counters. On the merge branch the surviving row can be the
 /// sent copy of the same Message-ID, and recording it under a received view
 /// would both misfile the mail and put a sent lane's UID into the received
-/// lane's number space.
+/// lane's number space. A sent row filed into INBOX (one its owner addressed
+/// to themselves) holds a received-side UID of its own, `uid_inbox`, which
+/// the caller gives with `sent` false.
 pub fn decide_mapping_writes(input: &MappingWriteInput) -> Vec<MappingWrite> {
     let named = |mailbox: &Option<String>| mailbox.clone().filter(|name| !name.is_empty());
     let mut writes = Vec::new();
@@ -117,6 +122,18 @@ mod tests {
             sent: false,
         });
         assert_eq!(writes, Vec::new());
+    }
+
+    #[test]
+    fn records_a_sent_row_filed_into_inbox_under_its_received_side_uid() {
+        let writes = decide_mapping_writes(&MappingWriteInput {
+            mailbox: Some(ACCOUNT_BOX.into()),
+            uid_mailbox: Some(4),
+            domain_mailbox: Some(INBOX.into()),
+            uid_domain: Some(17),
+            sent: false,
+        });
+        assert_eq!(writes, vec![write(ACCOUNT_BOX, 4, MappingScope::Mailbox), write(INBOX, 17, MappingScope::Domain)]);
     }
 
     #[test]

@@ -14,7 +14,10 @@
 //! as Postgres named them. Secondary indexes are named for what they serve;
 //! the `INDEX_*` constants below say which reads each one is for.
 //!
-//! `mails` differs from Postgres in two columns. It has no `search_vector`:
+//! `mails` differs from Postgres in three columns. It has `uid_inbox`, the
+//! UID a sent mail addressed to its owner holds in INBOX, which came after
+//! the move (a row copied from Postgres takes its default, 0, and the boot
+//! backfill gives it one). It has no `search_vector`:
 //! the full-text index [`INDEX_MAILS_SEARCH`] is kept by the database from
 //! the same four columns. And it has `thread_subject_key`, the digest
 //! ([`thread_subject_key`]) of the normalized subject that
@@ -27,7 +30,7 @@
 use std::sync::LazyLock;
 
 use hoie_database_client::{
-    call, col, val, ColumnDef, Expr, Func, IndexDef, Insert, OnDelete, TableDef, TextConfig, Type, Update, Value,
+    call, col, val, when, ColumnDef, Expr, Func, IndexDef, Insert, OnDelete, TableDef, TextConfig, Type, Update, Value,
 };
 use md5::{Digest, Md5};
 
@@ -39,6 +42,14 @@ pub const INDEX_MAILS_USER_MESSAGE: &str = "mails_user_message_unique";
 pub const INDEX_MAILS_USER_SENT_UID: &str = "mails_user_sent_uid";
 /// The highest mod-sequence (CONDSTORE), read backwards: `(user_id, sent, modseq)`.
 pub const INDEX_MAILS_USER_SENT_MODSEQ: &str = "mails_user_sent_modseq";
+/// The received side of a user's IMAP UID space, INBOX's:
+/// `(user_id, inbox_uid())`, over the mails [`on_received_side`] holds. A
+/// received mail is there under its `uid_domain`, and a sent mail addressed
+/// to its owner under its `uid_inbox`, so the one mail is in INBOX and in
+/// `Sent Messages` at once.
+pub const INDEX_MAILS_USER_INBOX_UID: &str = "mails_user_inbox_uid";
+/// The same mails by mod-sequence (CONDSTORE): `(user_id, modseq)`.
+pub const INDEX_MAILS_USER_INBOX_MODSEQ: &str = "mails_user_inbox_modseq";
 /// A user's mails newest first: `(user_id, date DESC, mail_id DESC)`.
 pub const INDEX_MAILS_USER_DATE: &str = "mails_user_date";
 /// The `?since=` delta: `(user_id, updated)`.
@@ -258,6 +269,19 @@ pub fn reference_ids() -> Expr {
     call(Func::JsonTexts, [col("reference_ids")])
 }
 
+/// Whether a mail is on the received side of its owner's IMAP UID space:
+/// a received mail, or a sent one addressed to its owner, which holds a UID
+/// there (`uid_inbox`). Unqualified columns, as an index filter names them.
+pub fn on_received_side() -> Expr {
+    col("sent").eq(false).or(col("uid_inbox").gt(0))
+}
+
+/// The UID a mail holds on the received side: `uid_domain` for a received
+/// mail, `uid_inbox` for a sent one.
+pub fn inbox_uid() -> Expr {
+    when(col("sent"), col("uid_inbox"), col("uid_domain"))
+}
+
 /// Mails without threading headers: the ones a subject match applies to.
 pub fn headerless() -> Expr {
     col("in_reply_to").is_null().and(col("reference_ids").is_null())
@@ -297,10 +321,17 @@ fn mails() -> TableDef {
         .column(optional("reference_ids", Type::Json))
         .column(stamped("updated"))
         .column(text("thread_subject_key"))
+        // The UID a sent mail addressed to its owner holds in INBOX, from the
+        // received side's domain counter; 0 for every other mail.
+        .column(ColumnDef::new("uid_inbox", Type::Int).default(0))
         .primary_key(["mail_id"])
         .unique(INDEX_MAILS_USER_MESSAGE, ["user_id", "message_id"])
         .index(IndexDef::new(INDEX_MAILS_USER_SENT_UID).on(["user_id", "sent", "uid_domain"]))
         .index(IndexDef::new(INDEX_MAILS_USER_SENT_MODSEQ).on(["user_id", "sent", "modseq"]))
+        .index(
+            IndexDef::new(INDEX_MAILS_USER_INBOX_UID).on(["user_id"]).on_expr(inbox_uid()).filter(on_received_side()),
+        )
+        .index(IndexDef::new(INDEX_MAILS_USER_INBOX_MODSEQ).on(["user_id", "modseq"]).filter(on_received_side()))
         .index(IndexDef::new(INDEX_MAILS_USER_DATE).on(["user_id"]).on_desc("date").on_desc("mail_id"))
         .index(IndexDef::new(INDEX_MAILS_USER_UPDATED).on(["user_id", "updated"]))
         .index(
@@ -625,7 +656,7 @@ mod tests {
             ]
         );
         let mails = table("mails");
-        assert_eq!(mails.columns().len(), 40);
+        assert_eq!(mails.columns().len(), 41);
         assert!(!mails.has_column("search_vector"));
         assert_eq!(mails.column_type("modseq"), Some(&Type::Int));
         assert_eq!(mails.columns().first(), Some(&"mail_id"));
@@ -662,7 +693,7 @@ mod tests {
     /// The index shapes the repositories read by, against a real database.
     #[test]
     fn the_indexes_find_what_they_are_for() {
-        use hoie_database_client::{Func, KeyRange, Query};
+        use hoie_database_client::{Bound, Func, KeyRange, Query};
         use serde_json::json;
 
         use crate::postgres::pool::{pool, test_database, Executor};
@@ -723,6 +754,42 @@ mod tests {
                 .unwrap();
             assert_eq!(ids(hits.clone()), ["<1@indexes.test>"]);
             assert_eq!(hits[0].text("headline"), "Your <em>invoices</em> are overdue, please pay");
+
+            // The received side holds received mail by `uid_domain` and sent
+            // mail addressed to its owner by `uid_inbox`, in one UID order.
+            for (n, sent, uid_domain, uid_inbox, modseq) in
+                [(3, false, 7, 0, 30), (4, true, 7, 5, 31), (5, true, 8, 0, 32), (6, false, 9, 0, 29)]
+            {
+                pool()
+                    .insert(
+                        mail(n, "")
+                            .set("sent", sent)
+                            .set("uid_domain", uid_domain)
+                            .set("uid_inbox", uid_inbox)
+                            .set("modseq", mails.val("modseq", modseq)),
+                    )
+                    .await
+                    .unwrap();
+            }
+            let inbox = |index: &str, low: i64| {
+                pool().rows(
+                    Query::table("mails")
+                        .index(
+                            index,
+                            KeyRange::within([val(user_id.clone())], Bound::included([val(low)]), Bound::Unbounded),
+                        )
+                        .columns(["message_id"]),
+                )
+            };
+            // Mails 1 and 2 hold UID 0 and mod-sequence 1, the defaults.
+            assert_eq!(
+                ids(inbox(INDEX_MAILS_USER_INBOX_UID, 1).await.unwrap()),
+                ["<4@indexes.test>", "<3@indexes.test>", "<6@indexes.test>"]
+            );
+            assert_eq!(
+                ids(inbox(INDEX_MAILS_USER_INBOX_MODSEQ, 2).await.unwrap()),
+                ["<6@indexes.test>", "<3@indexes.test>", "<4@indexes.test>"]
+            );
         })
     }
 }

@@ -4120,7 +4120,8 @@
    "in_reply_to",
    "reference_ids",
    "updated",
-   "thread_subject_key"
+   "thread_subject_key",
+   "uid_inbox"
   ],
   "partialValidFields": [
    "mail_id",
@@ -4163,6 +4164,7 @@
    "reference_ids",
    "updated",
    "thread_subject_key",
+   "uid_inbox",
    "uid_mailbox",
    "text_octets",
    "html_octets"
@@ -4207,7 +4209,8 @@
    "in_reply_to",
    "reference_ids",
    "updated",
-   "thread_subject_key"
+   "thread_subject_key",
+   "uid_inbox"
   ],
   "mailboxColumns": [
    "mailbox_id",

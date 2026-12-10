@@ -9,13 +9,25 @@
 //! Every read names its way in, and lists its rows in the box's UID order by
 //! reading them in that order:
 //!
-//! - a domain view reads `mails` (aliased `m`) through `mails_user_sent_uid`,
+//! - a domain view of the sent side (the unified `Sent Messages`) reads
+//!   `mails` (aliased `m`) through `mails_user_sent_uid`,
 //!   `(user_id, sent, uid_domain)`;
+//! - a domain view of the received side (`INBOX`, `Drafts`, `Junk`) reads
+//!   `mails` through `mails_user_inbox_uid`, `(user_id, <inbox UID>)`, which
+//!   holds the received mail under its `uid_domain` and the sent mail filed
+//!   into INBOX (a mail its owner sent to their own address) under its
+//!   `uid_inbox` ([`inbox_uid`]);
 //! - a mapped box reads its mapping rows (aliased `x`) through
 //!   `INDEX_MAIL_MAILBOX_UID_BOX_UID`, `(user_id, mailbox, uid)`, each joined
-//!   to its mail `m` by primary key;
-//! - CHANGEDSINCE reads `mails_user_sent_modseq` from the given mod-sequence
-//!   on, and sorts what it finds by UID.
+//!   to its mail `m` by primary key, on the box's side ([`on_side`]);
+//! - CHANGEDSINCE reads the side's mod-sequence index (`mails_user_sent_modseq`
+//!   or `mails_user_inbox_modseq`) from the given mod-sequence on, and sorts
+//!   what it finds by UID.
+//!
+//! One mail sent to its owner's own address is one row, on both sides: in
+//! the sent views under its `uid_domain`, in the received views under its
+//! `uid_inbox`. Its flags are the row's, so a STORE in one view shows in the
+//! other.
 //!
 //! ```ignore
 //! let query = build_mails_by_range_query(user_id, None, false, 1.0, 50.0, true, &["mail_id", "read"], None, None)?;
@@ -29,12 +41,12 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use hoie_database_client::{all, any, col, count, exists, val, Bound, Expr, KeyRange, Query, Value as DbValue};
+use hoie_database_client::{all, any, col, count, exists, val, when, Bound, Expr, KeyRange, Query, Value as DbValue};
 use serde_json::json;
 
-use super::domain_scope::mail_in_domains;
+use super::domain_scope::mail_in_domains_on_side;
 use super::model::{
-    PartialMailModel, DELETED, EXPUNGED, MAILBOX, MAIL_ID, SENT, UID_DOMAIN, USER_ID,
+    PartialMailModel, DELETED, EXPUNGED, MAILBOX, MAIL_ID, SENT, UID_DOMAIN, UID_INBOX, USER_ID,
 };
 use super::pivot_decisions::{STARRED_MAILBOX, TRASH_MAILBOX};
 use super::table::Filter;
@@ -44,8 +56,8 @@ use crate::imap::types::SequenceRange;
 use crate::imap::util::JsDate;
 use crate::logger;
 use crate::postgres::schema::{
-    self, TableSchema, INDEX_MAILS_USER_SENT_MODSEQ, INDEX_MAILS_USER_SENT_UID, INDEX_MAIL_MAILBOX_UID_BOX_UID,
-    INDEX_MAIL_MAILBOX_UID_MAIL,
+    self, TableSchema, INDEX_MAILS_USER_INBOX_MODSEQ, INDEX_MAILS_USER_INBOX_UID, INDEX_MAILS_USER_SENT_MODSEQ,
+    INDEX_MAILS_USER_SENT_UID, INDEX_MAIL_MAILBOX_UID_BOX_UID, INDEX_MAIL_MAILBOX_UID_MAIL,
 };
 use crate::postgres::{DbError, DbResult, Param};
 
@@ -75,23 +87,72 @@ pub(super) fn mail_is(column: &str, value: impl Into<Param>) -> Expr {
     col(&format!("m.{column}")).eq(mails().val(column, value))
 }
 
-/// The key prefix of one side (`sent`) of an owner's domain UID space.
-fn domain_key(user_id: &str, sent: bool) -> [Expr; 2] {
-    [mails().val(USER_ID, user_id), mails().val(SENT, sent)]
+/// The key prefix of one side (`sent`) of an owner's domain UID space, on
+/// the side's indexes: `(user_id, true)` on the sent side's
+/// (`mails_user_sent_uid`, `mails_user_sent_modseq`), `(user_id)` on the
+/// received side's (`mails_user_inbox_uid`, `mails_user_inbox_modseq`), which
+/// hold that side's rows only.
+pub(super) fn domain_key(user_id: &str, sent: bool) -> Vec<Expr> {
+    let user = mails().val(USER_ID, user_id);
+    if sent {
+        vec![user, mails().val(SENT, true)]
+    } else {
+        vec![user]
+    }
+}
+
+/// The index one side's domain views read in UID order.
+pub(super) fn domain_uid_index(sent: bool) -> &'static str {
+    if sent {
+        INDEX_MAILS_USER_SENT_UID
+    } else {
+        INDEX_MAILS_USER_INBOX_UID
+    }
+}
+
+/// The index one side's domain views read in mod-sequence order.
+pub(super) fn domain_modseq_index(sent: bool) -> &'static str {
+    if sent {
+        INDEX_MAILS_USER_SENT_MODSEQ
+    } else {
+        INDEX_MAILS_USER_INBOX_MODSEQ
+    }
+}
+
+/// The UID the received side shows the mail `m` under: a sent mail's
+/// `uid_inbox`, a received mail's `uid_domain`. The key of
+/// `mails_user_inbox_uid`, qualified.
+pub fn inbox_uid() -> Expr {
+    when(col("m.sent"), col(&format!("m.{UID_INBOX}")), col("m.uid_domain"))
+}
+
+/// Whether the mail `m` is on one side: on the sent side a sent mail, on the
+/// received side a received mail or a sent one filed into INBOX (one its
+/// owner sent to their own address, which holds a `uid_inbox`). The filter of
+/// the received side's indexes, qualified.
+pub fn on_side(sent: bool) -> Expr {
+    let is_sent = col("m.sent").eq(mails().val(SENT, sent));
+    if sent {
+        is_sent
+    } else {
+        is_sent.or(col(&format!("m.{UID_INBOX}")).gt(val(0)))
+    }
 }
 
 /// The mails of one side of an owner's domain UID space, aliased `m`, in
-/// `uid_domain` order: every mail a domain view can show.
+/// UID order: every mail a domain view can show.
 pub(super) fn domain_rows(user_id: &str, sent: bool) -> Query {
-    Query::table("mails").alias("m").index(INDEX_MAILS_USER_SENT_UID, KeyRange::eq(domain_key(user_id, sent)))
+    Query::table("mails").alias("m").index(domain_uid_index(sent), KeyRange::eq(domain_key(user_id, sent)))
 }
 
 /// Those of them with UIDs `low..=high`.
 pub(super) fn domain_uid_rows(user_id: &str, sent: bool, low: i64, high: i64) -> Query {
-    Query::table("mails").alias("m").index(
-        INDEX_MAILS_USER_SENT_UID,
-        KeyRange::within(domain_key(user_id, sent), Bound::included([val(low)]), Bound::included([val(high)])),
-    )
+    Query::table("mails").alias("m").index(domain_uid_index(sent), domain_uid_range(user_id, sent, low, high))
+}
+
+/// The range of the side's UID index that holds UIDs `low..=high`.
+fn domain_uid_range(user_id: &str, sent: bool, low: i64, high: i64) -> KeyRange {
+    KeyRange::within(domain_key(user_id, sent), Bound::included([val(low)]), Bound::included([val(high)]))
 }
 
 /// The mails of one side of an owner's domain whose mod-sequence exceeds
@@ -99,7 +160,7 @@ pub(super) fn domain_uid_rows(user_id: &str, sent: bool, low: i64, high: i64) ->
 /// order.
 fn changed_rows(user_id: &str, sent: bool, changed_since: i64) -> Query {
     Query::table("mails").alias("m").index(
-        INDEX_MAILS_USER_SENT_MODSEQ,
+        domain_modseq_index(sent),
         KeyRange::within(domain_key(user_id, sent), Bound::excluded([val(changed_since)]), Bound::Unbounded),
     )
 }
@@ -111,12 +172,12 @@ fn mapped_key(user_id: &str, mailbox: impl Into<Param>) -> [Expr; 2] {
 }
 
 /// The mail a mapping row (`x`) points at, aliased `m`: one of the row
-/// owner's, on the `sent` side.
+/// owner's, on the `sent` side ([`on_side`]).
 pub(super) fn mail_of_mapping(sent: bool) -> Query {
     Query::table("mails")
         .alias("m")
         .key([col("x.mail_id")])
-        .filter(col("m.user_id").eq(col("x.user_id")).and(col("m.sent").eq(mails().val(SENT, sent))))
+        .filter(col("m.user_id").eq(col("x.user_id")).and(on_side(sent)))
 }
 
 /// The mapping row (`x`) of the mail `m` in `mailbox`, by its primary key.
@@ -153,12 +214,14 @@ pub(super) fn shown(mailbox: Option<&str>, sent: bool, domains: Option<&[String]
     col("m.expunged").eq(false).and(membership_expr(mailbox, sent, domains))
 }
 
-/// The UID a box shows its mail `m` under: `uid_domain` on a domain view,
-/// the mapping row's `uid` in a mapped box.
-pub(super) fn uid_of(mapped: Option<&str>) -> Expr {
-    match mapped {
-        None => col("m.uid_domain"),
-        Some(_) => col("x.uid"),
+/// The UID a box shows its mail `m` under: `uid_domain` on a domain view of
+/// the sent side, [`inbox_uid`] on one of the received side, the mapping
+/// row's `uid` in a mapped box.
+pub(super) fn uid_of(mapped: Option<&str>, sent: bool) -> Expr {
+    match (mapped, sent) {
+        (Some(_), _) => col("x.uid"),
+        (None, true) => col("m.uid_domain"),
+        (None, false) => inbox_uid(),
     }
 }
 
@@ -374,7 +437,7 @@ pub fn build_mails_by_range_query<S: AsRef<str>>(
     let changed_since = changed_since.map(whole_number).transpose()?;
 
     let mapped = mapped_box(mailbox);
-    let uid = uid_of(mapped);
+    let uid = uid_of(mapped, sent);
     let rows = match (changed_since, window) {
         (None, _) => window.rows(user_id, sent, mapped),
         (Some(changed_since), Window::Uids { low, high }) if high.saturating_sub(low) < CHANGED_UID_SPAN => {
@@ -397,11 +460,17 @@ pub fn build_mails_by_range_query<S: AsRef<str>>(
     };
 
     let mut query = window.positioned(rows.filter(shown(mailbox, sent, domains)));
+    // A domain view of the received side shows a sent mail under its
+    // `uid_inbox`: the session reads a domain view's UIDs off `uid_domain`,
+    // so that is the number projected under the name.
+    let inbox_view = mapped.is_none() && !sent;
     let synthetic = ["uid_mailbox", "text_octets", "html_octets"];
-    query = query.columns(
-        safe_fields.iter().filter(|field| !synthetic.contains(&field.as_str())).map(|field| format!("m.{field}")),
-    );
+    let is_column = |field: &str| !synthetic.contains(&field) && !(inbox_view && field == UID_DOMAIN);
+    query = query.columns(safe_fields.iter().filter(|field| is_column(field)).map(|field| format!("m.{field}")));
     let wants = |name: &str| safe_fields.iter().any(|field| field == name);
+    if inbox_view && wants(UID_DOMAIN) {
+        query = query.select(UID_DOMAIN, uid.clone());
+    }
     if wants("uid_mailbox") {
         query = query.select("uid_mailbox", uid);
     }
@@ -741,7 +810,7 @@ fn date_bound(date: &JsDate, fault: &mut Option<Unsearchable>) -> Expr {
 /// A UID set's bound, or a NULL that stands for a number Postgres refused
 /// and faults the side it is on.
 /// A bound of a `UID <set>` key, as the column `uid` names reads it:
-/// [`domain_uid`] for `m.uid_domain`, [`whole_number`] for `x.uid`.
+/// [`domain_uid`] for a domain UID, [`whole_number`] for `x.uid`.
 fn uid_bound(number: f64, domain: bool, fault: &mut Option<Unsearchable>) -> Expr {
     let bound = if domain { domain_uid(number) } else { whole_number(number) };
     match bound {
@@ -821,7 +890,7 @@ fn key_clause(criterion: &SimplifiedCriterion, uid: &Expr) -> Option<Fragment> {
         // RFC822.SIZE is not searchable.
         SimplifiedCriterion::Size { .. } => match_none(),
         SimplifiedCriterion::UidSet(ranges) => {
-            let domain = *uid == col("m.uid_domain");
+            let domain = *uid != col("x.uid");
             let mut fault = None;
             let mut parts: Vec<Expr> = ranges
                 .iter()
@@ -845,7 +914,8 @@ fn key_clause(criterion: &SimplifiedCriterion, uid: &Expr) -> Option<Fragment> {
 
 /// The condition for one criterion: `None` when it imposes no constraint,
 /// [`MATCH_NONE`] when it matches nothing. `uid` is the UID a `UidSet`
-/// compares: `col("m.uid_domain")` or `col("x.uid")`.
+/// compares: a domain UID (`col("m.uid_domain")`, [`inbox_uid`]) or
+/// `col("x.uid")`.
 ///
 /// `NOT` of a match-all is match-none and the reverse, `OR` with a match-all
 /// side matches everything, and `X OR none` is `X`; each discards the other
@@ -946,7 +1016,7 @@ pub fn build_search_mails_by_uid_query(
     domains: Option<&[String]>,
 ) -> Result<Query, Unsearchable> {
     let mapped = mapped_box(mailbox);
-    let uid = uid_of(mapped);
+    let uid = uid_of(mapped, sent);
 
     // Expunged messages and anything the mailbox does not show are always
     // excluded: SEARCH must not return a UID the client cannot FETCH.
@@ -965,10 +1035,8 @@ pub fn build_search_mails_by_uid_query(
         (None, None) => domain_rows(user_id, sent),
         (Some(mapped), None) => mapped_rows(user_id, sent, mapped),
         (None, Some(spans)) => Query::table("mails").alias("m").index_ranges(
-            INDEX_MAILS_USER_SENT_UID,
-            spans.into_iter().map(|(low, high)| {
-                KeyRange::within(domain_key(user_id, sent), Bound::included([val(low)]), Bound::included([val(high)]))
-            }),
+            domain_uid_index(sent),
+            spans.into_iter().map(|(low, high)| domain_uid_range(user_id, sent, low, high)),
         ),
         (Some(mapped), Some(spans)) => Query::table("mail_mailbox_uid")
             .alias("x")
@@ -998,7 +1066,7 @@ fn shown_rows(user_id: &str, mailbox: Option<&str>, sent: bool, domains: Option<
         None => domain_rows(user_id, sent),
         Some(mapped) => mapped_rows(user_id, sent, mapped),
     };
-    (rows.filter(shown(mailbox, sent, domains)), uid_of(mapped))
+    (rows.filter(shown(mailbox, sent, domains)), uid_of(mapped, sent))
 }
 
 /// The statement behind the sequence-number map: every UID (`uid`) the
@@ -1066,7 +1134,7 @@ pub fn build_scoped_expunge_deleted_select_query(
 ) -> Query {
     let rows = domain_rows(user_id, sent)
         .filter(col("m.deleted").eq(true).and(shown(mailbox, sent, Some(domains))));
-    expunge_lookup(rows, col("m.uid_domain"))
+    expunge_lookup(rows, uid_of(None, sent))
 }
 
 /// Each UID once, in the order first named: a repeated one would read its
@@ -1076,25 +1144,29 @@ fn distinct_uids(uids: &[i64]) -> Vec<i64> {
     uids.iter().copied().filter(|uid| seen.insert(*uid)).collect()
 }
 
-/// The scoped twin of `build_expunge_uids_filters`, for the same reason.
-pub fn build_scoped_expunge_uids_select_query(
+/// The lookup twin of `build_expunge_uids_filters`: the named UIDs a domain
+/// view shows, and the mail holding each. Taken by a login scoped to some
+/// domains, whose predicate the filter bag cannot carry, and by every view
+/// of the received side, whose UIDs are not one column ([`inbox_uid`]).
+pub fn build_domain_expunge_uids_select_query(
     user_id: &str,
     mailbox: Option<&str>,
     sent: bool,
     uids: &[i64],
-    domains: &[String],
+    domains: Option<&[String]>,
 ) -> Query {
     let rows = Query::table("mails")
         .alias("m")
         .index_ranges(
-            INDEX_MAILS_USER_SENT_UID,
+            domain_uid_index(sent),
             distinct_uids(uids).into_iter().map(|uid| {
-                let [user_id, sent] = domain_key(user_id, sent);
-                KeyRange::eq([user_id, sent, val(uid)])
+                let mut key = domain_key(user_id, sent);
+                key.push(val(uid));
+                KeyRange::eq(key)
             }),
         )
-        .filter(shown(mailbox, sent, Some(domains)));
-    expunge_lookup(rows, col("m.uid_domain"))
+        .filter(shown(mailbox, sent, domains));
+    expunge_lookup(rows, uid_of(None, sent))
 }
 
 /// The mapping rows of the mail `m` that satisfy `condition` on `x`, read
@@ -1119,7 +1191,11 @@ fn mappings_of_mail_where(condition: Expr) -> Query {
 ///   INBOX row was skipped on a `uid_domain` collision; or
 /// - it is not a copy and holds no row but the Starred / Trash pivots its own
 ///   flags add. That is mail stored before the mapping rows were written: the
-///   STORE that flags it `\Deleted` files it into Trash like any other mail.
+///   STORE that flags it `\Deleted` files it into Trash like any other mail;
+///   or
+/// - it is a sent mail, which this side shows only once it is filed into
+///   INBOX, and no COPY / MOVE makes (a copy is stored on its destination's
+///   side, as a received mail here).
 ///
 /// Left out is a COPY / MOVE copy (`COPY_MESSAGE_ID_SUFFIX`) or a mail filed
 /// into a user mailbox, with no row in the INBOX tree. A mail APPENDed into
@@ -1136,9 +1212,9 @@ pub fn build_expunge_deleted_inbox_query(user_id: &str, mailbox: Option<&str>, s
     let rows = domain_rows(user_id, sent).filter(all([
         col("m.deleted").eq(true),
         shown(mailbox, sent, domains),
-        in_inbox_tree.or(not_a_copy.and(filed_elsewhere.not())),
+        any([col("m.sent").eq(true), in_inbox_tree, not_a_copy.and(filed_elsewhere.not())]),
     ]));
-    expunge_lookup(rows, col("m.uid_domain"))
+    expunge_lookup(rows, uid_of(None, sent))
 }
 
 /// The mapped-box twin: the `\Deleted` mails of the box and the UID each
@@ -1148,8 +1224,10 @@ pub fn build_expunge_deleted_select_query(user_id: &str, mailbox: Option<&str>, 
     expunge_lookup(rows, col("x.uid"))
 }
 
-/// The rows a MOVE removes from its source on a domain view: the named UIDs
-/// the box shows, whatever their `\Deleted` flag (RFC 6851 §3.3).
+/// The rows a MOVE removes from its source on a domain view of the sent side,
+/// the unified `Sent Messages`: the named UIDs the box shows, whatever their
+/// `\Deleted` flag (RFC 6851 §3.3). The received side's views look the rows
+/// up ([`build_domain_expunge_uids_select_query`]).
 pub fn build_expunge_uids_filters(
     user_id: &str,
     mailbox: Option<&str>,
@@ -1211,21 +1289,21 @@ pub fn build_mail_flag_updates_query<S: AsRef<str>>(
     let ids: Vec<&str> = mail_ids.iter().map(AsRef::as_ref).filter(|id| seen.insert(*id)).collect();
     let mut live = col("m.expunged").eq(false);
     if let Some(domains) = domains {
-        live = live.and(mail_in_domains(domains));
+        live = live.and(mail_in_domains_on_side(sent, domains));
     }
     let mapped = mapped_box(mailbox);
     let rows = match mapped {
         None => Query::table("mails")
             .alias("m")
             .keys(ids.iter().map(|id| mails().key([*id])))
-            .filter(all([mail_is(USER_ID, user_id), mail_is(SENT, sent), live])),
+            .filter(all([mail_is(USER_ID, user_id), on_side(sent), live])),
         Some(mapped) => Query::table("mail_mailbox_uid")
             .alias("x")
             .keys(ids.iter().map(|id| mappings().key([user_id, mapped, *id])))
             .join(mail_of_mapping(sent))
             .filter(live),
     };
-    rows.columns(["m.mail_id"]).select("uid", uid_of(mapped)).columns(FLAG_COLUMNS)
+    rows.columns(["m.mail_id"]).select("uid", uid_of(mapped, sent)).columns(FLAG_COLUMNS)
 }
 
 #[cfg(test)]
@@ -1248,14 +1326,21 @@ mod tests {
         }
     }
 
-    /// Asserts that `query` reads the box's UID index in its order, a mapped
-    /// box joined to its mails by primary key.
+    /// Asserts that `query` reads the received box's UID index in its order,
+    /// a mapped box joined to its mails by primary key.
     fn reads_the_uid_space(query: &Query, mailbox: Option<&str>) {
+        reads_the_uid_space_of(query, mailbox, false)
+    }
+
+    /// [`reads_the_uid_space`] for a box of either side: a domain view reads
+    /// its side's UID index.
+    fn reads_the_uid_space_of(query: &Query, mailbox: Option<&str>, sent: bool) {
         let (index, ranges) = way_in(query);
         assert_eq!(ranges.len(), 1, "{mailbox:?}");
         assert!(query.order_by.is_empty(), "read in index order: {mailbox:?}");
         if uses_domain_uid_space(mailbox) {
-            assert_eq!((query.table.as_str(), index), ("mails", INDEX_MAILS_USER_SENT_UID), "{mailbox:?}");
+            let expected = if sent { INDEX_MAILS_USER_SENT_UID } else { INDEX_MAILS_USER_INBOX_UID };
+            assert_eq!((query.table.as_str(), index), ("mails", expected), "{mailbox:?}");
             assert!(query.joins.is_empty(), "{mailbox:?}");
         } else {
             assert_eq!((query.table.as_str(), index), ("mail_mailbox_uid", INDEX_MAIL_MAILBOX_UID_BOX_UID), "{mailbox:?}");
@@ -1286,12 +1371,73 @@ mod tests {
     #[test]
     fn a_uid_range_is_a_range_of_the_uid_index_and_ends_at_the_ceiling() {
         let query = range(None, 3.0, f64::INFINITY, true, None).unwrap().query;
-        let [user_id, sent] = domain_key(USER, false);
+        let user_id = mails().val(USER_ID, USER);
         assert_eq!(
-            way_in(&query).1,
-            [KeyRange::within([user_id, sent], Bound::included([val(3)]), Bound::included([val(999_999_999)]))]
+            way_in(&query),
+            (
+                INDEX_MAILS_USER_INBOX_UID,
+                [KeyRange::within([user_id.clone()], Bound::included([val(3)]), Bound::included([val(999_999_999)]))]
+                    .as_slice()
+            )
         );
         assert_eq!((query.offset, query.limit), (0, None));
+
+        let sent = build_mails_by_range_query(USER, None, true, 3.0, f64::INFINITY, true, &["*"], None, None).unwrap();
+        let key = [user_id, mails().val(SENT, true)];
+        assert_eq!(
+            way_in(&sent.query),
+            (
+                INDEX_MAILS_USER_SENT_UID,
+                [KeyRange::within(key, Bound::included([val(3)]), Bound::included([val(999_999_999)]))].as_slice()
+            )
+        );
+    }
+
+    #[test]
+    fn the_received_side_shows_a_sent_mail_filed_into_inbox_under_its_inbox_uid() {
+        // `mails_user_inbox_uid` holds the received side: received mail and
+        // the sent mail with a `uid_inbox`, keyed by the UID INBOX shows
+        // (what it finds is checked in `schema`).
+        assert_eq!(inbox_uid(), when(col("m.sent"), col("m.uid_inbox"), col("m.uid_domain")));
+        assert_eq!(uid_of(None, false), inbox_uid());
+        assert_eq!(uid_of(None, true), col("m.uid_domain"));
+        assert_eq!(uid_of(Some(ACCOUNT_BOX), false), col("x.uid"));
+        assert_eq!(on_side(true), col("m.sent").eq(mails().val(SENT, true)));
+        assert_eq!(on_side(false), col("m.sent").eq(mails().val(SENT, false)).or(col("m.uid_inbox").gt(val(0))));
+
+        // A session reads a domain view's UIDs off `uid_domain`: INBOX
+        // projects its own UID under that name, Sent the column.
+        let fields = ["uid_domain", "uid_mailbox"];
+        let projected = |sent: bool| {
+            let built = build_mails_by_range_query(USER, None, sent, 1.0, 2.0, true, &fields, None, None).unwrap();
+            built.query.select.iter().map(|s| (s.name.clone(), s.expr.clone())).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            projected(false),
+            [
+                ("mail_id".to_string(), col("m.mail_id")),
+                ("uid_domain".to_string(), inbox_uid()),
+                ("uid_mailbox".to_string(), inbox_uid())
+            ]
+        );
+        assert_eq!(
+            projected(true),
+            [
+                ("mail_id".to_string(), col("m.mail_id")),
+                ("uid_domain".to_string(), col("m.uid_domain")),
+                ("uid_mailbox".to_string(), col("m.uid_domain"))
+            ]
+        );
+
+        // A mapped box of the received side takes the sent mail filed there.
+        for query in [
+            build_all_uids_query(USER, Some(ACCOUNT_BOX), false, None),
+            build_count_messages_query(USER, Some(USER_BOX), false, None),
+        ] {
+            assert_eq!(query.joins[0].query, mail_of_mapping(false));
+        }
+        let mail = mail_of_mapping(false);
+        assert_eq!(mail.filter, Some(col("m.user_id").eq(col("x.user_id")).and(on_side(false))));
     }
 
     #[test]
@@ -1307,13 +1453,15 @@ mod tests {
     fn changed_since_reads_the_modseq_index_from_past_the_given_value_and_sorts_by_uid() {
         for mailbox in BOXES {
             // Sequence numbers, and a UID range wider than CHANGED_UID_SPAN.
+        // A box of the received side reads that side's index, which holds
+        // the sent mail filed into INBOX too.
             for (end, use_uid) in [(9.0, false), (f64::INFINITY, true), (1_003.0, true)] {
                 let query = range(mailbox, 3.0, end, use_uid, Some(5.0)).unwrap().query;
                 let (index, ranges) = way_in(&query);
-                assert_eq!((query.table.as_str(), index), ("mails", INDEX_MAILS_USER_SENT_MODSEQ));
-                let [user_id, sent] = domain_key(USER, false);
-                assert_eq!(ranges, [KeyRange::within([user_id, sent], Bound::excluded([val(5)]), Bound::Unbounded)]);
-                assert_eq!(query.order_by, [uid_of(mapped_box(mailbox)).into()], "{mailbox:?}");
+                assert_eq!((query.table.as_str(), index), ("mails", INDEX_MAILS_USER_INBOX_MODSEQ));
+                let user_id = mails().val(USER_ID, USER);
+                assert_eq!(ranges, [KeyRange::within([user_id], Bound::excluded([val(5)]), Bound::Unbounded)]);
+                assert_eq!(query.order_by, [uid_of(mapped_box(mailbox), false).into()], "{mailbox:?}");
                 assert_eq!(query.joins.len(), usize::from(mapped_box(mailbox).is_some()));
             }
         }
@@ -1405,7 +1553,7 @@ mod tests {
                 [
                     ("mail_id", &col("m.mail_id")),
                     ("read", &col("m.read")),
-                    ("uid_mailbox", &uid_of(mapped_box(mailbox))),
+                    ("uid_mailbox", &uid_of(mapped_box(mailbox), false)),
                     ("text_octets", &col("m.text").octet_length()),
                     ("html_octets", &col("m.html").octet_length()),
                 ]
@@ -1685,7 +1833,7 @@ mod tests {
             let bound = |n: i64| Bound::included([val(n)]);
             let key = || match mapped_box(mailbox) {
                 None => domain_key(USER, false),
-                Some(mapped) => mapped_key(USER, mapped),
+                Some(mapped) => mapped_key(USER, mapped).to_vec(),
             };
             assert_eq!(ranges, [KeyRange::within(key(), bound(1), bound(1)), KeyRange::within(key(), bound(7), bound(9))]);
             // A set under an operator narrows nothing.
@@ -1796,14 +1944,15 @@ mod tests {
     #[test]
     fn an_expunge_lookup_reads_the_box_and_answers_each_mails_id_and_uid() {
         let lookups = [
-            (build_expunge_deleted_select_query(USER, Some(USER_BOX), false, None), Some(USER_BOX)),
-            (build_expunge_deleted_inbox_query(USER, None, false, None), None),
-            (build_scoped_expunge_deleted_select_query(USER, None, true, &["a.test".to_string()]), None),
+            (build_expunge_deleted_select_query(USER, Some(USER_BOX), false, None), Some(USER_BOX), false),
+            (build_expunge_deleted_inbox_query(USER, None, false, None), None, false),
+            (build_scoped_expunge_deleted_select_query(USER, None, true, &["a.test".to_string()]), None, true),
+            (build_scoped_expunge_deleted_select_query(USER, None, false, &["a.test".to_string()]), None, false),
         ];
-        for (query, mailbox) in lookups {
-            reads_the_uid_space(&query, mailbox);
+        for (query, mailbox, sent) in lookups {
+            reads_the_uid_space_of(&query, mailbox, sent);
             let select: Vec<(&str, &Expr)> = query.select.iter().map(|s| (s.name.as_str(), &s.expr)).collect();
-            assert_eq!(select, [("mail_id", &col("m.mail_id")), ("uid", &uid_of(mapped_box(mailbox)))]);
+            assert_eq!(select, [("mail_id", &col("m.mail_id")), ("uid", &uid_of(mapped_box(mailbox), sent))]);
         }
     }
 
@@ -1813,9 +1962,19 @@ mod tests {
         let [user_id, mailbox] = mapped_key(USER, USER_BOX);
         let key = |uid: i64| KeyRange::eq([user_id.clone(), mailbox.clone(), val(uid)]);
         assert_eq!(way_in(&query), (INDEX_MAIL_MAILBOX_UID_BOX_UID, [key(4), key(9)].as_slice()));
-        let scoped = build_scoped_expunge_uids_select_query(USER, None, true, &[2, 2], &["a.test".to_string()]);
-        let [user_id, sent] = domain_key(USER, true);
-        assert_eq!(way_in(&scoped), (INDEX_MAILS_USER_SENT_UID, [KeyRange::eq([user_id, sent, val(2)])].as_slice()));
+        let scope = ["a.test".to_string()];
+        let scoped = build_domain_expunge_uids_select_query(USER, None, true, &[2, 2], Some(&scope));
+        let [user_id, sent] = [mails().val(USER_ID, USER), mails().val(SENT, true)];
+        assert_eq!(
+            way_in(&scoped),
+            (INDEX_MAILS_USER_SENT_UID, [KeyRange::eq([user_id.clone(), sent, val(2)])].as_slice())
+        );
+        // INBOX looks up its UIDs on the received side's index, under the
+        // UID it shows each mail by.
+        let inbox = build_domain_expunge_uids_select_query(USER, None, false, &[2, 5, 2], None);
+        let key = |uid: i64| KeyRange::eq([user_id.clone(), val(uid)]);
+        assert_eq!(way_in(&inbox), (INDEX_MAILS_USER_INBOX_UID, [key(2), key(5)].as_slice()));
+        assert_eq!(inbox.select[1].expr, inbox_uid());
     }
 
     // build_mail_flag_updates_query

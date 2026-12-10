@@ -203,6 +203,8 @@ describe("a submission to an outside address", () => {
       expunged: false,
       insight: null,
       uid_domain: 1,
+      // Sent to nobody of its sender's own: not filed into INBOX.
+      uid_inbox: 0,
       modseq: "1",
       spam_score: 0,
       spam_reasons: null,
@@ -222,6 +224,33 @@ describe("a submission to an outside address", () => {
     expect(await mappingsOf(server, mail_id)).toEqual([{ mailbox: "Sent Messages/accounts/me", uid: 1 }]);
     expect(await countersOf(server, user.username)).toEqual([
       { kind: "account", scope: at("me"), sent: true, last: 1 },
+      { kind: "domain", scope: "", sent: true, last: 1 },
+      { kind: "modseq", scope: "", sent: false, last: 1 },
+    ]);
+  });
+
+  test("a submission to one's own address is the one Sent record, filed into INBOX and that address's box", async () => {
+    const { user, smtp, at } = await freshSender();
+    const result = await smtp.transaction({
+      from: at("me"),
+      to: [at("hello")],
+      data: crlf(`From: ${at("me")}`, `To: ${at("hello")}`, "Subject: Note to self", `Date: ${FIXED_DATE}`, "", "remember"),
+    });
+    expect(result.final.raw).toBe(QUEUED);
+    const rows = await mailsOf(server, user.username);
+    expect(rows.map((row) => [row.subject, row.sent, row.read, row.uid_domain, row.uid_inbox])).toEqual([
+      ["Note to self", true, true, 1, 1],
+    ]);
+    // Numbered in the received sequences too, as a delivery to hello@ would be.
+    expect(await mappingsOf(server, rows[0]!.mail_id)).toEqual([
+      { mailbox: "INBOX", uid: 1 },
+      { mailbox: "INBOX/accounts/hello", uid: 1 },
+      { mailbox: "Sent Messages/accounts/me", uid: 1 },
+    ]);
+    expect(await countersOf(server, user.username)).toEqual([
+      { kind: "account", scope: at("hello"), sent: false, last: 1 },
+      { kind: "account", scope: at("me"), sent: true, last: 1 },
+      { kind: "domain", scope: "", sent: false, last: 1 },
       { kind: "domain", scope: "", sent: true, last: 1 },
       { kind: "modseq", scope: "", sent: false, last: 1 },
     ]);

@@ -64,13 +64,13 @@ const SCHEMA: Record<string, { columns: string[]; primaryKey: string[]; indexes:
       "envelope_to json", "attachments json", "read bool", "saved bool", "sent bool", "deleted bool", "draft bool",
       "answered bool", "expunged bool", "insight json", "uid_domain int", "modseq int", "spam_score int",
       "spam_reasons json", "is_spam bool", "rfc822_size int", "text_line_count int", "html_line_count int",
-      "in_reply_to text", "reference_ids json", "updated timestamp", "thread_subject_key text",
+      "in_reply_to text", "reference_ids json", "updated timestamp", "thread_subject_key text", "uid_inbox int",
     ],
     primaryKey: ["mail_id"],
     indexes: [
       "mails_recipient", "mails_reference", "mails_search", "mails_sender", "mails_thread_subject",
-      "mails_user_date", "mails_user_in_reply_to", "mails_user_message_unique", "mails_user_sent_modseq",
-      "mails_user_sent_uid", "mails_user_updated",
+      "mails_user_date", "mails_user_in_reply_to", "mails_user_inbox_modseq", "mails_user_inbox_uid",
+      "mails_user_message_unique", "mails_user_sent_modseq", "mails_user_sent_uid", "mails_user_updated",
     ],
   },
   push_subscriptions: {

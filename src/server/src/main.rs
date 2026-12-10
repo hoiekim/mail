@@ -6,7 +6,7 @@ use std::time::Duration;
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use mail_server::alarm::{Alarm, MONITOR_PUSH_LIMIT};
-use mail_server::postgres::initialize::{initialize_database, initialize_domains};
+use mail_server::postgres::initialize::{initialize_database, initialize_domains, initialize_inbox_filing};
 use mail_server::postgres::pool;
 use mail_server::{http, push, smtp};
 
@@ -20,6 +20,7 @@ async fn start() -> anyhow::Result<()> {
     mail_server::sso::initialize_sso()?;
     initialize_database().await?;
     initialize_domains().await?;
+    initialize_inbox_filing().await;
     push::init_push()?;
     let http_server = http::initialize_http().await?;
     // Sweeps `attachments/.incoming`, then opens SMTP_PORT, and with a

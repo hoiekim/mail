@@ -10,6 +10,7 @@ use serde_json::json;
 use super::migration::migrate;
 use super::pool::{configure_pool, pool};
 use super::repositories::domains::{backfill_account_domains, find_domain};
+use super::repositories::mails::inbox_filing::backfill_inbox_filing;
 use super::repositories::users::find_user_by_username;
 use crate::util::get_domain;
 use crate::{env, logger};
@@ -96,6 +97,23 @@ pub async fn initialize_domains() -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Files into INBOX the mail users sent to their own addresses before a send
+/// filed it there (`inbox_filing`), at every boot before the servers open, so
+/// a client finds it there from its first session. Idempotent: what is filed
+/// is passed over. A failure is logged and the boot goes on: the mail stays
+/// in Sent, and the next boot files it.
+pub async fn initialize_inbox_filing() {
+    match backfill_inbox_filing().await {
+        Ok(0) => {}
+        Ok(filed) => logger::info("Filed the mail sent to oneself into INBOX.", json!({ "filed": filed })),
+        Err(error) => logger::error_with(
+            "Failed to file the mail sent to oneself into INBOX",
+            json!({}),
+            &format!("{error:#}"),
+        ),
+    }
 }
 
 /// Whether an account with this username exists, registered or not.
