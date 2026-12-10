@@ -1381,6 +1381,7 @@ mod unread_command_text_ceiling {
         wire.send(&message).await;
         tick().await;
         wire.send("\r\n").await;
+        wire.wait_for_dispatches(1).await;
         settle().await;
 
         assert!(!wire.closed());
