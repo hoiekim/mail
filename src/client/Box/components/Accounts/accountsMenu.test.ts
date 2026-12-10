@@ -91,4 +91,16 @@ describe("accounts column", () => {
       "border-right": "1px solid var(--divider)"
     });
   });
+
+  it("keeps the line between the rail and the column", async () => {
+    const accounts = await readStyles("index.scss");
+    expect(accounts).toMatch(
+      /\.categories\s*\{\s*background-color: var\(--panel\);\s*border-right: 1px solid var\(--divider\);/
+    );
+    // Only the phone's bottom bar drops it, for a line along its top.
+    const dropped = [
+      ...accounts.matchAll(/([^{}]*\.categories)\s*\{[^}]*border-right:\s*none/g)
+    ].map((m) => m[1].trim());
+    expect(dropped).toEqual([".tab-holder .categories"]);
+  });
 });

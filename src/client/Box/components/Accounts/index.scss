@@ -1,8 +1,9 @@
 .tab-holder {
   display: contents;
 
-  /* The rail and the accounts column are one sidebar on --panel, set off
-   * from the main pane by a single line at its right edge. */
+  /* The rail and the accounts column are one sidebar on --panel: a line
+   * divides the rail from the accounts list, and another sets the sidebar
+   * off from the main pane at its right edge. */
   .categories {
     background-color: var(--panel);
     border-right: 1px solid var(--divider);
@@ -461,12 +462,6 @@
   z-index: 24;
   border-radius: 12px;
   box-shadow: 0 12px 40px rgb(0 0 0 / 45%);
-}
-
-/* With the column on screen the sidebar's line moves from the rail's edge
- * to the column's. */
-.shell.accounts-column .tab-holder .categories {
-  border-right: none;
 }
 
 /* Wide screens: the list is the shell grid's middle column, always shown,
