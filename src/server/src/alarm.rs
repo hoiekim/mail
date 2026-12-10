@@ -299,9 +299,11 @@ impl Outbox {
                 }
                 Pushed::HeldBack => {
                     let until = js::iso_from_ms(self.held_back_until_ms.load(Ordering::Relaxed));
-                    self.report_failure(&alarm, &format!("held back by a 429 until {until}"));
+                    self.report_failure(settings, &alarm, &format!("held back by a 429 until {until}"));
                 }
-                Pushed::Failed(reason) => self.report_failure(&alarm, &reason),
+                Pushed::Failed(reason) => {
+                    self.report_failure(settings, &alarm, &reason);
+                }
             }
         }
         if let Some(webhook) = &settings.webhook {
@@ -371,13 +373,17 @@ impl Outbox {
         }
     }
 
-    fn report_failure(&self, alarm: &Alarm, reason: &str) {
-        if let Some(failures) = self.failures.count(js::now_ms()) {
-            logger::warn(
-                "Monitor push failed; the alarm goes to DISCORD_ALARM_WEBHOOK",
-                json!({ "reason": reason, "kind": alarm.kind, "failuresSinceLastReport": failures }),
-            );
-        }
+    /// Logs a push the monitor did not take, saying where the alarm goes,
+    /// at most once per [`REPORT_EVERY_MS`]; returns the line when it logs one.
+    fn report_failure(&self, settings: &Settings, alarm: &Alarm, reason: &str) -> Option<&'static str> {
+        let failures = self.failures.count(js::now_ms())?;
+        let line = if settings.webhook.is_some() {
+            "Monitor push failed; the alarm goes to DISCORD_ALARM_WEBHOOK"
+        } else {
+            "Monitor push failed; with no DISCORD_ALARM_WEBHOOK set, the alarm is lost"
+        };
+        logger::warn(line, json!({ "reason": reason, "kind": alarm.kind, "failuresSinceLastReport": failures }));
+        Some(line)
     }
 
     fn report_dropped(&self) {
@@ -790,6 +796,73 @@ mod tests {
         let event = event_of(&pushes[1]);
         assert_eq!((&event["detail"], &event["notify"]), (&json!("after"), &json!(false)));
         assert_eq!(webhook.descriptions(), ["**Error:** notifies"]);
+    }
+
+    #[tokio::test]
+    async fn a_429_without_a_readable_retry_after_holds_a_minute_and_none_holds_past_a_day() {
+        for (retry_after, held_s) in [
+            (None, DEFAULT_HOLD_S),
+            (Some("Wed, 21 Oct 2026 07:28:00 GMT"), DEFAULT_HOLD_S),
+            (Some("99999999999999999999999"), DEFAULT_HOLD_S),
+            (Some("86401"), MAX_HOLD_S),
+            (Some("18446744073709551615"), MAX_HOLD_S),
+        ] {
+            let (monitor, webhook) = monitor_and_webhook().await;
+            monitor.answer(429, retry_after);
+            let outbox = quick_outbox();
+            let before = js::now_ms();
+            outbox.deliver(&settings(&monitor.url, &webhook), send_failed("boom")).await;
+            let after = js::now_ms();
+            let until = outbox.held_back_until_ms.load(Ordering::Relaxed);
+            let held = 1000 * held_s as i64;
+            assert!((before + held..=after + held).contains(&until), "{retry_after:?}: {}", until - before);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_monitor_url_that_is_not_http_falls_back_at_once_without_a_retry() {
+        let webhook = StandIn::start("/alarm", 204).await;
+        let outbox = Outbox::new(Duration::from_secs(10), Duration::from_secs(10), MAX_PUSHES);
+
+        let started = Instant::now();
+        for url in ["ftp://monitor.example/events", "monitor.example/events"] {
+            outbox.deliver(&settings(url, &webhook), send_failed(url).key(url)).await;
+        }
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        assert_eq!(
+            webhook.descriptions(),
+            ["**Error:** ftp://monitor.example/events", "**Error:** monitor.example/events"]
+        );
+    }
+
+    #[test]
+    fn a_failed_push_is_logged_once_a_minute_saying_where_the_alarm_goes() {
+        let outbox = quick_outbox();
+        let monitor = || Some(Monitor { url: "http://monitor/events".to_string(), token: TOKEN.to_string() });
+        let with_webhook = Settings { webhook: Some("http://webhook/alarm".to_string()), monitor: monitor() };
+        let without = Settings { webhook: None, monitor: monitor() };
+        let alarm = send_failed("boom");
+        assert_eq!(
+            outbox.report_failure(&with_webhook, &alarm, "answered 500"),
+            Some("Monitor push failed; the alarm goes to DISCORD_ALARM_WEBHOOK")
+        );
+        assert_eq!(outbox.report_failure(&without, &alarm, "answered 500"), None, "logged a minute ago");
+        assert_eq!(
+            quick_outbox().report_failure(&without, &alarm, "answered 500"),
+            Some("Monitor push failed; with no DISCORD_ALARM_WEBHOOK set, the alarm is lost")
+        );
+    }
+
+    #[test]
+    fn a_report_is_due_at_first_then_once_a_minute_with_the_count_since_the_last() {
+        let report = Report::default();
+        let start = 1_000_000_000_000;
+        assert_eq!(report.count(start), Some(1));
+        assert_eq!(report.count(start + 1), None);
+        assert_eq!(report.count(start + REPORT_EVERY_MS - 1), None);
+        assert_eq!(report.count(start + REPORT_EVERY_MS), Some(3));
+        assert_eq!(report.count(start + REPORT_EVERY_MS + 1), None);
+        assert_eq!(report.count(start + 2 * REPORT_EVERY_MS), Some(2));
     }
 
     #[tokio::test]
