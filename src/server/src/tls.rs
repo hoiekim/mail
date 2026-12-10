@@ -437,7 +437,7 @@ fn io_error(error: ssl::Error) -> io::Error {
 fn system_errno(error: &openssl::error::Error) -> Option<i32> {
     const SYSTEM_FLAG: std::ffi::c_ulong = 1 << 31;
     let code = error.code();
-    // A transport error that no system call raised is pushed with errno 0.
+    // From OpenSSL 3.4 a transport error that no system call raised is pushed with errno 0; before, nothing is.
     (code & SYSTEM_FLAG != 0).then(|| (code & !SYSTEM_FLAG) as i32).filter(|&errno| errno != 0)
 }
 
@@ -624,7 +624,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_transport_error_no_system_call_raised_stays_a_tls_error() {
+    async fn a_transport_error_no_system_call_raised_is_not_an_os_error() {
         let acceptor = rsa_acceptor();
         let (server_io, client_io) = tokio::io::duplex(1 << 16);
         let mut peer = connecting(&client(|_| {}), client_io);
@@ -634,7 +634,14 @@ mod tests {
         drop(peer);
         let error = server.write_all(b"* OK\r\n").await.expect_err("the other half is gone");
         assert_eq!(error.raw_os_error(), None, "{error}");
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
+        // Before OpenSSL 3.4 the failed write leaves the error stack empty and the duplex's own error comes back.
+        if openssl::version::number() >= 0x3040_0000 {
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
+            assert!(error.get_ref().is_some_and(|inner| inner.is::<TlsError>()), "{error:?}");
+        } else {
+            assert_eq!(error.kind(), io::ErrorKind::BrokenPipe, "{error}");
+            assert!(error.get_ref().is_none(), "{error:?}");
+        }
     }
 
     #[tokio::test]
