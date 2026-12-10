@@ -1,7 +1,8 @@
 //! The sign-up token flow and the credential-generation lookup against a real
 //! PostgreSQL: a sign-up still in progress (a row with no password) keeps no
-//! username of its own, so completing it takes the name the person chose, and
-//! a deleted account reads as revoked.
+//! username of its own, so completing it takes the name the person chose, a
+//! deleted account reads as revoked, and a claim on a name another
+//! transaction is inserting reads who owns it once that insert commits.
 //!
 //! These run when `MAIL_TEST_POSTGRES=1` and report themselves skipped
 //! otherwise:
@@ -23,6 +24,7 @@ use tokio::runtime::Runtime;
 
 use mail_server::imap::credential_version::get_credential_password_version;
 use mail_server::params;
+use mail_server::postgres::repositories::domains::assign_domain;
 use mail_server::postgres::schema::schema;
 use mail_server::postgres::{pool, Pool, PoolOptions};
 use mail_server::users::{create_token, set_user_info};
@@ -261,6 +263,58 @@ fn an_account_single_sign_on_creates_owns_its_own_name_under_the_served_zone() {
             .expect("the account is created");
         let owned = mail_server::domains::owned_domain_names(&account.user_id).await.unwrap();
         assert_eq!(owned, vec![mail_server::domains::account_domain(&name)]);
+    });
+}
+
+/// The user id of a new registered account.
+async fn account_id(name: &str) -> String {
+    registered(name, &format!("{name}@elsewhere.example"), "t").await;
+    let result = pool().query("SELECT user_id FROM users WHERE username = $1", &params![name]).await.unwrap();
+    result.rows[0].text("user_id")
+}
+
+/// `assign_domain(user_id, name)` while another transaction holds an insert of
+/// `name` for `holder`, as the domain backfill does for every account; that
+/// insert commits once the claim is waiting on it.
+async fn claim_during_insert(user_id: &str, holder: &str, name: &str) -> bool {
+    let mut other = pool().connect().await.unwrap();
+    other.query("BEGIN", &[]).await.unwrap();
+    other.query("INSERT INTO domains (name, user_id) VALUES ($1, $2)", &params![name, holder]).await.unwrap();
+    let pid = other.query("SELECT pg_backend_pid()::text AS pid", &[]).await.unwrap().rows[0].text("pid");
+    let commit_once_waited_on = async {
+        let blocked = format!(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE {pid} = ANY(pg_blocking_pids(pid))) AS waiting"
+        );
+        while !pool().query(&blocked, &[]).await.unwrap().rows[0].bool("waiting") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        other.query("COMMIT", &[]).await.unwrap();
+    };
+    let (claimed, ()) = tokio::join!(assign_domain(user_id, name), commit_once_waited_on);
+    claimed.unwrap()
+}
+
+#[test]
+fn a_claim_waiting_on_an_insert_of_the_name_for_the_same_account_owns_it() {
+    with_database(|| async {
+        let name = unique("racer");
+        let id = account_id(&name).await;
+        let domain = format!("{name}.racing.test");
+        assert!(claim_during_insert(&id, &id, &domain).await);
+        assert_eq!(mail_server::domains::owned_domain_names(&id).await.unwrap(), vec![domain]);
+    });
+}
+
+#[test]
+fn a_claim_waiting_on_an_insert_of_the_name_for_another_account_is_refused() {
+    with_database(|| async {
+        let name = unique("loser");
+        let id = account_id(&name).await;
+        let winner = account_id(&unique("winner")).await;
+        let domain = format!("{name}.racing.test");
+        assert!(!claim_during_insert(&id, &winner, &domain).await);
+        assert_eq!(mail_server::domains::owned_domain_names(&winner).await.unwrap(), vec![domain]);
+        assert!(mail_server::domains::owned_domain_names(&id).await.unwrap().is_empty());
     });
 }
 

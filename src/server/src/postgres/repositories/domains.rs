@@ -156,19 +156,22 @@ pub async fn readers_of_domain(name: &str) -> DbResult<Vec<String>> {
 /// Only for names this server answers for itself and for the operator.
 /// True when the name now belongs to `user_id`.
 pub async fn assign_domain(user_id: &str, name: &str) -> DbResult<bool> {
-    let result = pool()
-        .query(
-            "WITH inserted AS (
+    const ASSIGN: &str = "WITH inserted AS (
        INSERT INTO domains (name, user_id) VALUES ($1, $2)
        ON CONFLICT (name) DO NOTHING
        RETURNING user_id
      )
      SELECT user_id FROM inserted
      UNION ALL
-     SELECT user_id FROM domains WHERE name = $1",
-            &params![name.to_lowercase(), user_id],
-        )
-        .await?;
+     SELECT user_id FROM domains WHERE name = $1";
+    let values = params![name.to_lowercase(), user_id];
+    let mut result = pool().query(ASSIGN, &values).await?;
+    // An insert that waited on another transaction's insert of the name skips
+    // it, and the SELECT's snapshot predates that commit, so no row comes
+    // back: a statement of its own sees the row.
+    if result.rows.is_empty() {
+        result = pool().query(ASSIGN, &values).await?;
+    }
     Ok(result.rows.iter().any(|row| row.text("user_id") == user_id))
 }
 
