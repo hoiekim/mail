@@ -394,12 +394,16 @@ answers with the two DNS records to publish:
 | Type | Name | Value |
 |---|---|---|
 | TXT | `_mail-verification.example.org` | `mail-verification=<token>` |
-| MX | `example.org` | each host `<EMAIL_DOMAIN>`'s own MX records name, with the same priority |
+| MX | `example.org` | the host `<EMAIL_DOMAIN>`'s most preferred MX record names (its lowest priority number), with the same priority |
 
 The page looks up `<EMAIL_DOMAIN>`'s MX records to fill in the second one
 (`GET /api/domains/mail-servers`), so the served zone's MX records have to be
-in place first. When the lookup finds none, or DNS can't be reached, the page
-says to point the MX record at the same host as `<EMAIL_DOMAIN>`'s instead.
+in place first. It shows only the ones at the lowest priority number, this
+server, and leaves out a backup such as a mail provider's inbound host: mail
+that lands there never reaches this server. A backup isn't needed: a sending
+server keeps mail it couldn't deliver and retries for days. When the lookup
+finds none, or DNS can't be reached, the page says to point the MX record at
+the same host as `<EMAIL_DOMAIN>`'s instead.
 
 Publish both and press **Verify**. Verify checks the TXT record only; mail
 arrives once the MX record is in place too. Until the record is verified

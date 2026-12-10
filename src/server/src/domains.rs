@@ -195,10 +195,15 @@ pub struct MailServer {
     pub host: String,
 }
 
-/// The mail servers `zone`'s MX records name, most preferred first. A domain
-/// added here points its own MX records at the same hosts, so the page that
-/// adds one can say which. `None` when DNS could not be asked; empty when the
-/// zone has no MX record, or only the null MX that refuses all mail (RFC 7505).
+/// The most preferred of the mail servers `zone`'s MX records name: those at
+/// its lowest priority number, which is this server. A domain added here
+/// points its own MX records at the same hosts, so the page that adds one can
+/// say which. A backup at a higher number, such as a mail provider's inbound
+/// host, is left out: mail that lands there never reaches this server, and a
+/// backup that doesn't know the added domain refuses its mail, which bounces
+/// it where the sender would otherwise have retried. `None` when DNS could
+/// not be asked; empty when the zone has no MX record, or only the null MX
+/// that refuses all mail (RFC 7505).
 pub async fn mail_servers_of(zone: &str) -> Option<Vec<MailServer>> {
     mail_servers_using(current_resolver().as_ref(), zone).await
 }
@@ -216,6 +221,9 @@ async fn mail_servers_using(resolver: &dyn DnsResolver, zone: &str) -> Option<Ve
         .collect();
     servers.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.host.cmp(&b.host)));
     servers.dedup();
+    if let Some(preferred) = servers.first().map(|server| server.priority) {
+        servers.retain(|server| server.priority == preferred);
+    }
     Some(servers)
 }
 
@@ -433,7 +441,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mail_servers_are_the_zones_mx_hosts_most_preferred_first() {
+    async fn mail_servers_are_the_zones_most_preferred_mx_hosts() {
         assert_eq!(
             mail_servers(Ok(vec![
                 (20, "Backup.Example.com."),
@@ -442,9 +450,19 @@ mod tests {
                 (10, "MX-B.example.com."),
             ]))
             .await,
-            // Hosts that share a priority come in one order whatever order DNS
-            // answered in, and a host listed twice comes once.
-            Some(vec![server(10, "mx-a.example.com"), server(10, "mx-b.example.com"), server(20, "backup.example.com")])
+            // Hosts that share the lowest priority come in one order whatever
+            // order DNS answered in, and a host listed twice comes once.
+            Some(vec![server(10, "mx-a.example.com"), server(10, "mx-b.example.com")])
+        );
+    }
+
+    #[tokio::test]
+    async fn mail_servers_leave_out_a_backup_mx() {
+        // The served zone's own server first, and a provider's inbound host as
+        // a backup: only the first is this server.
+        assert_eq!(
+            mail_servers(Ok(vec![(10, "inbound.provider.example."), (1, "mail.example.com.")])).await,
+            Some(vec![server(1, "mail.example.com")])
         );
     }
 

@@ -181,9 +181,10 @@ export interface MailServer {
 
 export interface MailServersGetResponse {
   /**
-   * The served zone's mail servers, most preferred first: where a domain added
-   * here points its MX records. Empty when the zone has no MX record; null
-   * when the server could not ask DNS.
+   * The served zone's most preferred mail servers (its MX records at their
+   * lowest priority number, leaving out any backup): where a domain added here
+   * points its MX records. Empty when the zone has no MX record; null when the
+   * server could not ask DNS.
    */
   mailServers: MailServer[] | null;
 }

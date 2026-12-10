@@ -90,9 +90,9 @@ async fn get_domains(req: &mut HttpRequest) -> anyhow::Result<Reply> {
     Ok(ApiResponse::success_with(json!({ "zone": served_zone(), "domains": domains, "claims": claims })).into())
 }
 
-/// Where a domain added here points its MX records: the served zone's mail
-/// servers. Its own route so the domain list, which the whole app reads,
-/// doesn't wait on DNS.
+/// Where a domain added here points its MX records: the served zone's most
+/// preferred mail servers. Its own route so the domain list, which the whole
+/// app reads, doesn't wait on DNS.
 async fn get_mail_servers(_req: &mut HttpRequest) -> anyhow::Result<Reply> {
     Ok(mail_servers_response(mail_servers_of(&served_zone()).await).into())
 }
