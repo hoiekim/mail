@@ -7,7 +7,7 @@ use bytes::Bytes;
 use futures_util::stream::{self, StreamExt};
 use serde_json::{json, Value};
 
-use crate::alarm::{http_client, spawn_alarm};
+use crate::alarm::{http_client, Alarm};
 use crate::http::upload::UploadedFile;
 use crate::domains::mailgun_domain_for;
 use crate::{env, js, logger};
@@ -454,7 +454,14 @@ pub async fn send_mailgun_mail(
     // alarm the gap instead.
     if !failed_list.is_empty() {
         logger::error("Some Bcc recipients were not delivered", json!({ "failed": failed_json }));
-        spawn_alarm("Mail Send Partially Failed", format!("**Undelivered Bcc recipients:** {failed_list}"));
+        Alarm::error(
+            "send.bcc_undelivered",
+            "Mail Send Partially Failed",
+            format!("**Undelivered Bcc recipients:** {failed_list}"),
+        )
+        .field("undelivered", failed_list.as_str())
+        .field("count", failed.len())
+        .spawn();
     }
     logger::info("Email sending request succeeded", json!({}));
     Ok(Some(delivered))

@@ -5,6 +5,7 @@ import {
   AccountsGetResponse
 } from "client/common";
 import { Category } from "client";
+import { withOwnAccounts } from "../Accounts/sharedAccounts";
 
 export type AccountsBucket = "received" | "sent" | "spam";
 
@@ -63,32 +64,55 @@ export const bucketsForMail = (
   return buckets;
 };
 
+const recipientsOf = (mail: MailHeaderData) => [
+  mail.to,
+  mail.cc,
+  mail.bcc,
+  mail.envelopeTo
+];
+
 /**
- * The receiving account a mail belongs to, from the recipient headers
- * against the accounts payload — or `null` when no recipient field names one.
- * The unified list shows mail from every account, so an action taken there
- * cannot assume the mail belongs to the parked `selectedAccount`; the
- * bucket and cache edits have to land on the mail's own account. A mail
- * delivered by envelope only (BCC) names its account in `envelopeTo`, which
- * the headers payload carries; `null` is only for a row that carries no
- * recipient naming an account (e.g. from an older cache), and then the caller
- * falls back to the parked account rather than guessing.
+ * The account a mail belongs to in the `category` it is listed under, from
+ * its headers against the accounts payload — or `null` when no header names
+ * one. The unified list shows mail from every account, so an action taken
+ * there cannot assume the mail belongs to the parked `selectedAccount`; the
+ * bucket and cache edits have to land on the mail's own account.
+ *
+ * A received mail belongs to the receiving account its recipients name; a
+ * mail delivered by envelope only (BCC) names its account in `envelopeTo`,
+ * which the headers payload carries. In Sent it belongs to the sending
+ * account first, and in Spam to the spam bucket's account first; Saved
+ * holds both sides, so a mail no recipient places falls to its sender.
+ * `null` is only for a row that carries no header naming an account (e.g.
+ * from an older cache), and then the caller falls back to the parked account
+ * rather than guessing.
  */
 export const accountForMail = (
   mail: MailHeaderData,
-  accounts: AccountsGetResponse | undefined
+  accounts: AccountsGetResponse | undefined,
+  category: Category = Category.AllMails
 ): string | null => {
-  const keys = accounts?.received.map((a) => a.key) ?? [];
-  for (const key of keys) {
-    if (
-      [mail.to, mail.cc, mail.bcc, mail.envelopeTo].some((e) =>
-        holdsAddress(e, key)
-      )
-    ) {
-      return key;
+  const keys = (bucket: AccountsBucket) =>
+    accounts?.[bucket]?.map((a) => a.key) ?? [];
+  const byRecipient = (bucket: AccountsBucket) =>
+    keys(bucket).find((key) =>
+      recipientsOf(mail).some((e) => holdsAddress(e, key))
+    );
+  const bySender = () =>
+    keys("sent").find((key) => holdsAddress(mail.from, key));
+  const found = (() => {
+    switch (category) {
+      case Category.SentMails:
+        return bySender() ?? byRecipient("received");
+      case Category.SpamMails:
+        return byRecipient("spam") ?? byRecipient("received");
+      case Category.SavedMails:
+        return byRecipient("received") ?? bySender();
+      default:
+        return byRecipient("received");
     }
-  }
-  return null;
+  })();
+  return found ?? null;
 };
 
 /**
@@ -182,20 +206,38 @@ export const accountCountForCategory = (
 };
 
 /**
- * The unified list header's count (design doc §5): unread across every
- * receiving account, summed from the accounts payload already in hand —
- * the same unread total the header pill carries. Returns `null` when the
- * accounts payload has not loaded yet, so the header renders the view name
- * alone instead of a stale zero.
+ * The unified list header's count (design doc §5): the folder's count of
+ * `accountCountForCategory` summed over every account — unread for All
+ * (the total the header pill carries), saved for Saved, total for Sent and
+ * Spam. Returns `null` when the accounts payload has not loaded yet, so the
+ * header renders the view name alone instead of a stale zero.
  */
 export const allAccountsCount = (
-  data: AccountsGetResponse | undefined
-): { count: number; noun: "unread" } | null => {
-  if (!data) return null;
-  return {
-    count: data.received.reduce((acc, a) => acc + a.unread_doc_count, 0),
-    noun: "unread",
-  };
+  payload: AccountsGetResponse | undefined,
+  category: Category = Category.AllMails
+): { count: number; noun: "unread" | "saved" | "emails" } | null => {
+  if (!payload) return null;
+  // The unified lists read the user's own accounts, not the domains they view.
+  const data = withOwnAccounts(payload);
+  const sum = (
+    list: Account[],
+    key: "doc_count" | "unread_doc_count" | "saved_doc_count"
+  ) => list.reduce((acc, a) => acc + a[key], 0);
+  switch (category) {
+    case Category.SavedMails:
+      return {
+        count:
+          sum(data.received, "saved_doc_count") +
+          sum(data.sent, "saved_doc_count"),
+        noun: "saved"
+      };
+    case Category.SentMails:
+      return { count: sum(data.sent, "doc_count"), noun: "emails" };
+    case Category.SpamMails:
+      return { count: sum(data.spam, "doc_count"), noun: "emails" };
+    default:
+      return { count: sum(data.received, "unread_doc_count"), noun: "unread" };
+  }
 };
 
 /**

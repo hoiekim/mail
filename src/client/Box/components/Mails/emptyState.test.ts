@@ -81,4 +81,17 @@ describe("emptyFolderState", () => {
       others: []
     });
   });
+
+  it("names the folder in the unified view", () => {
+    expect(
+      emptyFolderState(Category.SpamMails, "shop@x.com", accounts, true)
+    ).toEqual({ message: "No spam in all accounts.", others: [] });
+    expect(
+      emptyFolderState(Category.SavedMails, "shop@x.com", accounts, true)
+        .message
+    ).toBe("No saved mail in all accounts.");
+    expect(
+      emptyFolderState(Category.SentMails, "", accounts, true).message
+    ).toBe("No sent mail in all accounts.");
+  });
 });

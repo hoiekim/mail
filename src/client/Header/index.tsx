@@ -63,7 +63,11 @@ export const headerTitleAndCount = ({
   };
 };
 
-const Header = () => {
+/**
+ * `standalone`: on a page without the mailbox (sign-in, a missing page)
+ * there is no account list to open, so the title stays plain text.
+ */
+const Header = ({ standalone = false }: { standalone?: boolean }) => {
   const {
     viewSize,
     domainName,
@@ -140,36 +144,39 @@ const Header = () => {
     ) : null;
 
   // Signed in, the title is the accounts menu button: it names the current
-  // mailbox and opens the account list centred beneath it. Where the list is
+  // mailbox and opens the account list beneath it. Where the list is
   // already a column on screen there is no menu to open, so the title is
-  // plain text. Search and Compose live in the rail (the bottom bar on a
-  // phone), which is always on screen.
-  const isMenuButton = !!userInfo && !hasAccountsColumn(viewSize.width);
+  // plain text, as it is on a page without the mailbox. Search and Compose
+  // live in the rail (the bottom bar on a phone), which is always on screen.
+  const isMenuButton =
+    !standalone && !!userInfo && !hasAccountsColumn(viewSize.width);
   return (
     <header id="title_bar" className="sticky">
-      {isMenuButton ? (
-        <h1>
-          <button
-            type="button"
-            ref={titleRef}
-            className={"title-button" + (isAccountsOpen ? " open" : "")}
-            aria-haspopup="true"
-            aria-expanded={!!isAccountsOpen}
-            aria-controls="accounts-menu"
-            title={`${fullTitle} — switch account`}
-            onClick={onClickTitle}
-          >
+      <div className="title-inner">
+        {isMenuButton ? (
+          <h1>
+            <button
+              type="button"
+              ref={titleRef}
+              className={"title-button" + (isAccountsOpen ? " open" : "")}
+              aria-haspopup="true"
+              aria-expanded={!!isAccountsOpen}
+              aria-controls="accounts-menu"
+              title={`${fullTitle} — switch account`}
+              onClick={onClickTitle}
+            >
+              <span className="title-text">{title}</span>
+              {pill}
+              <ChevronIcon />
+            </button>
+          </h1>
+        ) : (
+          <h1 title={fullTitle}>
             <span className="title-text">{title}</span>
             {pill}
-            <ChevronIcon />
-          </button>
-        </h1>
-      ) : (
-        <h1 title={fullTitle}>
-          <span className="title-text">{title}</span>
-          {pill}
-        </h1>
-      )}
+          </h1>
+        )}
+      </div>
     </header>
   );
 };

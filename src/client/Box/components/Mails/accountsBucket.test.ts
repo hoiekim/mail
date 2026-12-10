@@ -1,6 +1,7 @@
 import { describe, it, expect } from "bun:test";
 import { Account, MailHeaderData } from "client/common";
 import { Category } from "client";
+import { withSharedAccounts } from "../Accounts/sharedAccounts";
 import {
   accountCountForCategory,
   accountForMail,
@@ -497,12 +498,80 @@ describe("accountForMail", () => {
   });
 });
 
+describe("accountForMail in each folder", () => {
+  const sentToOther = mail({
+    from: addresses("me@x.com"),
+    to: addresses("other@x.com")
+  });
+
+  it("finds a Sent mail's sending account before its recipients", () => {
+    expect(accountForMail(sentToOther, data(), Category.SentMails)).toBe(
+      "me@x.com"
+    );
+    // In All the same mail is the recipient's.
+    expect(accountForMail(sentToOther, data(), Category.AllMails)).toBe(
+      "other@x.com"
+    );
+  });
+
+  it("finds a Spam mail's account in the spam bucket", () => {
+    const spam = mail({ to: addresses("spammy@x.com") });
+    expect(accountForMail(spam, data(), Category.SpamMails)).toBe(
+      "spammy@x.com"
+    );
+    expect(accountForMail(spam, data())).toBeNull();
+  });
+
+  it("falls to the sender in Saved when no recipient is an account", () => {
+    const saved = mail({
+      from: addresses("me@x.com"),
+      to: addresses("stranger@x.com")
+    });
+    expect(accountForMail(saved, data(), Category.SavedMails)).toBe("me@x.com");
+    expect(accountForMail(sentToOther, data(), Category.SavedMails)).toBe(
+      "other@x.com"
+    );
+  });
+});
+
 describe("allAccountsCount", () => {
   it("sums unread across every receiving account", () => {
     expect(allAccountsCount(data())).toEqual({ count: 4, noun: "unread" });
   });
 
+  it("sums each folder's own count", () => {
+    // Saved on either side: 1 + 1 received, 1 sent.
+    expect(allAccountsCount(data(), Category.SavedMails)).toEqual({
+      count: 3,
+      noun: "saved"
+    });
+    expect(allAccountsCount(data(), Category.SentMails)).toEqual({
+      count: 5,
+      noun: "emails"
+    });
+    expect(allAccountsCount(data(), Category.SpamMails)).toEqual({
+      count: 5,
+      noun: "emails"
+    });
+  });
+
   it("returns null before the accounts payload loads", () => {
     expect(allAccountsCount(undefined)).toBeNull();
+  });
+
+  it("leaves out the accounts of a domain the user only views", () => {
+    // As the client holds the payload: the viewed domain's accounts folded
+    // into received and sent.
+    const viewed = makeAccount("v@viewed.com", 9, 9, 9);
+    const payload = withSharedAccounts({
+      ...data(),
+      shared: [
+        { domain: "viewed.com", owner: "o", received: [viewed], sent: [viewed] }
+      ]
+    });
+    expect(payload.received.map((a) => a.key)).toContain("v@viewed.com");
+    expect(allAccountsCount(payload)).toEqual({ count: 4, noun: "unread" });
+    expect(allAccountsCount(payload, Category.SavedMails)?.count).toBe(3);
+    expect(allAccountsCount(payload, Category.SentMails)?.count).toBe(5);
   });
 });

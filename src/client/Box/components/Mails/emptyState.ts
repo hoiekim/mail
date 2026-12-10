@@ -34,11 +34,11 @@ export const emptyFolderState = (
   // The unified view already spans every account, so there are no "other
   // accounts" left to list — and the message names the view, not the parked
   // account behind it.
-  if (allAccounts) {
-    return { message: "No mail in all accounts.", others: [] };
-  }
-
-  const where = account ? ` in ${account}` : "";
+  const where = allAccounts
+    ? " in all accounts"
+    : account
+      ? ` in ${account}`
+      : "";
   const message = (() => {
     switch (category) {
       case Category.SavedMails:
@@ -51,6 +51,7 @@ export const emptyFolderState = (
         return `No mail${where}.`;
     }
   })();
+  if (allAccounts) return { message, others: [] };
 
   const countKey =
     category === Category.SavedMails ? "saved_doc_count" : "doc_count";

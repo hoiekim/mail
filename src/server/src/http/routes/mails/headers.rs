@@ -9,7 +9,7 @@ use crate::http::request::{HttpRequest, QueryValue};
 use crate::http::respond::{JsonList, ListPage};
 use crate::http::routes::route::{ApiResponse, Reply};
 use crate::js;
-use crate::mails::accounts::get_accounts;
+use crate::mails::accounts::{get_accounts, Account, Accounts};
 use crate::mails::headers::{
     for_each_mail_header, get_mail_header_ids, get_mail_header_page, get_mail_headers_delta,
     get_unified_mail_header_ids, get_unified_mail_header_page, get_unified_mail_headers_delta, GetMailsOptions,
@@ -83,18 +83,25 @@ pub async fn get_headers(req: &mut HttpRequest) -> anyhow::Result<Reply> {
     }
 }
 
-/// The "All accounts" list: received mail across every address the
-/// accounts payload lists as received, unread first (newest first when paged).
+/// The "All accounts" list: one folder across every account the accounts
+/// payload lists for it — received mail by default, `?sent=1`, `?saved=1`
+/// or `?spam=1` as for one account — unread first (newest first when paged).
 pub async fn get_unified_headers(req: &mut HttpRequest) -> anyhow::Result<Reply> {
     let user = session_user(req)?;
     let (accounts, own) = tokio::join!(get_accounts(&user), own_address_domains(&user.id));
-    let addresses: Vec<String> = accounts?.received.into_iter().map(|account| account.key).collect();
+    let options = GetMailsOptions {
+        sent: req.query.truthy("sent"),
+        saved: req.query.truthy("saved"),
+        spam: req.query.truthy("spam"),
+        domains: None,
+    };
+    let addresses = unified_addresses(accounts?, &options);
     let is_own = AddressOnDomains::new(&own?);
 
     match since_of(req) {
         Err(refusal) => return Ok(refusal.into()),
         Ok(Some(since)) => {
-            let delta = get_unified_mail_headers_delta(&user, &addresses, &since, &is_own).await;
+            let delta = get_unified_mail_headers_delta(&user, &addresses, &options, &since, &is_own).await;
             return Ok(ApiResponse::success_with(delta.to_json()).into());
         }
         Ok(None) => {}
@@ -103,12 +110,64 @@ pub async fn get_unified_headers(req: &mut HttpRequest) -> anyhow::Result<Reply>
     match parse_list_page_params(&req.query) {
         ListPageParams::Invalid(message) => Ok(ApiResponse::failed(message).into()),
         ListPageParams::Paged { limit, after } => {
-            let page = get_unified_mail_header_page(&user, &addresses, limit, after).await?;
+            let page = get_unified_mail_header_page(&user, &addresses, &options, limit, after).await?;
             list_of(&user.id, &is_own, &page.ids, Some(page_fields(page.next.as_ref()))).await
         }
         ListPageParams::Unpaged => {
-            let ids = get_unified_mail_header_ids(&user, &addresses).await?;
+            let ids = get_unified_mail_header_ids(&user, &addresses, &options).await?;
             list_of(&user.id, &is_own, &ids, None).await
         }
+    }
+}
+
+/// The addresses a unified folder spans, from the accounts payload: the
+/// sending accounts for Sent, the spam bucket's for Spam, both sides for
+/// Saved, and the receiving accounts otherwise — the accounts the sidebar
+/// lists under that folder.
+fn unified_addresses(accounts: Accounts, options: &GetMailsOptions) -> Vec<String> {
+    let keys = |list: Vec<Account>| list.into_iter().map(|account| account.key);
+    if options.spam {
+        keys(accounts.spam).collect()
+    } else if options.saved && !options.sent {
+        let mut addresses: Vec<String> = keys(accounts.received).chain(keys(accounts.sent)).collect();
+        addresses.sort();
+        addresses.dedup();
+        addresses
+    } else if options.sent {
+        keys(accounts.sent).collect()
+    } else {
+        keys(accounts.received).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn account(key: &str) -> Account {
+        Account { key: key.to_string(), doc_count: 1, unread_doc_count: 0, saved_doc_count: 0, updated: String::new() }
+    }
+
+    fn accounts() -> Accounts {
+        Accounts {
+            received: vec![account("a@x.test"), account("b@x.test")],
+            sent: vec![account("b@x.test"), account("c@x.test")],
+            spam: vec![account("s@x.test")],
+            ..Default::default()
+        }
+    }
+
+    fn folder(sent: bool, saved: bool, spam: bool) -> GetMailsOptions {
+        GetMailsOptions { sent, saved, spam, domains: None }
+    }
+
+    #[test]
+    fn each_unified_folder_spans_the_accounts_listed_for_it() {
+        assert_eq!(unified_addresses(accounts(), &folder(false, false, false)), ["a@x.test", "b@x.test"]);
+        assert_eq!(unified_addresses(accounts(), &folder(true, false, false)), ["b@x.test", "c@x.test"]);
+        assert_eq!(unified_addresses(accounts(), &folder(false, false, true)), ["s@x.test"]);
+        assert_eq!(unified_addresses(accounts(), &folder(false, true, false)), ["a@x.test", "b@x.test", "c@x.test"]);
+        // Spam wins over the other flags, as the query's does.
+        assert_eq!(unified_addresses(accounts(), &folder(true, true, true)), ["s@x.test"]);
     }
 }

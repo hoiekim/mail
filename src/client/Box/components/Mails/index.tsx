@@ -1,18 +1,19 @@
 import {
+  useCallback,
   useState,
   useContext,
   useEffect,
   useMemo,
+  useRef,
   Dispatch,
   ReactNode,
   SetStateAction
 } from "react";
 import { useQuery, useQueryClient } from "react-query";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { marked } from "marked";
 import {
   MailHeaderData,
-  ApiResponse,
   AccountsGetResponse,
   MarkMailPostBody,
   MarkMailPostResponse,
@@ -36,6 +37,7 @@ import {
   BanIcon,
   CircleCheckIcon,
   CloseIcon,
+  MailOpenIcon,
   SearchBox
 } from "./components";
 
@@ -59,14 +61,12 @@ import {
   accountsQueryUrl,
   fetchAccounts
 } from "client/Box/components/Accounts";
-import { getMailsQueryUrl } from "./mailsQuery";
+import { UNIFIED_LIST_PREFIX, getMailsQueryUrl } from "./mailsQuery";
 import {
   fetchList,
   fetchNextListPage,
   hasNextListPage,
-  listCountInAccounts,
-  restoreListPaging,
-  snapshotListPaging
+  listCountInAccounts
 } from "./listPages";
 
 /** Rows kept loaded beyond the ones on screen: three scroll steps of eight. */
@@ -79,7 +79,7 @@ import {
   ownAddressesFor
 } from "./conversations";
 import { openMailInNewTab, useStartReply } from "./mailActions";
-import { FROM_LIST_STATE, mailPagePath } from "./mailPage";
+import { FROM_LIST_STATE, mailPagePath, openedFromList } from "./mailPage";
 import {
   UNDO_WINDOW_MS,
   cancelDelete,
@@ -88,6 +88,15 @@ import {
 } from "./pendingDeletes";
 import { trackMarkRead, withPendingReads } from "./pendingReads";
 import {
+  bulkState,
+  deletedMessage,
+  rowKey,
+  selectRange,
+  selectedRows,
+  selectionLabel,
+  toggleKey
+} from "./selection";
+import {
   accountCountForCategory,
   accountForMail,
   allAccountsCount,
@@ -95,6 +104,14 @@ import {
   evictAccountFromCategory,
   updateAccountInBuckets
 } from "./accountsBucket";
+
+import {
+  restoreCaches,
+  snapshotCaches,
+  threadQueryUrl,
+  updateMailInCaches
+} from "../Thread/threadState";
+import { isPageEscape } from "../../pageEscape";
 
 import "./index.scss";
 
@@ -118,15 +135,167 @@ export class MailsCache extends QueryCache<MailHeaderData[]> {
   }
 }
 
+/** The folders the unified "All accounts" view lists, each its own cache. */
+const unifiedFolders = [
+  Category.AllMails,
+  Category.SavedMails,
+  Category.SentMails,
+  Category.SpamMails
+];
+
 // List header (design doc §5): the current folder with the selected
 // account's count from the accounts buckets. The count is per-account — the
 // same doc_count / unread_doc_count the sidebar already carries — not the
-// loaded page size.
-const ListHeader = ({ countLabel }: { countLabel: string }) => (
+// loaded page size. Its Select button starts select mode, where the bulk bar
+// below takes its place.
+const ListHeader = ({
+  countLabel,
+  onSelect
+}: {
+  countLabel: string;
+  onSelect?: () => void;
+}) => (
   <div className="list-header">
     <div className="list-header-count">{countLabel}</div>
+    {onSelect ? (
+      <button type="button" className="list-header-button" onClick={onSelect}>
+        Select
+      </button>
+    ) : null}
   </div>
 );
+
+/** One labelled action in the bulk bar; the label hides on a phone. */
+const BulkAction = ({
+  label,
+  title,
+  disabled,
+  onClick,
+  children
+}: {
+  label: string;
+  /** The tooltip, when it says more than the label (offline). */
+  title?: string;
+  disabled: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) => (
+  <button
+    type="button"
+    className="bulk-action"
+    title={title ?? label}
+    aria-label={label}
+    disabled={disabled}
+    onClick={onClick}
+  >
+    {children}
+    <span className="bulk-action-label">{label}</span>
+  </button>
+);
+
+/**
+ * Select mode's bar, in the list header's place and pinned to the top of the
+ * list while it scrolls: pick all or none, and act on the picked rows.
+ */
+const BulkBar = ({
+  rows,
+  picked,
+  category,
+  actions,
+  onPickAll,
+  onPickNone,
+  onDone
+}: {
+  /** The rows on screen, which "select all" picks. */
+  rows: Conversation[];
+  picked: Conversation[];
+  category: Category;
+  actions: ConversationActions;
+  onPickAll: () => void;
+  onPickNone: () => void;
+  onDone: () => void;
+}) => {
+  const { isOnline } = useIsOnline();
+  const state = bulkState(picked, category);
+  const allPicked = rows.length > 0 && picked.length === rows.length;
+  const somePicked = picked.length > 0 && !allPicked;
+  const pickAllRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (pickAllRef.current) pickAllRef.current.indeterminate = somePicked;
+  }, [somePicked]);
+
+  const none = picked.length === 0;
+  const offlineTitle = isOnline
+    ? undefined
+    : "You're offline — reconnect to make changes";
+  const isSpamView = category === Category.SpamMails;
+
+  return (
+    <div
+      className="list-header bulk-bar"
+      role="toolbar"
+      aria-label="Selected mail"
+    >
+      <input
+        ref={pickAllRef}
+        type="checkbox"
+        className="row-select"
+        checked={allPicked}
+        aria-label={allPicked ? "Select none" : "Select all"}
+        onChange={() => (allPicked ? onPickNone() : onPickAll())}
+      />
+      <div className="list-header-count" aria-live="polite">
+        {selectionLabel(picked.length)}
+      </div>
+      <div className="bulk-actions">
+        <BulkAction
+          label="Mark read"
+          title={offlineTitle}
+          disabled={!isOnline || !state.anyUnread}
+          onClick={() => actions.markRead(picked)}
+        >
+          <MailOpenIcon />
+        </BulkAction>
+        <BulkAction
+          label={state.allSaved ? "Unsave" : "Save"}
+          title={offlineTitle}
+          disabled={!isOnline || none}
+          onClick={() => actions.setSaved(picked, !state.allSaved)}
+        >
+          {state.allSaved ? <SolidStarIcon className="star" /> : <EmptyStarIcon />}
+        </BulkAction>
+        {/* Sent mail never goes to spam, so its folder has no spam action. */}
+        {category !== Category.SentMails ? (
+          <BulkAction
+            label={isSpamView ? "Not spam" : "Spam"}
+            title={offlineTitle}
+            disabled={!isOnline || !state.canToggleSpam}
+            onClick={() => {
+              actions.toggleSpam(picked);
+              onPickNone();
+            }}
+          >
+            {isSpamView ? <CircleCheckIcon /> : <BanIcon />}
+          </BulkAction>
+        ) : null}
+        <BulkAction
+          label="Delete"
+          title={offlineTitle}
+          disabled={!isOnline || none}
+          onClick={() => {
+            actions.trash(picked);
+            onPickNone();
+          }}
+        >
+          <TrashIcon />
+        </BulkAction>
+      </div>
+      <button type="button" className="list-header-button" onClick={onDone}>
+        Done
+      </button>
+    </div>
+  );
+};
 
 /**
  * One icon button in a row's action box. A real <button> with a spoken
@@ -166,69 +335,55 @@ const RowAction = ({
   </button>
 );
 
+/**
+ * What a row's controls do. The list owns these so a row's own buttons and
+ * the select mode's bulk bar take the same path for one row or many.
+ */
+interface ConversationActions {
+  /** Marks every unread message of the rows read; a no-op offline. */
+  markRead: (rows: Conversation[]) => void;
+  /** Deletes every message of the rows under one Undo window. */
+  trash: (rows: Conversation[]) => void;
+  /**
+   * Saving saves an unsaved row's newest message; unsaving unsaves every
+   * saved message of a saved row. Rows already that way are left alone.
+   */
+  setSaved: (rows: Conversation[], save: boolean) => void;
+  /** Moves the rows' messages to spam, or out of it in the spam view. */
+  toggleSpam: (rows: Conversation[]) => void;
+}
+
 interface RenderedMailProps {
   /** The row's conversation; `mail` is its newest message. */
   conversation: Conversation;
   /** The row's sender line, e.g. "Alice, me". */
   senders: string;
-  requestMarkRead: (
-    mail: MailHeaderData
-  ) => Promise<ApiResponse<MarkMailPostResponse>>;
-  markReadInQueryData: (mail: MailHeaderData) => void;
-  requestDeleteMail: (
-    mail: MailHeaderData
-  ) => Promise<ApiResponse<MailDeleteResponse>>;
-  requestMarkSpam: (
-    mail: MailHeaderData,
-    isSpam: boolean
-  ) => Promise<ApiResponse<SpamMarkPostResponse>>;
-  selectedAccount: string;
-  accountsCache: AccountsCache;
+  actions: ConversationActions;
   selectedCategory: Category;
-  removeAccountFromQueryData: () => void;
-  requestMarkSaved: (mail: MailHeaderData, saved: boolean) => void;
-  markSavedInQueryData: (mail: MailHeaderData, saved: boolean) => void;
   openedKebab: string;
   setOpenedKebab: Dispatch<SetStateAction<string>>;
   density: Density;
   isSent: boolean;
-  /**
-   * Whether this row renders in the unified "All accounts" list. The row's
-   * mail may belong to any account there, so the handlers below resolve the
-   * mail's own account for bucket edits and the list cache is the unified
-   * one, not the parked account's.
-   */
-  unified: boolean;
-  /** The accounts payload, for resolving a mail to its own account. */
-  accountsData: AccountsGetResponse | undefined;
+  /** Select mode: a click picks the row instead of opening it. */
+  isSelecting: boolean;
+  isSelected: boolean;
+  /** Picks or drops the row; `extend` picks the run from the last one. */
+  onToggleSelected: (extend: boolean) => void;
 }
 
 const RenderedMail = ({
   conversation,
   senders,
-  requestMarkRead,
-  markReadInQueryData,
-  requestDeleteMail,
-  requestMarkSpam,
-  selectedAccount,
-  accountsCache,
+  actions,
   selectedCategory,
-  removeAccountFromQueryData,
-  requestMarkSaved,
-  markSavedInQueryData,
   openedKebab,
   setOpenedKebab,
   density,
   isSent,
-  unified,
-  accountsData
+  isSelecting,
+  isSelected,
+  onToggleSelected
 }: RenderedMailProps) => {
-  // The account a mail in this list belongs to. In the unified view that is
-  // the mail's own account, not the parked selection; everywhere else the
-  // derivation finds the selected account (or falls back to it when the row
-  // carries no recipient naming an account, e.g. from an older cache).
-  const resolveMailAccount = (mail: MailHeaderData) =>
-    accountForMail(mail, accountsData) ?? selectedAccount;
   const mail = conversation.latest;
   const mails = conversation.mails;
   const { theme = "system" } = useContext(Context);
@@ -239,28 +394,38 @@ const RenderedMail = ({
   const { isOnline } = useIsOnline();
 
   const queryClient = useQueryClient();
-  const { showToast } = useFeedback();
   const navigate = useNavigate();
+  const location = useLocation();
   const startReply = useStartReply();
+
+  // The mail open beside the list (the reading pane on wide screens) marks
+  // its conversation's row.
+  const { mailId: openMailId } = useParams<{ mailId?: string }>();
+  const isOpen = !!openMailId && mails.some((m) => m.id === openMailId);
 
   const onClickOpenInNewTab = () =>
     openMailInNewTab(queryClient, mail.id, resolvedTheme).catch(console.error);
 
   // A row opens its newest message's page, with the whole conversation.
+  // Auto-mark-read is a side effect of opening, not a user-clicked control,
+  // so it is skipped offline rather than shown disabled; the page still
+  // opens and renders cached data.
   const onClickMailcard = () => {
-    // Auto-mark-read is a side effect of opening, not a user-clicked
-    // control — so gate the request itself when offline rather than
-    // disabling a button. The page still opens and renders cached data.
-    if (isOnline) {
-      mails
-        .filter((m) => !m.read)
-        .forEach((m) => {
-          trackMarkRead(m.id, requestMarkRead(m));
-          // No direct `m.read` edit: markReadInQueryData already copy-replaces the row with read: true.
-          markReadInQueryData(m);
-        });
-    }
-    navigate(mailPagePath(mail.id), { state: FROM_LIST_STATE });
+    actions.markRead([conversation]);
+    // With a mail already open beside the list, the next one takes its
+    // place rather than stacking up: closing the pane returns to the list
+    // in one step, however many rows were read.
+    if (openMailId) {
+      navigate(mailPagePath(mail.id), {
+        replace: true,
+        state: location.state
+      });
+    } else navigate(mailPagePath(mail.id), { state: FROM_LIST_STATE });
+  };
+
+  const onClickRow = (e?: { shiftKey?: boolean }) => {
+    if (isSelecting) onToggleSelected(!!e?.shiftKey);
+    else onClickMailcard();
   };
 
   const onClickReply = () => {
@@ -271,152 +436,14 @@ const RenderedMail = ({
     startReply(mail, "forward").catch(console.error);
   };
 
-  // Takes the row's messages out of the cached list and their counts out of
-  // the accounts payload.
-  const removeFromList = (removed: MailHeaderData[]) => {
-    const ids = new Set(removed.map((m) => m.id));
-    accountsCache.set((oldData) => {
-      if (!oldData) return oldData;
-      return removed.reduce((oldData, mail) => {
-        const mailAccount = resolveMailAccount(mail);
-        return updateAccountInBuckets(
-          oldData,
-          bucketsForMail(selectedCategory, mail, mailAccount),
-          mailAccount,
-          ({ doc_count, unread_doc_count }) => ({
-            doc_count: doc_count - 1,
-            unread_doc_count:
-              !mail.read && unread_doc_count
-                ? unread_doc_count - 1
-                : unread_doc_count
-          })
-        );
-      }, oldData);
-    });
-    // The unified cache is the list itself, whatever account the row came
-    // from; the per-account cache is the parked account's only in the
-    // single-account views.
-    new MailsCache(selectedAccount, selectedCategory, unified).set(
-      (oldData) => {
-        if (!oldData) return oldData;
-        const newData = oldData.filter((m) => !ids.has(m.id));
-        // Emptying the unified list means every account is empty here, not
-        // that the parked account left its bucket — never evict it.
-        if (!newData.length && !unified) removeAccountFromQueryData();
-        return newData;
-      }
-    );
-  };
+  const onClickTrash = () => actions.trash([conversation]);
 
-  // Deletes every message of the conversation in this list.
-  const onClickTrash = () => {
-    if (!isOnline) return;
-
-    // Snapshot the caches so Undo can put the row back exactly where it was.
-    const listUrl = getMailsQueryUrl(selectedAccount, selectedCategory, unified);
-    const listBefore = queryClient.getQueryData<MailHeaderData[]>(listUrl);
-    const pagingBefore = snapshotListPaging(listUrl);
-    const accountsBefore = queryClient.getQueryData<AccountsGetResponse>(
-      accountsCache.key
-    );
-
-    removeFromList(mails);
-
-    // No confirm: the delete waits out the undo window instead, so a slip
-    // costs one tap on Undo rather than the mail.
-    mails.forEach((m) =>
-      scheduleDelete(m.id, () => {
-        requestDeleteMail(m).finally(() => {
-          queryClient.invalidateQueries(accountsCache.key);
-        });
-      })
-    );
-
-    showToast({
-      message: mails.length > 1 ? "Conversation deleted." : "Mail deleted.",
-      duration: UNDO_WINDOW_MS,
-      action: {
-        label: "Undo",
-        onClick: () => {
-          const cancelled = mails.map((m) => cancelDelete(m.id));
-          if (!cancelled.some(Boolean)) return;
-          if (listBefore) {
-            queryClient.setQueryData(listUrl, listBefore);
-            restoreListPaging(listUrl, pagingBefore);
-          }
-          if (accountsBefore) {
-            queryClient.setQueryData(accountsCache.key, accountsBefore);
-          }
-        }
-      }
-    });
-  };
-
-  // A saved conversation unsaves every saved message in it; an unsaved one
-  // saves its newest message.
-  const onClickStar = () => {
-    if (!isOnline) return;
-    const targets = conversation.saved ? mails.filter((m) => m.saved) : [mail];
-    targets.forEach((m) => {
-      requestMarkSaved(m, !conversation.saved);
-      markSavedInQueryData(m, !conversation.saved);
-    });
-  };
+  const onClickStar = () => actions.setSaved([conversation], !conversation.saved);
 
   const isSpamView = selectedCategory === Category.SpamMails;
-  const spamTargets = mails.filter((m) => canMarkSpam(m, selectedCategory));
-  const canToggleSpam = spamTargets.length > 0;
+  const canToggleSpam = mails.some((m) => canMarkSpam(m, selectedCategory));
 
-  const onClickSpam = () => {
-    if (!isOnline) return;
-
-    // In the spam view the button un-marks (Not Spam); everywhere else it
-    // marks as spam. Either way the mail leaves the current list.
-    const nextIsSpam = !isSpamView;
-
-    const listUrl = getMailsQueryUrl(selectedAccount, selectedCategory, unified);
-    // Where the mail lands: the Spam view when marking, the All Mails view
-    // when un-marking. Refreshing it on navigation avoids a stale destination.
-    // In the unified view a conversation can span accounts, so each mail's
-    // destination is its own account's view.
-    const destUrls = new Set(
-      spamTargets.map((m) =>
-        getMailsQueryUrl(
-          resolveMailAccount(m),
-          nextIsSpam ? Category.SpamMails : Category.AllMails
-        )
-      )
-    );
-
-    Promise.all(spamTargets.map((m) => requestMarkSpam(m, nextIsSpam)))
-      .then((responses) => {
-        const failed = responses.find(({ status }) => status !== "success");
-        if (failed) throw new Error(failed.message);
-        // The mail moved buckets — refresh the destination list so it shows
-        // up fresh instead of relying on whatever was cached there.
-        destUrls.forEach((destUrl) =>
-          queryClient.invalidateQueries(destUrl)
-        );
-      })
-      .catch(() => {
-        // The optimistic removal below already took the row out of the view.
-        // If the server rejected the mark, re-fetch so the row comes back
-        // rather than silently vanishing.
-        queryClient.invalidateQueries(listUrl);
-      })
-      .finally(() => {
-        // Spam is a MOVE between account buckets, not a delete. The optimistic
-        // update below only decrements the source bucket; rather than
-        // hand-maintain the destination's spam count (and create a spam
-        // account row when the account had none), reconcile the whole sidebar
-        // from the authoritative accounts payload. Also restores the source
-        // count if the mark failed. Cheap — accounts is one small response.
-        queryClient.invalidateQueries(accountsCache.key);
-      });
-
-    // Optimistically evict from the current view, mirroring onClickTrash.
-    removeFromList(spamTargets);
-  };
+  const onClickSpam = () => actions.toggleSpam([conversation]);
 
   const onClickRobot = () => {
     setIsSummaryOpen((v) => !v);
@@ -426,6 +453,8 @@ const RenderedMail = ({
 
   if (conversation.unread) classes.push("unread");
   if (conversation.saved) classes.push("star");
+  if (isSelected) classes.push("selected");
+  if (isOpen) classes.push("open");
 
   let searchHighlight;
 
@@ -473,6 +502,21 @@ const RenderedMail = ({
       className={classes.join(" ")}
       onMouseLeave={() => setOpenedKebab("")}
     >
+      {isSelecting ? (
+        <input
+          type="checkbox"
+          className="row-select"
+          checked={isSelected}
+          aria-label={`Select ${mail.subject || "(No Subject)"}`}
+          // The row behind the box picks it too; the box handles its own
+          // click (with Shift for a run) and stops it there.
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleSelected(e.shiftKey);
+          }}
+          onChange={() => {}}
+        />
+      ) : null}
       <MailHeader
         mail={mail}
         density={density}
@@ -480,7 +524,8 @@ const RenderedMail = ({
         senders={senders}
         count={mails.length}
         unread={conversation.unread}
-        onClick={onClickMailcard}
+        current={isOpen}
+        onClick={onClickRow}
         onMouseLeave={() => setOpenedKebab("")}
       />
       {isSummaryOpen && (
@@ -500,103 +545,115 @@ const RenderedMail = ({
       {searchHighlight ? (
         <div className="search_highlight">{searchHighlight}</div>
       ) : null}
-      <div
-        className={
-          "actionBox" +
-          (isKebabOpen ? " open" : "") +
-          (conversation.saved ? " saved" : "")
-        }
-      >
-        {isKebabOpen ? (
-          <div
-            className="kebab-menu"
-            role="toolbar"
-            aria-label="Message actions"
-            onKeyDown={(e) => {
-              // Escape closes the menu and hands focus back to the row.
-              if (e.key !== "Escape") return;
-              e.stopPropagation();
-              setOpenedKebab("");
-            }}
-          >
-            <RowAction
-              label={offlineTitle ?? (conversation.saved ? "Unsave" : "Save")}
-              disabled={!isOnline}
-              onClick={onClickStar}
-              autoFocus
-            >
-              {conversation.saved ? (
-                <SolidStarIcon className="star" />
-              ) : (
-                <EmptyStarIcon />
-              )}
-            </RowAction>
-            <RowAction
-              label="Open in new tab"
-              onClick={onClickOpenInNewTab}
-            >
-              <NewTabIcon />
-            </RowAction>
-            <RowAction label="Reply" onClick={onClickReply}>
-              <ReplyIcon />
-            </RowAction>
-            <RowAction label="Forward" onClick={onClickShare}>
-              <ShareIcon />
-            </RowAction>
-            {canToggleSpam ? (
-              <RowAction
-                label={
-                  offlineTitle ?? (isSpamView ? "Not spam" : "Mark as spam")
-                }
-                disabled={!isOnline}
-                onClick={onClickSpam}
-              >
-                {isSpamView ? <CircleCheckIcon /> : <BanIcon />}
-              </RowAction>
-            ) : null}
-            <RowAction
-              label={offlineTitle ?? "Delete"}
-              disabled={!isOnline}
-              onClick={onClickTrash}
-            >
-              <TrashIcon />
-            </RowAction>
-            <RowAction
-              label="Close menu"
-              onClick={() => setOpenedKebab("")}
-            >
-              <CloseIcon />
-            </RowAction>
+      {isSelecting ? (
+        // Select mode keeps the saved mark but not the row's own menu: the
+        // bulk bar above the list acts on the picked rows instead.
+        conversation.saved ? (
+          <div className="actionBox saved">
+            <span className="iconBox saved-mark" title="Saved">
+              <SolidStarIcon className="star" />
+            </span>
           </div>
-        ) : (
-          <>
-            {summary?.length || actionItems?.length ? (
+        ) : null
+      ) : (
+        <div
+          className={
+            "actionBox" +
+            (isKebabOpen ? " open" : "") +
+            (conversation.saved ? " saved" : "")
+          }
+        >
+          {isKebabOpen ? (
+            <div
+              className="kebab-menu"
+              role="toolbar"
+              aria-label="Message actions"
+              onKeyDown={(e) => {
+                // Escape closes the menu and hands focus back to the row.
+                if (e.key !== "Escape") return;
+                e.stopPropagation();
+                setOpenedKebab("");
+              }}
+            >
               <RowAction
-                label={isSummaryOpen ? "Hide summary" : "Show summary"}
-                onClick={onClickRobot}
-              >
-                <RobotIcon />
-              </RowAction>
-            ) : null}
-            {conversation.saved ? (
-              <RowAction
-                label={offlineTitle ?? "Unsave"}
+                label={offlineTitle ?? (conversation.saved ? "Unsave" : "Save")}
                 disabled={!isOnline}
                 onClick={onClickStar}
+                autoFocus
               >
-                <SolidStarIcon className="star" />
+                {conversation.saved ? (
+                  <SolidStarIcon className="star" />
+                ) : (
+                  <EmptyStarIcon />
+                )}
               </RowAction>
-            ) : null}
-            <RowAction
-              label="More actions"
-              ariaHasPopup
-              onClick={() => setOpenedKebab(mail.id)}
-            >
-              <KebabIcon />
-            </RowAction>
-          </>
-        )}
-      </div>
+              <RowAction
+                label="Open in new tab"
+                onClick={onClickOpenInNewTab}
+              >
+                <NewTabIcon />
+              </RowAction>
+              <RowAction label="Reply" onClick={onClickReply}>
+                <ReplyIcon />
+              </RowAction>
+              <RowAction label="Forward" onClick={onClickShare}>
+                <ShareIcon />
+              </RowAction>
+              {canToggleSpam ? (
+                <RowAction
+                  label={
+                    offlineTitle ?? (isSpamView ? "Not spam" : "Mark as spam")
+                  }
+                  disabled={!isOnline}
+                  onClick={onClickSpam}
+                >
+                  {isSpamView ? <CircleCheckIcon /> : <BanIcon />}
+                </RowAction>
+              ) : null}
+              <RowAction
+                label={offlineTitle ?? "Delete"}
+                disabled={!isOnline}
+                onClick={onClickTrash}
+              >
+                <TrashIcon />
+              </RowAction>
+              <RowAction
+                label="Close menu"
+                onClick={() => setOpenedKebab("")}
+              >
+                <CloseIcon />
+              </RowAction>
+            </div>
+          ) : (
+            <>
+              {summary?.length || actionItems?.length ? (
+                <RowAction
+                  label={isSummaryOpen ? "Hide summary" : "Show summary"}
+                  onClick={onClickRobot}
+                >
+                  <RobotIcon />
+                </RowAction>
+              ) : null}
+              {conversation.saved ? (
+                <RowAction
+                  label={offlineTitle ?? "Unsave"}
+                  disabled={!isOnline}
+                  onClick={onClickStar}
+                >
+                  <SolidStarIcon className="star" />
+                </RowAction>
+              ) : null}
+              <RowAction
+                label="More actions"
+                ariaHasPopup
+                onClick={() => setOpenedKebab(mail.id)}
+              >
+                <KebabIcon />
+              </RowAction>
+            </>
+          )}
+        </div>
+      )}
     </blockquote>
   );
 };
@@ -626,16 +683,60 @@ const RenderedMails = ({
     selectedCategory: contextCategory,
     isAllAccounts: contextAllAccounts,
     domains = [],
-    density
+    density,
+    isWriterOpen,
+    isSettingsOpen,
+    isAccountsOpen
   } = useContext(Context);
   const selectedAccount = accountProp ?? contextAccount;
   const selectedCategory = categoryProp ?? contextCategory;
-  // The unified view is All Mails across accounts only; entering search
+  // The unified view is any folder across every account; entering search
   // keeps the flag but the search branch owns the URL there.
   const unified =
-    contextAllAccounts && selectedCategory === Category.AllMails;
+    !!contextAllAccounts && selectedCategory !== Category.Search;
 
   const [openedKebab, setOpenedKebab] = useState("");
+
+  const queryClient = useQueryClient();
+  const { isOnline } = useIsOnline();
+  const { showToast } = useFeedback();
+
+  // Select mode (the list header's Select button): every row shows a
+  // checkbox, a click on a row picks it instead of opening it, and the bulk
+  // bar acts on the picked rows. Rows are kept by key, so a row that leaves
+  // the list (deleted, moved to spam) simply drops out of the selection.
+  const [isSelecting, setIsSelecting] = useState(false);
+  const [pickedKeys, setPickedKeys] = useState<Set<string>>(() => new Set());
+  // The row the last plain click picked or dropped: a shift-click extends
+  // from it.
+  const lastPicked = useRef<number | null>(null);
+
+  const stopSelecting = useCallback(() => {
+    setIsSelecting(false);
+    setPickedKeys(new Set());
+    lastPicked.current = null;
+  }, []);
+
+  // Escape leaves select mode wherever focus is: the Select button that
+  // started it is gone, so focus is often on the page itself. It listens on
+  // the document, ahead of the reading pane's window listener, so a mail
+  // open beside the list stays open; a row's open menu stops it first.
+  const overlayOpen = !!(isWriterOpen || isSettingsOpen || isAccountsOpen);
+  useEffect(() => {
+    if (!isSelecting) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!isPageEscape(e, overlayOpen)) return;
+      e.preventDefault();
+      stopSelecting();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [isSelecting, overlayOpen, stopSelecting]);
+
+  // The mail open beside the list (the reading pane on wide screens).
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { mailId: openMailId } = useParams<{ mailId?: string }>();
 
   const accountsCache = new AccountsCache();
 
@@ -649,7 +750,9 @@ const RenderedMails = ({
   );
 
   const containerClass =
-    "mails_container" + (density === "compact" ? " compact" : "");
+    "mails_container" +
+    (density === "compact" ? " compact" : "") +
+    (isSelecting ? " selecting" : "");
 
   const touchStartHandler = () => setOpenedKebab("");
 
@@ -720,6 +823,10 @@ const RenderedMails = ({
     return () => window.removeEventListener("resize", loadMoreIfShort);
   }, [hasMore, pageSize, density, loadMoreIfShort]);
 
+  // Another account, folder or search term is another list: select mode
+  // and its picks belong to the one they were made in.
+  useEffect(stopSelecting, [queryUrl, stopSelecting]);
+
   if (query.isLoading) {
     return (
       <div className={containerClass}>
@@ -782,7 +889,8 @@ const RenderedMails = ({
     // parked selection — the per-account caches and the bucket edit land
     // there, and the unified cache gets the same edit below.
     const mailAccount =
-      accountForMail(mail, accountsQuery.data) ?? selectedAccount;
+      accountForMail(mail, accountsQuery.data, selectedCategory) ??
+      selectedAccount;
 
     Object.values(Category).forEach((e) => {
       const mailsCache = new MailsCache(mailAccount, e);
@@ -803,8 +911,10 @@ const RenderedMails = ({
       });
     });
 
-    if (unified) {
-      new MailsCache(mailAccount, Category.AllMails, true).set((oldData) => {
+    // Every unified folder's cache gets the same edit: the mail may be
+    // listed in more than one of them.
+    unifiedFolders.forEach((e) => {
+      new MailsCache(mailAccount, e, true).set((oldData) => {
         if (!oldData) return oldData;
 
         const newData = [...oldData];
@@ -819,7 +929,7 @@ const RenderedMails = ({
 
         return newData;
       });
-    }
+    });
 
     accountsCache.set((oldData) => {
       if (!oldData) return oldData;
@@ -836,8 +946,12 @@ const RenderedMails = ({
 
   const markSavedInQueryData = (mail: MailHeaderData, save: boolean) => {
     const mailId = mail.id;
+    // Saved never lists spam, starred or not: a star in Spam flips the row's
+    // star and leaves the Saved lists alone.
+    const isSpam = selectedCategory === Category.SpamMails || !!mail.spam;
     const mailAccount =
-      accountForMail(mail, accountsQuery.data) ?? selectedAccount;
+      accountForMail(mail, accountsQuery.data, selectedCategory) ??
+      selectedAccount;
     accountsCache.set((oldData) => {
       if (!oldData) return oldData;
       return updateAccountInBuckets(
@@ -864,8 +978,8 @@ const RenderedMails = ({
           });
         }
         if (e === Category.SavedMails) {
-          if (foundIndex !== -1) newData.splice(foundIndex, 1);
-          else if (save) {
+          if (!save && foundIndex !== -1) newData.splice(foundIndex, 1);
+          else if (save && foundIndex === -1 && !isSpam) {
             let i = 0;
             while (new Date(newData[i]?.date) > new Date(mail.date)) i++;
             newData.splice(
@@ -880,11 +994,10 @@ const RenderedMails = ({
       });
     });
 
-    if (unified) {
-      // The unified list is an All Mails view: a save only flips the star,
-      // the row stays — unlike the per-account Saved cache above, which
-      // splices the row in or out.
-      new MailsCache(mailAccount, Category.AllMails, true).set((oldData) => {
+    // The unified folders the same way: a save flips the star, and the
+    // unified Saved list gains or loses the row like the per-account one.
+    unifiedFolders.forEach((e) => {
+      new MailsCache(mailAccount, e, true).set((oldData) => {
         if (!oldData) return oldData;
         const newData = [...oldData];
         const foundIndex = newData.findIndex((e) => e.id === mailId);
@@ -895,8 +1008,210 @@ const RenderedMails = ({
             saved: save
           });
         }
+        if (e === Category.SavedMails) {
+          if (!save && foundIndex !== -1) newData.splice(foundIndex, 1);
+          else if (save && foundIndex === -1 && !isSpam) {
+            let i = 0;
+            while (new Date(newData[i]?.date) > new Date(mail.date)) i++;
+            newData.splice(i, 0, new MailHeaderData({ ...mail, saved: save }));
+          }
+        }
         return newData;
       });
+    });
+
+    // And everywhere else the row shows: the reading pane's conversation,
+    // search, the other accounts' lists.
+    updateMailInCaches(queryClient, mailId, (m) =>
+      m.saved === save ? m : new MailHeaderData({ ...m, saved: save })
+    );
+  };
+
+  // The account a mail in this list belongs to. In the unified view that is
+  // the mail's own account, not the parked selection; everywhere else the
+  // derivation finds the selected account (or falls back to it when the row
+  // carries no recipient naming an account, e.g. from an older cache).
+  const resolveMailAccount = (mail: MailHeaderData) =>
+    accountForMail(mail, accountsQuery.data, selectedCategory) ??
+    selectedAccount;
+
+  // Takes the messages out of the cached list and their counts out of the
+  // accounts payload.
+  const removeFromList = (removed: MailHeaderData[]) => {
+    const ids = new Set(removed.map((m) => m.id));
+    closeOpenMailIfRemoved(ids);
+    accountsCache.set((oldData) => {
+      if (!oldData) return oldData;
+      return removed.reduce((oldData, mail) => {
+        const mailAccount = resolveMailAccount(mail);
+        return updateAccountInBuckets(
+          oldData,
+          bucketsForMail(selectedCategory, mail, mailAccount),
+          mailAccount,
+          ({ doc_count, unread_doc_count }) => ({
+            doc_count: doc_count - 1,
+            unread_doc_count:
+              !mail.read && unread_doc_count
+                ? unread_doc_count - 1
+                : unread_doc_count
+          })
+        );
+      }, oldData);
+    });
+    // The unified cache is the list itself, whatever account the row came
+    // from; the per-account cache is the parked account's only in the
+    // single-account views.
+    new MailsCache(selectedAccount, selectedCategory, unified).set(
+      (oldData) => {
+        if (!oldData) return oldData;
+        const newData = oldData.filter((m) => !ids.has(m.id));
+        // Emptying the unified list means every account is empty here, not
+        // that the parked account left its bucket — never evict it.
+        if (!newData.length && !unified) removeAccountFromQueryData();
+        return newData;
+      }
+    );
+    // The other lists the rows were cached in: the other unified folders
+    // (Saved holds received and sent mail alike) and the per-account ones.
+    // Unified lists are not refetched on mount, so a row left there would
+    // stay until the next full refresh.
+    ids.forEach((id) => updateMailInCaches(queryClient, id, () => null));
+  };
+
+  // A row taken out of the list takes the reading pane beside it with it:
+  // the pane would go on showing, and acting on, a mail the list no longer
+  // has. Close it the way its Close button does.
+  const closeOpenMailIfRemoved = (ids: Set<string>) => {
+    if (!openMailId) return;
+    const openThread = queryClient.getQueryData<MailHeaderData[]>(
+      threadQueryUrl(openMailId)
+    );
+    const isRemoved =
+      ids.has(openMailId) || !!openThread?.some((m) => ids.has(m.id));
+    if (!isRemoved) return;
+    if (openedFromList(location.state)) navigate(-1);
+    else navigate("/", { replace: true });
+  };
+
+  const actions: ConversationActions = {
+    markRead: (rows) => {
+      if (!isOnline) return;
+      rows
+        .flatMap((row) => row.mails)
+        .filter((m) => !m.read)
+        .forEach((m) => {
+          trackMarkRead(m.id, requestMarkRead(m));
+          // No direct `m.read` edit: markReadInQueryData already copy-replaces the row with read: true.
+          markReadInQueryData(m);
+        });
+    },
+
+    trash: (rows) => {
+      if (!isOnline || !rows.length) return;
+      const mails = rows.flatMap((row) => row.mails);
+
+      // Snapshot the caches so Undo can put the rows back exactly where
+      // they were, in every list they left.
+      const before = snapshotCaches(queryClient);
+
+      removeFromList(mails);
+
+      // No confirm: the delete waits out the undo window instead, so a slip
+      // costs one tap on Undo rather than the mail.
+      mails.forEach((m) =>
+        scheduleDelete(m.id, () => {
+          requestDeleteMail(m).finally(() => {
+            queryClient.invalidateQueries(accountsCache.key);
+          });
+        })
+      );
+
+      showToast({
+        message: deletedMessage(rows, selectedCategory),
+        duration: UNDO_WINDOW_MS,
+        action: {
+          label: "Undo",
+          onClick: () => {
+            const cancelled = mails.map((m) => cancelDelete(m.id));
+            if (!cancelled.some(Boolean)) return;
+            restoreCaches(queryClient, before);
+          }
+        }
+      });
+    },
+
+    setSaved: (rows, save) => {
+      if (!isOnline) return;
+      rows.forEach((row) => {
+        if (row.saved === save) return;
+        const targets = save ? [row.latest] : row.mails.filter((m) => m.saved);
+        targets.forEach((m) => {
+          requestMarkSaved(m, save);
+          markSavedInQueryData(m, save);
+        });
+      });
+    },
+
+    toggleSpam: (rows) => {
+      if (!isOnline) return;
+      const spamTargets = rows
+        .flatMap((row) => row.mails)
+        .filter((m) => canMarkSpam(m, selectedCategory));
+      if (!spamTargets.length) return;
+
+      // In the spam view the action un-marks (Not Spam); everywhere else it
+      // marks as spam. Either way the mail leaves the current list.
+      const nextIsSpam = selectedCategory !== Category.SpamMails;
+
+      // Where the mail lands: the Spam view when marking, the All Mails view
+      // when un-marking. Refreshing it on navigation avoids a stale
+      // destination. In the unified view a conversation can span accounts,
+      // so each mail's destination is its own account's view.
+      const destUrls = new Set(
+        spamTargets.map((m) =>
+          getMailsQueryUrl(
+            resolveMailAccount(m),
+            nextIsSpam ? Category.SpamMails : Category.AllMails
+          )
+        )
+      );
+
+      Promise.all(spamTargets.map((m) => requestMarkSpam(m, nextIsSpam)))
+        .then((responses) => {
+          const failed = responses.find(({ status }) => status !== "success");
+          if (failed) throw new Error(failed.message);
+          // The mail moved buckets — refresh the destination list so it
+          // shows up fresh instead of relying on whatever was cached there.
+          destUrls.forEach((destUrl) => queryClient.invalidateQueries(destUrl));
+          // The unified folders as well. They are not refetched on mount, so
+          // an invalidated one that isn't on screen must refetch now or it
+          // would show the mail missing from Spam (or All) when opened.
+          queryClient.invalidateQueries({
+            predicate: ({ queryKey }) =>
+              typeof queryKey === "string" &&
+              queryKey.startsWith(UNIFIED_LIST_PREFIX),
+            refetchInactive: true
+          });
+        })
+        .catch(() => {
+          // The optimistic removal below already took the rows out of the
+          // view. If the server rejected the mark, re-fetch so they come
+          // back rather than silently vanishing.
+          queryClient.invalidateQueries(queryUrl);
+        })
+        .finally(() => {
+          // Spam is a MOVE between account buckets, not a delete. The
+          // optimistic update below only decrements the source bucket;
+          // rather than hand-maintain the destination's spam count (and
+          // create a spam account row when the account had none), reconcile
+          // the whole sidebar from the authoritative accounts payload. Also
+          // restores the source count if the mark failed. Cheap — accounts
+          // is one small response.
+          queryClient.invalidateQueries(accountsCache.key);
+        });
+
+      // Optimistically evict from the current view, like trash.
+      removeFromList(spamTargets);
     }
   };
 
@@ -922,13 +1237,14 @@ const RenderedMails = ({
     // Search shows the loaded result count; every folder shows the selected
     // account's count from the accounts buckets (null until they load, in
     // which case the header is the category name alone). The unified view
-    // sums unread across every account instead.
-    const viewName = unified ? "All accounts" : selectedCategory;
+    // sums the folder's count across every account instead; the title above
+    // already names the view, so the label names the folder.
+    const viewName = selectedCategory;
     const accountCount =
       selectedCategory === Category.Search
         ? null
         : unified
-          ? allAccountsCount(accountsQuery.data)
+          ? allAccountsCount(accountsQuery.data, selectedCategory)
           : accountCountForCategory(
               accountsQuery.data,
               selectedCategory,
@@ -940,30 +1256,63 @@ const RenderedMails = ({
         : accountCount
           ? `${viewName} · ${accountCount.count} ${accountCount.noun}`
           : viewName;
-    const listHeader = <ListHeader countLabel={countLabel} />;
+    const pagedKeys = pagedRows.map(rowKey);
+    const picked = selectedRows(pagedRows, pickedKeys);
 
-    const result = pagedRows.map((conversation) => {
+    const startSelecting = () => {
+      setOpenedKebab("");
+      setIsSelecting(true);
+    };
+    // A plain click flips the row; a shift-click gives every row from the
+    // last plain click to this one the state this row is taking.
+    const togglePicked = (index: number, extend: boolean) => {
+      const key = pagedKeys[index];
+      const anchor = lastPicked.current;
+      if (extend && anchor !== null && anchor < pagedKeys.length) {
+        setPickedKeys((keys) =>
+          selectRange(keys, pagedKeys, anchor, index, !keys.has(key))
+        );
+        return;
+      }
+      lastPicked.current = index;
+      setPickedKeys((keys) => toggleKey(keys, key));
+    };
+
+    const listHeader = isSelecting ? (
+      <BulkBar
+        rows={pagedRows}
+        picked={picked}
+        category={selectedCategory}
+        actions={actions}
+        onPickAll={() => setPickedKeys(new Set(pagedKeys))}
+        onPickNone={() => {
+          setPickedKeys(new Set());
+          lastPicked.current = null;
+        }}
+        onDone={stopSelecting}
+      />
+    ) : (
+      <ListHeader
+        countLabel={countLabel}
+        onSelect={pagedRows.length ? startSelecting : undefined}
+      />
+    );
+
+    const result = pagedRows.map((conversation, index) => {
       return (
         <RenderedMail
           key={conversation.latest.id}
           conversation={conversation}
           senders={conversationSenders(conversation, isSent)}
-          requestMarkRead={requestMarkRead}
-          markReadInQueryData={markReadInQueryData}
-          requestDeleteMail={requestDeleteMail}
-          requestMarkSpam={requestMarkSpam}
-          selectedAccount={selectedAccount}
-          accountsCache={accountsCache}
+          actions={actions}
           selectedCategory={selectedCategory}
-          removeAccountFromQueryData={removeAccountFromQueryData}
-          requestMarkSaved={requestMarkSaved}
-          markSavedInQueryData={markSavedInQueryData}
           openedKebab={openedKebab}
           setOpenedKebab={setOpenedKebab}
           density={density}
           isSent={isSent(conversation.latest)}
-          unified={unified}
-          accountsData={accountsQuery.data}
+          isSelecting={isSelecting}
+          isSelected={pickedKeys.has(rowKey(conversation))}
+          onToggleSelected={(extend) => togglePicked(index, extend)}
         />
       );
     });
@@ -977,7 +1326,7 @@ const RenderedMails = ({
       );
       return (
         <div className={containerClass + " empty"}>
-          {listHeader}
+          <ListHeader countLabel={countLabel} />
           {staleNotice}
           <p className="empty_state">{message}</p>
           {others.length ? (

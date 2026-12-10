@@ -1,22 +1,50 @@
-//! Discord alarms for server errors.
+//! Alarms for server errors.
 //!
-//! One POST to `DISCORD_ALARM_WEBHOOK` per alarm key per minute, so a burst
-//! from one source cannot flood the channel or starve another source.
+//! With `MONITOR_EVENTS_URL` and `MONITOR_EVENTS_TOKEN` set, every alarm is
+//! pushed to the monitor's event API, which keeps and counts it and posts it
+//! to Discord under its own cooldown; at most [`MAX_PUSHES`] pushes are in
+//! flight at once. An alarm the monitor did not take goes to
+//! `DISCORD_ALARM_WEBHOOK`, as every alarm does without the monitor: one POST
+//! per alarm key per minute, so a burst from one source cannot flood the
+//! channel or starve another source. A 503 (the monitor over its rate or its
+//! day cap for an event that notifies) is retried once like any 5xx, without
+//! waiting for its `Retry-After`, and then goes to the webhook. A 429 holds
+//! back events that do not notify: nothing is pushed until its `Retry-After`
+//! has passed, an event that does not notify is dropped, and one that does
+//! goes to the webhook. Every alarm here notifies, so none is dropped.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
-use serde_json::json;
+use reqwest::header::{CONTENT_TYPE, RETRY_AFTER};
+use reqwest::StatusCode;
+use serde_json::{json, Map, Value};
+use tokio::sync::Semaphore;
 
-use crate::{env, js};
+use crate::util::is_http_url;
+use crate::{env, js, logger};
 
 const COOLDOWN_MS: i64 = 60_000;
+/// How often a monitor that fails, or holds pushes back, is logged at most.
+const REPORT_EVERY_MS: i64 = 60_000;
+const MAX_PUSHES: usize = 32;
+const PUSH_TIMEOUT: Duration = Duration::from_secs(5);
+const RETRY_DELAY: Duration = Duration::from_secs(1);
+/// How long a 429 without a readable `Retry-After` holds pushes back, and
+/// the longest any 429 does: a day, the furthest the monitor's day cap asks.
+const DEFAULT_HOLD_S: u64 = 60;
+const MAX_HOLD_S: u64 = 86_400;
+/// What the monitor keeps of a detail and of a field's text, in UTF-16 units;
+/// cut here too, so a long one cannot push the body over its size limit.
+const DETAIL_MAX: usize = 4_000;
+const FIELD_TEXT_MAX: usize = 500;
 
-fn last_alarm_at() -> &'static Mutex<HashMap<String, i64>> {
-    static STATE: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
-    STATE.get_or_init(Default::default)
-}
+/// The longest a push to the monitor takes, its retry included, before the
+/// alarm goes to the webhook.
+pub const MONITOR_PUSH_LIMIT: Duration =
+    Duration::from_millis(2 * PUSH_TIMEOUT.as_millis() as u64 + RETRY_DELAY.as_millis() as u64);
 
 /// The HTTP client every outbound request of this process shares.
 pub fn http_client() -> &'static reqwest::Client {
@@ -29,39 +57,129 @@ pub fn http_client() -> &'static reqwest::Client {
     })
 }
 
-/// Sends one alarm and waits for the webhook to answer. `key` is the cooldown
-/// bucket; `None` uses the title. Never fails: a delivery problem is logged.
-pub async fn send_alarm(title: &str, detail: &str, key: Option<&str>) {
-    let units: Vec<u16> = detail.encode_utf16().collect();
-    send_alarm_utf16(title, &units, key).await;
+#[derive(Clone, Copy)]
+enum Severity {
+    Warning,
+    Error,
 }
 
-/// [`send_alarm`] for a detail given as UTF-16 code units: text that was cut
-/// the way JavaScript's `slice` cuts it, which can leave half a character at
-/// the end. The half travels as the `\udXXX` escape `JSON.stringify` writes.
-pub async fn send_alarm_utf16(title: &str, detail: &[u16], key: Option<&str>) {
-    let Some(webhook_url) = env::non_empty("DISCORD_ALARM_WEBHOOK") else {
-        return;
-    };
-
-    let key = key.unwrap_or(title).to_string();
-    let now = js::now_ms();
-    {
-        let mut last = last_alarm_at().lock().unwrap();
-        if now - last.get(&key).copied().unwrap_or(0) < COOLDOWN_MS {
-            return;
+impl Severity {
+    fn name(self) -> &'static str {
+        match self {
+            Severity::Warning => "warning",
+            Severity::Error => "error",
         }
-        last.insert(key, now);
+    }
+}
+
+/// The text under the webhook post's title, in UTF-16 code units: text cut
+/// the way JavaScript's `slice` cuts it can end in half a character, which
+/// travels as the `\udXXX` escape `JSON.stringify` writes.
+pub struct Description(Vec<u16>);
+
+impl From<&str> for Description {
+    fn from(text: &str) -> Description {
+        Description(text.encode_utf16().collect())
+    }
+}
+
+impl From<String> for Description {
+    fn from(text: String) -> Description {
+        Description::from(text.as_str())
+    }
+}
+
+impl From<Vec<u16>> for Description {
+    fn from(units: Vec<u16>) -> Description {
+        Description(units)
+    }
+}
+
+/// One alarm: an event for the monitor, and the post the webhook gets when
+/// the monitor does not take it.
+pub struct Alarm {
+    kind: &'static str,
+    severity: Severity,
+    title: String,
+    description: Vec<u16>,
+    key: Option<String>,
+    detail: Option<String>,
+    fields: Map<String, Value>,
+    /// Whether the monitor posts the event to Discord. Every alarm here does,
+    /// as each did when the webhook was the only way.
+    notify: bool,
+}
+
+impl Alarm {
+    /// `kind` is the event's stable name for the place that alarms
+    /// (`send.failed`); `title` heads both the event and the webhook post.
+    pub fn error(kind: &'static str, title: impl Into<String>, description: impl Into<Description>) -> Alarm {
+        Alarm::new(kind, Severity::Error, title.into(), description.into())
     }
 
-    let body = alarm_body(title, detail, now);
+    /// See [`Alarm::error`].
+    pub fn warning(kind: &'static str, title: impl Into<String>, description: impl Into<Description>) -> Alarm {
+        Alarm::new(kind, Severity::Warning, title.into(), description.into())
+    }
 
-    let request = http_client()
-        .post(webhook_url)
-        .header("Content-Type", "application/json")
-        .body(body);
-    if let Err(error) = request.send().await {
-        eprintln!("Failed to send Discord alarm: {error}");
+    fn new(kind: &'static str, severity: Severity, title: String, description: Description) -> Alarm {
+        let description = description.0;
+        Alarm { kind, severity, title, description, key: None, detail: None, fields: Map::new(), notify: true }
+    }
+
+    /// The cooldown bucket, on the webhook and at the monitor. The title by
+    /// default.
+    pub fn key(mut self, key: impl Into<String>) -> Alarm {
+        self.key = Some(key.into());
+        self
+    }
+
+    /// The event's text under its title.
+    pub fn detail(mut self, detail: impl Into<String>) -> Alarm {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    /// One of the event's fields: text, a number, a boolean, or `None` to
+    /// leave it out.
+    pub fn field(mut self, name: &'static str, value: impl Into<Value>) -> Alarm {
+        let value = match value.into() {
+            Value::Null => return self,
+            Value::String(text) => Value::String(js::utf16_truncate(&text, FIELD_TEXT_MAX)),
+            value => value,
+        };
+        self.fields.insert(name.to_string(), value);
+        self
+    }
+
+    fn cooldown_key(&self) -> &str {
+        self.key.as_deref().unwrap_or(&self.title)
+    }
+
+    fn event_body(&self, id: &str) -> String {
+        json!({
+            "id": id,
+            "kind": self.kind,
+            "severity": self.severity.name(),
+            "title": self.title,
+            "detail": self.detail.as_deref().map(|detail| js::utf16_truncate(detail, DETAIL_MAX)),
+            "key": self.cooldown_key(),
+            "fields": self.fields,
+            "notify": self.notify,
+        })
+        .to_string()
+    }
+
+    /// Sends the alarm and waits until the monitor took it or the webhook
+    /// answered. Never fails: a delivery problem is logged.
+    pub async fn send(self) {
+        shared_outbox().deliver(&Settings::from_env(), self).await;
+    }
+
+    /// Sends the alarm without waiting: the caller's work does not depend on
+    /// the delivery.
+    pub fn spawn(self) {
+        tokio::spawn(self.send());
     }
 }
 
@@ -77,17 +195,239 @@ fn alarm_body(title: &str, detail: &[u16], now_ms: i64) -> String {
     )
 }
 
-/// Sends an alarm without waiting for it: the caller's work does not depend
-/// on the delivery.
-pub fn spawn_alarm(title: impl Into<String>, detail: impl Into<String>) {
-    let (title, detail) = (title.into(), detail.into());
-    tokio::spawn(async move { send_alarm(&title, &detail, None).await });
+struct Monitor {
+    url: String,
+    token: String,
 }
 
-/// Like [`spawn_alarm`], with an explicit cooldown bucket.
-pub fn spawn_alarm_keyed(title: impl Into<String>, detail: impl Into<String>, key: impl Into<String>) {
-    let (title, detail, key) = (title.into(), detail.into(), key.into());
-    tokio::spawn(async move { send_alarm(&title, &detail, Some(&key)).await });
+impl Monitor {
+    /// The monitor when both of its settings are given: with either missing,
+    /// alarms go to the webhook alone.
+    fn of(url: Option<String>, token: Option<String>) -> Option<Monitor> {
+        Some(Monitor { url: url?, token: token? })
+    }
+}
+
+struct Settings {
+    webhook: Option<String>,
+    monitor: Option<Monitor>,
+}
+
+impl Settings {
+    fn from_env() -> Settings {
+        Settings {
+            webhook: env::non_empty("DISCORD_ALARM_WEBHOOK"),
+            monitor: Monitor::of(env::non_empty("MONITOR_EVENTS_URL"), env::non_empty("MONITOR_EVENTS_TOKEN")),
+        }
+    }
+}
+
+/// What became of a push.
+enum Pushed {
+    Taken,
+    /// Answered 429, or not sent while an earlier 429 holds pushes back.
+    HeldBack,
+    Failed(String),
+}
+
+/// One attempt's answer.
+enum Answer {
+    Taken,
+    TooMany { retry_after_s: u64 },
+    /// A network error, a timeout or a 5xx: worth one retry, made without
+    /// waiting for a 503's `Retry-After`, which can be hours.
+    Unavailable(String),
+    Refused(String),
+}
+
+/// Counts something worth a log line and says when one is due: the first
+/// time, then at most once per [`REPORT_EVERY_MS`].
+#[derive(Default)]
+struct Report {
+    count: AtomicU64,
+    reported_at: AtomicI64,
+}
+
+impl Report {
+    /// Counts one; `Some` with the count since the last report when one is due.
+    fn count(&self, now_ms: i64) -> Option<u64> {
+        self.count.fetch_add(1, Ordering::Relaxed);
+        let last = self.reported_at.load(Ordering::Relaxed);
+        if now_ms - last < REPORT_EVERY_MS {
+            return None;
+        }
+        self.reported_at.compare_exchange(last, now_ms, Ordering::Relaxed, Ordering::Relaxed).ok()?;
+        Some(self.count.swap(0, Ordering::Relaxed))
+    }
+}
+
+struct Outbox {
+    push_timeout: Duration,
+    retry_delay: Duration,
+    pushes: Semaphore,
+    held_back_until_ms: AtomicI64,
+    webhook_posted_at: Mutex<HashMap<String, i64>>,
+    failures: Report,
+    dropped: Report,
+}
+
+fn shared_outbox() -> &'static Outbox {
+    static OUTBOX: OnceLock<Outbox> = OnceLock::new();
+    OUTBOX.get_or_init(|| Outbox::new(PUSH_TIMEOUT, RETRY_DELAY, MAX_PUSHES))
+}
+
+impl Outbox {
+    fn new(push_timeout: Duration, retry_delay: Duration, max_pushes: usize) -> Outbox {
+        Outbox {
+            push_timeout,
+            retry_delay,
+            pushes: Semaphore::new(max_pushes),
+            held_back_until_ms: AtomicI64::new(0),
+            webhook_posted_at: Mutex::new(HashMap::new()),
+            failures: Report::default(),
+            dropped: Report::default(),
+        }
+    }
+
+    async fn deliver(&self, settings: &Settings, alarm: Alarm) {
+        if let Some(monitor) = &settings.monitor {
+            match self.push(monitor, &alarm).await {
+                Pushed::Taken => return,
+                Pushed::HeldBack if !alarm.notify => {
+                    self.report_dropped();
+                    return;
+                }
+                Pushed::HeldBack => {
+                    let until = js::iso_from_ms(self.held_back_until_ms.load(Ordering::Relaxed));
+                    self.report_failure(settings, &alarm, &format!("held back by a 429 until {until}"));
+                }
+                Pushed::Failed(reason) => {
+                    self.report_failure(settings, &alarm, &reason);
+                }
+            }
+        }
+        if let Some(webhook) = &settings.webhook {
+            self.post_to_webhook(webhook, &alarm).await;
+        }
+    }
+
+    async fn push(&self, monitor: &Monitor, alarm: &Alarm) -> Pushed {
+        if js::now_ms() < self.held_back_until_ms.load(Ordering::Relaxed) {
+            return Pushed::HeldBack;
+        }
+        if !is_http_url(&monitor.url) {
+            return Pushed::Failed("MONITOR_EVENTS_URL is not an http(s) URL".to_string());
+        }
+        let Ok(_permit) = self.pushes.try_acquire() else {
+            return Pushed::Failed("too many pushes in flight".to_string());
+        };
+        // The retry carries the same id, so the monitor keeps one copy should
+        // the first attempt have arrived after all.
+        let body = alarm.event_body(&uuid::Uuid::new_v4().to_string());
+        let mut answer = self.push_once(monitor, &body).await;
+        if matches!(answer, Answer::Unavailable(_)) {
+            tokio::time::sleep(self.retry_delay).await;
+            answer = self.push_once(monitor, &body).await;
+        }
+        match answer {
+            Answer::Taken => Pushed::Taken,
+            Answer::TooMany { retry_after_s } => {
+                let until = js::now_ms() + 1000 * retry_after_s.min(MAX_HOLD_S) as i64;
+                self.held_back_until_ms.fetch_max(until, Ordering::Relaxed);
+                Pushed::HeldBack
+            }
+            Answer::Unavailable(reason) | Answer::Refused(reason) => Pushed::Failed(reason),
+        }
+    }
+
+    async fn push_once(&self, monitor: &Monitor, body: &str) -> Answer {
+        let request = http_client()
+            .post(&monitor.url)
+            .bearer_auth(&monitor.token)
+            .header(CONTENT_TYPE, "application/json")
+            .timeout(self.push_timeout)
+            .body(body.to_string());
+        let response = match request.send().await {
+            Ok(response) => response,
+            Err(error) => return Answer::Unavailable(error_chain(&error)),
+        };
+        let status = response.status();
+        if status.is_success() {
+            return Answer::Taken;
+        }
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            let retry_after_s = response
+                .headers()
+                .get(RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.trim().parse().ok())
+                .unwrap_or(DEFAULT_HOLD_S);
+            return Answer::TooMany { retry_after_s };
+        }
+        let said = response.text().await.unwrap_or_default();
+        let reason = format!("answered {}: {}", status.as_u16(), js::utf16_truncate(js::trim(&said), 200));
+        if status.is_server_error() {
+            Answer::Unavailable(reason)
+        } else {
+            Answer::Refused(reason)
+        }
+    }
+
+    /// Logs a push the monitor did not take, saying where the alarm goes,
+    /// at most once per [`REPORT_EVERY_MS`]; returns the line when it logs one.
+    fn report_failure(&self, settings: &Settings, alarm: &Alarm, reason: &str) -> Option<&'static str> {
+        let failures = self.failures.count(js::now_ms())?;
+        let line = if settings.webhook.is_some() {
+            "Monitor push failed; the alarm goes to DISCORD_ALARM_WEBHOOK"
+        } else {
+            "Monitor push failed; with no DISCORD_ALARM_WEBHOOK set, the alarm is lost"
+        };
+        logger::warn(line, json!({ "reason": reason, "kind": alarm.kind, "failuresSinceLastReport": failures }));
+        Some(line)
+    }
+
+    fn report_dropped(&self) {
+        if let Some(dropped) = self.dropped.count(js::now_ms()) {
+            let until = js::iso_from_ms(self.held_back_until_ms.load(Ordering::Relaxed));
+            logger::warn(
+                "The monitor holds back events that do not notify; they are dropped until it takes them again",
+                json!({ "until": until, "droppedSinceLastReport": dropped }),
+            );
+        }
+    }
+
+    async fn post_to_webhook(&self, webhook_url: &str, alarm: &Alarm) {
+        let now = js::now_ms();
+        {
+            let mut posted_at = self.webhook_posted_at.lock().unwrap_or_else(PoisonError::into_inner);
+            let key = alarm.cooldown_key();
+            if now - posted_at.get(key).copied().unwrap_or(0) < COOLDOWN_MS {
+                return;
+            }
+            posted_at.insert(key.to_string(), now);
+        }
+
+        let request = http_client()
+            .post(webhook_url)
+            .header("Content-Type", "application/json")
+            .body(alarm_body(&alarm.title, &alarm.description, now));
+        if let Err(error) = request.send().await {
+            eprintln!("Failed to send Discord alarm: {error}");
+        }
+    }
+}
+
+/// The error with its causes, which say what went wrong (`Connection
+/// refused`, `operation timed out`).
+fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut cause = error.source();
+    while let Some(next) = cause {
+        text.push_str(": ");
+        text.push_str(&next.to_string());
+        cause = next.source();
+    }
+    text
 }
 
 /// Pages a panic: an "Uncaught Exception" alarm with the message and where it
@@ -107,8 +447,12 @@ pub fn install_panic_alarm() {
         let location = info.location().map(ToString::to_string).unwrap_or_default();
         crate::logger::error_with("Uncaught exception", json!({ "location": location }), &message);
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            let detail = format!("**Message:** {message}\n```\n{location}\n```");
-            runtime.spawn(async move { send_alarm("Uncaught Exception", &detail, None).await });
+            let description = format!("**Message:** {message}\n```\n{location}\n```");
+            let alarm =
+                Alarm::error("panic", "Uncaught Exception", description).detail(message).field("location", location);
+            // Only spawned: a lock taken or a request made here could wait on
+            // the very thread that panicked.
+            runtime.spawn(alarm.send());
         }
         default_hook(info);
     }));
@@ -116,6 +460,18 @@ pub fn install_panic_alarm() {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use bytes::Bytes;
+    use http_body_util::{BodyExt, Full};
+    use hyper::body::Incoming;
+    use hyper::service::service_fn;
+    use hyper::{Request, Response};
+    use hyper_util::rt::TokioIo;
+    use tokio::net::TcpListener;
+
     use super::*;
 
     #[test]
@@ -134,5 +490,438 @@ mod tests {
         let body = alarm_body("t", &detail, 0);
         let description = format!("\"{}\\ud83d\"", "x".repeat(3999));
         assert!(body.contains(&description), "{}", &body[body.len() - 80..]);
+    }
+
+    #[test]
+    fn the_event_carries_kind_severity_title_detail_key_and_fields() {
+        let alarm = Alarm::warning("mailgun.event", "Mailgun: complained", "**Event:** complained")
+            .key("mailgun-complained")
+            .detail("detail")
+            .field("recipient", "bob@example.test")
+            .field("count", 3)
+            .field("absent", None::<String>);
+        let event: Value = serde_json::from_str(&alarm.event_body("id-1")).unwrap();
+        assert_eq!(
+            event,
+            json!({
+                "id": "id-1",
+                "kind": "mailgun.event",
+                "severity": "warning",
+                "title": "Mailgun: complained",
+                "detail": "detail",
+                "key": "mailgun-complained",
+                "fields": { "recipient": "bob@example.test", "count": 3 },
+                "notify": true,
+            })
+        );
+    }
+
+    #[test]
+    fn the_event_key_is_the_title_by_default_and_long_text_is_cut() {
+        let alarm = Alarm::error("send.failed", "Mail Send Failed", "")
+            .detail(format!("{}😀tail", "d".repeat(3999)))
+            .field("list", "f".repeat(600));
+        let event: Value = serde_json::from_str(&alarm.event_body("id-1")).unwrap();
+        assert_eq!(event["key"], "Mail Send Failed");
+        assert_eq!(event["severity"], "error");
+        assert_eq!(event["detail"], "d".repeat(3999));
+        assert_eq!(event["fields"]["list"], "f".repeat(500));
+    }
+
+    #[test]
+    fn the_monitor_is_used_only_with_both_settings() {
+        let given = |value: &str| Some(value.to_string());
+        assert!(Monitor::of(given("http://monitor/events"), given("token")).is_some());
+        assert!(Monitor::of(given("http://monitor/events"), None).is_none());
+        assert!(Monitor::of(None, given("token")).is_none());
+        assert!(Monitor::of(None, None).is_none());
+    }
+
+    /// A request a stand-in received.
+    #[derive(Debug, Clone)]
+    struct Received {
+        method: String,
+        path: String,
+        authorization: Option<String>,
+        content_type: Option<String>,
+        body: String,
+    }
+
+    /// Statuses to answer with, each with its `Retry-After`.
+    type Script = VecDeque<(u16, Option<&'static str>)>;
+
+    /// A local HTTP server standing in for the monitor or the webhook: it
+    /// records every request and answers from its script, then with
+    /// `otherwise`.
+    struct StandIn {
+        url: String,
+        received: Arc<Mutex<Vec<Received>>>,
+        script: Arc<Mutex<Script>>,
+    }
+
+    impl StandIn {
+        async fn start(path: &str, otherwise: u16) -> StandIn {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}{path}", listener.local_addr().unwrap());
+            let received = Arc::new(Mutex::new(Vec::new()));
+            let script = Arc::new(Mutex::new(VecDeque::new()));
+            let (log, answers) = (Arc::clone(&received), Arc::clone(&script));
+            tokio::spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    let (log, answers) = (Arc::clone(&log), Arc::clone(&answers));
+                    let service = service_fn(move |request: Request<Incoming>| {
+                        let (log, answers) = (Arc::clone(&log), Arc::clone(&answers));
+                        async move {
+                            let header = |name: &str| {
+                                request.headers().get(name).map(|value| value.to_str().unwrap().to_string())
+                            };
+                            let (authorization, content_type) = (header("authorization"), header("content-type"));
+                            let (method, path) = (request.method().to_string(), request.uri().path().to_string());
+                            let bytes = request.into_body().collect().await?.to_bytes();
+                            let body = String::from_utf8(bytes.to_vec()).unwrap();
+                            log.lock().unwrap().push(Received { method, path, authorization, content_type, body });
+                            let next = answers.lock().unwrap().pop_front();
+                            let (status, retry_after) = next.unwrap_or((otherwise, None));
+                            let mut response = Response::builder().status(status);
+                            if let Some(seconds) = retry_after {
+                                response = response.header("Retry-After", seconds);
+                            }
+                            Ok::<_, hyper::Error>(response.body(Full::new(Bytes::from_static(b"{}"))).unwrap())
+                        }
+                    });
+                    let connection =
+                        hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(stream), service);
+                    tokio::spawn(connection);
+                }
+            });
+            StandIn { url, received, script }
+        }
+
+        fn answer(&self, status: u16, retry_after: Option<&'static str>) {
+            self.script.lock().unwrap().push_back((status, retry_after));
+        }
+
+        fn received(&self) -> Vec<Received> {
+            self.received.lock().unwrap().clone()
+        }
+
+        fn descriptions(&self) -> Vec<String> {
+            self.received()
+                .iter()
+                .map(|post| {
+                    let body: Value = serde_json::from_str(&post.body).unwrap();
+                    body["embeds"][0]["description"].as_str().unwrap().to_string()
+                })
+                .collect()
+        }
+    }
+
+    /// A listener that takes connections and never answers.
+    async fn silent_url() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/events", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                held.push(stream);
+            }
+        });
+        url
+    }
+
+    /// A port nothing listens on.
+    async fn closed_url() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/events", listener.local_addr().unwrap());
+        drop(listener);
+        url
+    }
+
+    const TOKEN: &str = "fake-token-12345";
+
+    fn quick_outbox() -> Outbox {
+        Outbox::new(Duration::from_millis(500), Duration::from_millis(50), MAX_PUSHES)
+    }
+
+    fn settings(monitor_url: &str, webhook: &StandIn) -> Settings {
+        Settings {
+            webhook: Some(webhook.url.clone()),
+            monitor: Some(Monitor { url: monitor_url.to_string(), token: TOKEN.to_string() }),
+        }
+    }
+
+    async fn monitor_and_webhook() -> (StandIn, StandIn) {
+        (StandIn::start("/events", 202).await, StandIn::start("/alarm", 204).await)
+    }
+
+    fn send_failed(error: &str) -> Alarm {
+        Alarm::error("send.failed", "Mail Send Failed", format!("**Error:** {error}")).detail(error)
+    }
+
+    fn event_of(request: &Received) -> Value {
+        serde_json::from_str(&request.body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_alarm_the_monitor_takes_is_pushed_as_an_event_and_not_posted_to_the_webhook() {
+        let (monitor, webhook) = monitor_and_webhook().await;
+        let alarm = Alarm::error("smtp.server_error", "SMTP Server Error", "**Port:** 25\n**Error:** Error: boom")
+            .detail("boom")
+            .field("port", 25);
+        quick_outbox().deliver(&settings(&monitor.url, &webhook), alarm).await;
+
+        let received = monitor.received();
+        assert_eq!(received.len(), 1);
+        let push = &received[0];
+        assert_eq!((push.method.as_str(), push.path.as_str()), ("POST", "/events"));
+        assert_eq!(push.authorization.as_deref(), Some("Bearer fake-token-12345"));
+        assert_eq!(push.content_type.as_deref(), Some("application/json"));
+        let mut event = event_of(push);
+        let id = event.as_object_mut().unwrap().remove("id").unwrap();
+        assert!(crate::util::is_uuid(id.as_str().unwrap()), "{id}");
+        assert_eq!(
+            event,
+            json!({
+                "kind": "smtp.server_error",
+                "severity": "error",
+                "title": "SMTP Server Error",
+                "detail": "boom",
+                "key": "SMTP Server Error",
+                "fields": { "port": 25 },
+                "notify": true,
+            })
+        );
+        assert!(webhook.received().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_monitor_falls_back_to_the_webhook() {
+        let webhook = StandIn::start("/alarm", 204).await;
+        quick_outbox().deliver(&settings(&closed_url().await, &webhook), send_failed("boom")).await;
+
+        let posts = webhook.received();
+        assert_eq!(posts.len(), 1);
+        let body: Value = serde_json::from_str(&posts[0].body).unwrap();
+        assert_eq!(body["embeds"][0]["title"], "🚨 Mail Server Error: Mail Send Failed");
+        assert_eq!(body["embeds"][0]["description"], "**Error:** boom");
+    }
+
+    #[tokio::test]
+    async fn a_monitor_refusal_falls_back_to_the_webhook_without_a_retry() {
+        for status in [400, 401, 404] {
+            let (monitor, webhook) = monitor_and_webhook().await;
+            monitor.answer(status, None);
+            quick_outbox().deliver(&settings(&monitor.url, &webhook), send_failed("boom")).await;
+            let seen = (status, monitor.received().len(), webhook.descriptions());
+            assert_eq!(seen, (status, 1, vec!["**Error:** boom".to_string()]));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_5xx_is_retried_once_with_the_same_id_then_falls_back() {
+        let (monitor, webhook) = monitor_and_webhook().await;
+        monitor.answer(500, None);
+        monitor.answer(500, None);
+        quick_outbox().deliver(&settings(&monitor.url, &webhook), send_failed("boom")).await;
+
+        let pushes = monitor.received();
+        assert_eq!(pushes.len(), 2);
+        assert_eq!(event_of(&pushes[0]), event_of(&pushes[1]));
+        assert_eq!(webhook.descriptions(), ["**Error:** boom"]);
+    }
+
+    #[tokio::test]
+    async fn a_503_is_retried_at_once_and_its_retry_after_holds_nothing_back() {
+        let (monitor, webhook) = monitor_and_webhook().await;
+        monitor.answer(503, Some("3600"));
+        monitor.answer(503, Some("3600"));
+        let outbox = quick_outbox();
+        let settings = settings(&monitor.url, &webhook);
+        outbox.deliver(&settings, send_failed("over the cap")).await;
+        outbox.deliver(&settings, send_failed("taken").key("taken")).await;
+
+        let details: Vec<Value> = monitor.received().iter().map(|push| event_of(push)["detail"].clone()).collect();
+        assert_eq!(details, [json!("over the cap"), json!("over the cap"), json!("taken")]);
+        assert_eq!(webhook.descriptions(), ["**Error:** over the cap"]);
+    }
+
+    #[tokio::test]
+    async fn a_retry_the_monitor_takes_is_not_posted_to_the_webhook() {
+        let (monitor, webhook) = monitor_and_webhook().await;
+        monitor.answer(503, None);
+        quick_outbox().deliver(&settings(&monitor.url, &webhook), send_failed("boom")).await;
+
+        assert_eq!(monitor.received().len(), 2);
+        assert!(webhook.received().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_monitor_that_does_not_answer_is_given_up_on_after_the_retry() {
+        let webhook = StandIn::start("/alarm", 204).await;
+        let outbox = Outbox::new(Duration::from_millis(300), Duration::from_millis(100), MAX_PUSHES);
+
+        let started = Instant::now();
+        outbox.deliver(&settings(&silent_url().await, &webhook), send_failed("boom")).await;
+        let elapsed = started.elapsed();
+        assert!(elapsed >= Duration::from_millis(700), "two timeouts and the delay: {elapsed:?}");
+        assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+        assert_eq!(webhook.descriptions(), ["**Error:** boom"]);
+    }
+
+    /// An alarm whose event does not notify, with a cooldown key of its own.
+    fn quiet(error: &str) -> Alarm {
+        let mut alarm = send_failed(error).key(error);
+        alarm.notify = false;
+        alarm
+    }
+
+    #[tokio::test]
+    async fn a_429_holds_pushes_back_for_its_retry_after_and_drops_only_what_does_not_notify() {
+        let (monitor, webhook) = monitor_and_webhook().await;
+        monitor.answer(429, Some("1"));
+        let outbox = quick_outbox();
+        let settings = settings(&monitor.url, &webhook);
+
+        let started = Instant::now();
+        outbox.deliver(&settings, quiet("refused")).await;
+        outbox.deliver(&settings, quiet("held back")).await;
+        outbox.deliver(&settings, send_failed("notifies")).await;
+        assert_eq!(monitor.received().len(), 1, "nothing is pushed while held back");
+        assert_eq!(webhook.descriptions(), ["**Error:** notifies"]);
+
+        tokio::time::sleep(Duration::from_millis(1100).saturating_sub(started.elapsed())).await;
+        outbox.deliver(&settings, quiet("after")).await;
+        let pushes = monitor.received();
+        assert_eq!(pushes.len(), 2);
+        let event = event_of(&pushes[1]);
+        assert_eq!((&event["detail"], &event["notify"]), (&json!("after"), &json!(false)));
+        assert_eq!(webhook.descriptions(), ["**Error:** notifies"]);
+    }
+
+    #[tokio::test]
+    async fn a_429_without_a_readable_retry_after_holds_a_minute_and_none_holds_past_a_day() {
+        for (retry_after, held_s) in [
+            (None, DEFAULT_HOLD_S),
+            (Some("Wed, 21 Oct 2026 07:28:00 GMT"), DEFAULT_HOLD_S),
+            (Some("99999999999999999999999"), DEFAULT_HOLD_S),
+            (Some("86401"), MAX_HOLD_S),
+            (Some("18446744073709551615"), MAX_HOLD_S),
+        ] {
+            let (monitor, webhook) = monitor_and_webhook().await;
+            monitor.answer(429, retry_after);
+            let outbox = quick_outbox();
+            let before = js::now_ms();
+            outbox.deliver(&settings(&monitor.url, &webhook), send_failed("boom")).await;
+            let after = js::now_ms();
+            let until = outbox.held_back_until_ms.load(Ordering::Relaxed);
+            let held = 1000 * held_s as i64;
+            assert!((before + held..=after + held).contains(&until), "{retry_after:?}: {}", until - before);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_monitor_url_that_is_not_http_falls_back_at_once_without_a_retry() {
+        let webhook = StandIn::start("/alarm", 204).await;
+        let outbox = Outbox::new(Duration::from_secs(10), Duration::from_secs(10), MAX_PUSHES);
+
+        let started = Instant::now();
+        for url in ["ftp://monitor.example/events", "monitor.example/events"] {
+            outbox.deliver(&settings(url, &webhook), send_failed(url).key(url)).await;
+        }
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        assert_eq!(
+            webhook.descriptions(),
+            ["**Error:** ftp://monitor.example/events", "**Error:** monitor.example/events"]
+        );
+    }
+
+    #[test]
+    fn a_failed_push_is_logged_once_a_minute_saying_where_the_alarm_goes() {
+        let outbox = quick_outbox();
+        let monitor = || Some(Monitor { url: "http://monitor/events".to_string(), token: TOKEN.to_string() });
+        let with_webhook = Settings { webhook: Some("http://webhook/alarm".to_string()), monitor: monitor() };
+        let without = Settings { webhook: None, monitor: monitor() };
+        let alarm = send_failed("boom");
+        assert_eq!(
+            outbox.report_failure(&with_webhook, &alarm, "answered 500"),
+            Some("Monitor push failed; the alarm goes to DISCORD_ALARM_WEBHOOK")
+        );
+        assert_eq!(outbox.report_failure(&without, &alarm, "answered 500"), None, "logged a minute ago");
+        assert_eq!(
+            quick_outbox().report_failure(&without, &alarm, "answered 500"),
+            Some("Monitor push failed; with no DISCORD_ALARM_WEBHOOK set, the alarm is lost")
+        );
+    }
+
+    #[test]
+    fn a_report_is_due_at_first_then_once_a_minute_with_the_count_since_the_last() {
+        let report = Report::default();
+        let start = 1_000_000_000_000;
+        assert_eq!(report.count(start), Some(1));
+        assert_eq!(report.count(start + 1), None);
+        assert_eq!(report.count(start + REPORT_EVERY_MS - 1), None);
+        assert_eq!(report.count(start + REPORT_EVERY_MS), Some(3));
+        assert_eq!(report.count(start + REPORT_EVERY_MS + 1), None);
+        assert_eq!(report.count(start + 2 * REPORT_EVERY_MS), Some(2));
+    }
+
+    #[tokio::test]
+    async fn a_429_to_an_alarm_that_notifies_goes_to_the_webhook() {
+        let (monitor, webhook) = monitor_and_webhook().await;
+        monitor.answer(429, Some("60"));
+        quick_outbox().deliver(&settings(&monitor.url, &webhook), send_failed("boom")).await;
+
+        assert_eq!(monitor.received().len(), 1);
+        assert_eq!(webhook.descriptions(), ["**Error:** boom"]);
+    }
+
+    #[tokio::test]
+    async fn the_webhook_fallback_keeps_one_post_per_key_a_minute() {
+        let (monitor, webhook) = monitor_and_webhook().await;
+        let outbox = quick_outbox();
+        let settings = settings(&monitor.url, &webhook);
+        for _ in 0..3 {
+            monitor.answer(404, None);
+        }
+        outbox.deliver(&settings, send_failed("first")).await;
+        outbox.deliver(&settings, send_failed("second")).await;
+        outbox.deliver(&settings, send_failed("other key").key("another")).await;
+
+        assert_eq!(monitor.received().len(), 3, "every alarm is pushed");
+        assert_eq!(webhook.descriptions(), ["**Error:** first", "**Error:** other key"]);
+    }
+
+    #[tokio::test]
+    async fn a_push_past_the_in_flight_bound_goes_to_the_webhook_at_once() {
+        let webhook = StandIn::start("/alarm", 204).await;
+        let outbox = Arc::new(Outbox::new(Duration::from_secs(10), Duration::from_millis(50), 1));
+        let settings = Arc::new(settings(&silent_url().await, &webhook));
+
+        let (first_outbox, first_settings) = (Arc::clone(&outbox), Arc::clone(&settings));
+        let first = tokio::spawn(async move { first_outbox.deliver(&first_settings, send_failed("stuck")).await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let started = Instant::now();
+        outbox.deliver(&settings, send_failed("second").key("second")).await;
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        assert_eq!(webhook.descriptions(), ["**Error:** second"]);
+        first.abort();
+    }
+
+    #[tokio::test]
+    async fn without_the_monitor_settings_the_webhook_gets_the_alarm_as_before() {
+        let webhook = StandIn::start("/alarm", 204).await;
+        let outbox = quick_outbox();
+        let settings = Settings { webhook: Some(webhook.url.clone()), monitor: None };
+        let description: Vec<u16> = "**Message:** half ".encode_utf16().chain([0xd83d]).collect();
+        outbox.deliver(&settings, Alarm::error("client.js_error", "Client JS Error", description.clone())).await;
+        outbox.deliver(&settings, Alarm::error("client.js_error", "Client JS Error", "again")).await;
+
+        let posts = webhook.received();
+        assert_eq!(posts.len(), 1, "one post per key a minute");
+        let (method, path, content_type) = (&posts[0].method, &posts[0].path, posts[0].content_type.as_deref());
+        assert_eq!((method.as_str(), path.as_str(), content_type), ("POST", "/alarm", Some("application/json")));
+        // A lone surrogate is no JSON serde_json reads, so the time is found as text.
+        let stamp = posts[0].body.split("\"timestamp\":\"").nth(1).and_then(|rest| rest.split('"').next()).unwrap();
+        assert_eq!(posts[0].body, alarm_body("Client JS Error", &description, js::date_parse(stamp).unwrap()));
     }
 }

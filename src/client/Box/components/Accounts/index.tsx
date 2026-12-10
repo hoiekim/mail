@@ -16,8 +16,6 @@ import {
   SettingsIcon,
   InboxIcon,
   FoldersIcon,
-  SortDownIcon,
-  SortUpIcon,
   FoldersSheet
 } from "./components";
 import { EmptyStarIcon, BanIcon } from "../Mails/components";
@@ -57,7 +55,6 @@ import {
   folderBadgeCounts
 } from "./accountList";
 import { useAnchoredSelectedAccount } from "./useAnchoredSelectedAccount";
-import { opensAccountsAfterFolderChange } from "./accountsMenu";
 import { sharedAccountKeys, withSharedAccounts } from "./sharedAccounts";
 
 import "./index.scss";
@@ -89,6 +86,42 @@ enum SortBy {
   Name = "Sort by Name"
 }
 
+/** The sort's short name, for the compact control: "Date", "Size", "Name". */
+const sortLabel = (sortBy: SortBy) => sortBy.replace("Sort by ", "");
+
+const ChevronDownIcon = () => (
+  <svg aria-hidden="true" viewBox="0 0 16 16" width="12" height="12">
+    <path
+      d="M3.5 6l4.5 4.5L12.5 6"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
+/** An arrow pointing up for ascending, down for descending. */
+const SortDirectionIcon = ({ ascending }: { ascending: boolean }) => (
+  <svg
+    aria-hidden="true"
+    viewBox="0 0 16 16"
+    width="16"
+    height="16"
+    style={ascending ? undefined : { transform: "rotate(180deg)" }}
+  >
+    <path
+      d="M8 13V3M4 7l4-4 4 4"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
 const Accounts = ({
   setPage
 }: {
@@ -108,7 +141,6 @@ const Accounts = ({
   const [accountFilter, setAccountFilter] = useState("");
 
   const {
-    viewSize,
     setUserInfo,
     selectedAccount,
     setSelectedAccount,
@@ -196,6 +228,11 @@ const Accounts = ({
   // folder tabs below and the narrow-nav sheet.
   const folderCounts = folderBadgeCounts(query.data);
 
+  // The list on screen spans every account: any folder with the flag on.
+  // Search keeps the flag parked but lists its own results.
+  const isAllAccountsView =
+    !!isAllAccounts && selectedCategory !== Category.Search;
+
   const touchStartHandler = () => setShowSortOptions(false);
 
   useAnchoredSelectedAccount(
@@ -230,8 +267,10 @@ const Accounts = ({
           </div>
         </div>
         <div className="accounts">
-          <div className="sort_box">
-            <div />
+          <div className="accounts_header">
+            <div className="accounts_title">
+              <h2>Accounts</h2>
+            </div>
           </div>
           <SkeletonAccount />
           <SkeletonAccount />
@@ -297,7 +336,8 @@ const Accounts = ({
         setIsAccountsOpen(false);
       };
 
-      const isSelected = selectedAccount === accountName;
+      // In the unified view the parked account is not the one on screen.
+      const isSelected = !isAllAccountsView && selectedAccount === accountName;
       const isShared = sharedKeys.has(accountName);
       const classes = ["tag", "cursor"];
       if (isSelected) classes.push("clicked");
@@ -404,28 +444,22 @@ const Accounts = ({
       setIsWriterOpen(false);
       setIsSettingsOpen(false);
 
-      // Folder navigation is per-account: switching folders leaves the
-      // unified view (the "All accounts" entry below is the way back in).
-      setIsAllAccounts(false);
+      // A folder opens across every account: the "All accounts" view of
+      // that folder. Picking an account below narrows it to that account.
+      setIsAllAccounts(true);
 
       // Leaving search restores the pre-search account (selectedAccount
       // currently holds the search term, so we can't read it here).
-      // Otherwise the selection is left alone: changing folders never
-      // changes the selected mailbox (design doc §8). A name no list holds
+      // Otherwise the parked selection is left alone: it is the account a
+      // pick of the column returns to (design doc §8). A name no list holds
       // is cleaned up by the anchor hook, not by re-anchoring here.
       if (selectedCategory === Category.Search && preSearchAccount.current) {
         setSelectedAccount(preSearchAccount.current);
       }
       setSelectedCategory(category);
-      // On a phone the account list is hidden behind the header, so moving
-      // to another folder opens it: picking the account is the next step.
-      setIsAccountsOpen(
-        opensAccountsAfterFolderChange(
-          viewSize.width,
-          selectedCategory,
-          category
-        )
-      );
+      // The folder is on screen across every account, so there is no
+      // account left to pick first: the menu closes.
+      setIsAccountsOpen(false);
     };
 
     // The "All accounts" entry (design doc §8, Phase 2 item 10): the unified
@@ -434,7 +468,7 @@ const Accounts = ({
     // folder exactly. Picking it is the menu's job done, like picking an
     // account: the panel closes rather than staying open for a next pick.
     const onClickAllAccounts = () => {
-      if (isAllAccounts && selectedCategory === Category.AllMails) {
+      if (isAllAccountsView) {
         setIsAccountsOpen(false);
         return;
       }
@@ -442,12 +476,17 @@ const Accounts = ({
       setIsSettingsOpen(false);
       // Leaving search restores the pre-search account into the parked
       // selection, like onClickCategory does — the unified view keeps it
-      // parked behind the flag.
+      // parked behind the flag — and lands on All Mails. Otherwise the
+      // folder stays: the same folder, across every account.
       if (selectedCategory === Category.Search && preSearchAccount.current) {
         setSelectedAccount(preSearchAccount.current);
       }
       setPage(1);
-      setSelectedCategory(Category.AllMails);
+      setSelectedCategory(
+        selectedCategory === Category.Search
+          ? Category.AllMails
+          : selectedCategory
+      );
       setIsAllAccounts(true);
       setIsAccountsOpen(false);
     };
@@ -522,7 +561,7 @@ const Accounts = ({
           onClick={onClickSortOption}
           onTouchStart={(e) => e.stopPropagation()}
         >
-          {e}
+          {sortLabel(e)}
         </button>
       );
     });
@@ -684,25 +723,65 @@ const Accounts = ({
         ) : null}
         <aside className="accounts" id="accounts-menu" aria-label="Accounts">
           <div className="accounts_header">
+            {/* The column's own top row, level with the main pane's header:
+             * its name and how the list below is sorted. */}
+            <div className="accounts_title">
+              <h2>Accounts</h2>
+              <div className="sort_box">
+                <button
+                  type="button"
+                  className="sort_current cursor"
+                  aria-haspopup="listbox"
+                  aria-expanded={showSortOptions}
+                  aria-label={`${sortBy} — change`}
+                  title="Sort accounts by"
+                  onClick={() => setShowSortOptions(!showSortOptions)}
+                >
+                  {sortLabel(sortBy)}
+                  <ChevronDownIcon />
+                </button>
+                <button
+                  type="button"
+                  className="sort_icon cursor"
+                  aria-label={
+                    sortAscending ? "Sort ascending" : "Sort descending"
+                  }
+                  title={
+                    sortAscending
+                      ? "Ascending — click for descending"
+                      : "Descending — click for ascending"
+                  }
+                  onClick={() => setSortAscending(!sortAscending)}
+                >
+                  <SortDirectionIcon ascending={sortAscending} />
+                </button>
+                {showSortOptions ? (
+                  <div
+                    className="sort_select"
+                    role="listbox"
+                    aria-label="Sort accounts by"
+                    onMouseLeave={() => setShowSortOptions(false)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") setShowSortOptions(false);
+                    }}
+                  >
+                    {sortOptionComponents}
+                  </div>
+                ) : null}
+              </div>
+            </div>
             {/* The unified "All accounts" entry (design doc §8, Phase 2 item
-             * 10): received mail across every alias, unread-then-recent.
-             * It sits in the sticky header — always at the top of the
+             * 10): the current folder across every account, and where
+             * every folder tap lands. It sits in the sticky header — always at the top of the
              * column, above the filter — and reuses the account row's shape
              * and unread badge. It is a view, not an account: picking it
              * never changes the selected account. */}
             <button
               type="button"
               className={
-                "tag cursor" +
-                (isAllAccounts && selectedCategory === Category.AllMails
-                  ? " clicked"
-                  : "")
+                "tag cursor" + (isAllAccountsView ? " clicked" : "")
               }
-              aria-current={
-                isAllAccounts && selectedCategory === Category.AllMails
-                  ? "true"
-                  : undefined
-              }
+              aria-current={isAllAccountsView ? "true" : undefined}
               title="All accounts"
               onClick={onClickAllAccounts}
             >
@@ -742,60 +821,6 @@ const Accounts = ({
                 </button>
               ) : null}
             </div>
-            <div className="sort_box">
-            {showSortOptions ? (
-              <></>
-            ) : (
-              <button
-                type="button"
-                className="sort_icon cursor"
-                aria-label={
-                  sortAscending ? "Sort ascending" : "Sort descending"
-                }
-                title={
-                  sortAscending
-                    ? "Ascending — click for descending"
-                    : "Descending — click for ascending"
-                }
-                onClick={() => setSortAscending(!sortAscending)}
-              >
-                <div>
-                  <SortDownIcon className={sortAscending ? "" : "highlight"} />
-                  <SortUpIcon className={sortAscending ? "highlight" : ""} />
-                </div>
-              </button>
-            )}
-            <div className="sort_text">
-              {showSortOptions ? (
-                <></>
-              ) : (
-                <button
-                  type="button"
-                  className="sort_current cursor"
-                  aria-haspopup="listbox"
-                  aria-expanded={false}
-                  onClick={() => setShowSortOptions(true)}
-                >
-                  {sortBy}
-                </button>
-              )}
-              {showSortOptions ? (
-                <div
-                  className="sort_select"
-                  role="listbox"
-                  aria-label="Sort accounts by"
-                  onMouseLeave={() => setShowSortOptions(false)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") setShowSortOptions(false);
-                  }}
-                >
-                  {sortOptionComponents}
-                </div>
-              ) : (
-                <></>
-              )}
-            </div>
-          </div>
           </div>
           <div className="tags_container">
             {accountComponents.length ? (

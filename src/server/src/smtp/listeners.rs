@@ -10,9 +10,10 @@ use serde_json::json;
 use super::registry::{register_smtp_server, unregister_smtp_server};
 use super::server::{create_smtp_server, SmtpServer, SmtpServerError};
 use super::types::{SharedSmtpHandler, SmtpServerOptions, SmtpTlsSource};
+use crate::alarm::Alarm;
 use crate::proxy_protocol::is_proxy_protocol_enabled;
 use crate::tls::{get_tls_credentials, TlsCredentials};
-use crate::{alarm, env, logger};
+use crate::{env, logger};
 
 pub const SMTP_MAX_CLIENTS: usize = 100;
 
@@ -156,7 +157,7 @@ fn report_server_error(port: u16, secure: bool, error: &SmtpServerError) {
             logger::warn_with(format!("SMTP Server({port}) Error"), context, error)
         }
         ServerErrorReport::Alarm { remote_address, detail } => {
-            let mut context = match remote_address {
+            let mut context = match &remote_address {
                 Some(address) => json!({ "remoteAddress": address }),
                 None => json!({}),
             };
@@ -164,7 +165,12 @@ fn report_server_error(port: u16, secure: bool, error: &SmtpServerError) {
                 context["serverName"] = json!(name);
             }
             logger::error_with(format!("SMTP Server({port}) Error"), context, error);
-            alarm::spawn_alarm("SMTP Server Error", detail);
+            Alarm::error("smtp.server_error", "SMTP Server Error", detail)
+                .detail(error.message.as_str())
+                .field("port", port)
+                .field("remote_address", remote_address)
+                .field("server_name", error.server_name.as_deref())
+                .spawn();
         }
     }
 }
@@ -225,13 +231,18 @@ pub async fn initialize_smtp(listeners: SmtpListeners) -> Result<Vec<SmtpServer>
                 "SMTP: SSL certificate files not readable — starting without TLS",
                 json!({ "cert": cert, "key": key }),
             );
-            alarm::spawn_alarm_keyed(
+            let problem = "SMTP is configured for TLS but cannot read its certificate, and is serving cleartext only.";
+            Alarm::error(
+                "tls.certificate_unreadable",
                 "TLS certificate not readable",
-                format!(
-                    "SMTP is configured for TLS but cannot read its certificate, and is serving cleartext only.\n**cert:** {cert}\n**key:** {key}"
-                ),
-                "tls-cert-unreadable-smtp",
-            );
+                format!("{problem}\n**cert:** {cert}\n**key:** {key}"),
+            )
+            .key("tls-cert-unreadable-smtp")
+            .detail(problem)
+            .field("protocol", "smtp")
+            .field("cert_path", cert.as_str())
+            .field("key_path", key.as_str())
+            .spawn();
             None
         }
         TlsCredentials::Unconfigured => {

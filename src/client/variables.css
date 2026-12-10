@@ -19,7 +19,12 @@
   --orange: #f86828; /* warnings, errors, saved stars, search highlights */
   --blue: #4a90d9; /* links, focus rings, primary buttons */
 
-  --headerHeight: 50px;
+  --headerHeight: 56px;
+  /* Where a mail row's text starts: the unread dot's gutter. The header
+   * title and the list header line up on it. */
+  --listInset: 28px;
+  /* The checkbox column select mode adds before that gutter. */
+  --selectGutter: 32px;
   --bottomBarHeight: 72px;
   --maxWidth: 950px;
 }

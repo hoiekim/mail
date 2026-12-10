@@ -58,9 +58,16 @@ pub struct ListCursor {
     pub id: String,
 }
 
-/// Paging and cursor options for the unified list.
+/// Which folder of the unified list a query reads, and its paging and
+/// cursor options. With no folder flag set it is received mail.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct UnifiedMailHeadersOptions {
+    /// Mail sent from one of the addresses.
+    pub sent: bool,
+    /// Saved mail sent to or from one of the addresses.
+    pub saved: bool,
+    /// Spam-flagged received mail only.
+    pub spam: bool,
     pub from: Option<i64>,
     pub size: Option<i64>,
     pub since: Option<String>,
@@ -374,10 +381,46 @@ pub fn build_delta_eviction_query(
     rows.columns(["mail_id"])
 }
 
+/// The addresses, as the address indexes hold them.
+fn fitted(addresses: &[String]) -> Expr {
+    list(addresses.iter().map(|address| val(fit_address(address))))
+}
+
 /// A mail belongs to the unified view when a recipient column names one of
 /// the user's receiving addresses.
 pub fn build_unified_address_condition(addresses: &[String]) -> Expr {
-    recipient_addresses().list_overlaps(list(addresses.iter().map(|address| val(fit_address(address)))))
+    recipient_addresses().list_overlaps(fitted(addresses))
+}
+
+/// The unified Sent list's condition: the sender is one of the addresses.
+pub fn build_unified_sender_condition(addresses: &[String]) -> Expr {
+    sender_addresses().list_overlaps(fitted(addresses))
+}
+
+/// The addresses a unified folder matches, as the per-account list's
+/// [`build_header_address_condition`]: the sender for Sent, either side for
+/// Saved, the recipients otherwise. Spam is received mail whatever else is
+/// asked, as its flags are.
+fn build_unified_folder_condition(options: &UnifiedMailHeadersOptions, addresses: &[String]) -> Expr {
+    let received = build_unified_address_condition(addresses);
+    if options.spam {
+        received
+    } else if options.saved && !options.sent {
+        build_unified_sender_condition(addresses).or(received)
+    } else if options.sent {
+        build_unified_sender_condition(addresses)
+    } else {
+        received
+    }
+}
+
+/// `rows` kept to the folder's flags, as the per-account list's.
+fn unified_folder_flags(rows: Query, options: &UnifiedMailHeadersOptions) -> Query {
+    match (options.saved, options.spam) {
+        (_, true) => rows.filter(col("is_spam").eq(true)).filter(col("sent").eq(false)),
+        (true, false) => rows.filter(col("saved").eq(true)).filter(col("is_spam").eq(false)),
+        (false, false) => rows.filter(col("is_spam").eq(false)),
+    }
 }
 
 /// The unified list: unread first, or newest first for a paged list.
@@ -400,10 +443,10 @@ pub fn build_unified_mail_headers_query(
         None => Query::table("mails").index(INDEX_MAILS_USER_DATE, newest_first(vec![mails.val("user_id", user_id)], after)),
     };
     let rows = rows
-        .filter(build_unified_address_condition(addresses))
+        .filter(build_unified_folder_condition(options, addresses))
         .filter(col("expunged").eq(false))
-        .filter(col("draft").eq(false))
-        .filter(col("is_spam").eq(false));
+        .filter(col("draft").eq(false));
+    let rows = unified_folder_flags(rows, options);
     let rows = if !options.newest_first {
         rows.order_by(col("read").asc()).order_by(col("date").desc())
     } else if options.since.is_some() {
@@ -426,11 +469,26 @@ pub fn build_unified_mail_header_id_page_query(
     build_unified_mail_headers_query(user_id, addresses, &options, Some(&["mail_id"])).select("cursor_date", cursor_date())
 }
 
-pub fn build_unified_delta_eviction_query(user_id: &str, addresses: &[String], since: &str) -> Query {
-    changed_since(user_id, since)
-        .filter(build_unified_address_condition(addresses))
-        .filter(col("expunged").eq(true).or(col("is_spam").eq(true)))
-        .columns(["mail_id"])
+/// What a unified folder's delta reports as gone: the folder's flags
+/// negated, so a row that left the folder is named whichever way it left —
+/// expunged, flagged spam (or no longer spam, for Spam) or, for Saved,
+/// unsaved.
+fn unified_eviction_condition(options: &UnifiedMailHeadersOptions) -> Expr {
+    let expunged = col("expunged").eq(true);
+    match (options.saved, options.spam) {
+        (_, true) => expunged.or(col("is_spam").eq(false)),
+        (true, false) => any([expunged, col("is_spam").eq(true), col("saved").eq(false)]),
+        (false, false) => expunged.or(col("is_spam").eq(true)),
+    }
+}
+
+/// The ids of the user's rows changed after `since` that the folder no longer
+/// lists. Not bound to the folder's addresses: a row leaving a folder can take
+/// its account out of the folder's list with it (an address whose only spam
+/// mail is marked Not spam is no longer a spam account), and a tombstone for a
+/// row the client never listed removes nothing.
+pub fn build_unified_delta_eviction_query(user_id: &str, options: &UnifiedMailHeadersOptions, since: &str) -> Query {
+    changed_since(user_id, since).filter(unified_eviction_condition(options)).columns(["mail_id"])
 }
 
 /// Full-text search through `mails_search`, best match first: the header
@@ -472,9 +530,8 @@ pub fn build_search_marks_query(user_id: &str, ids: &[String], search_term: &str
 
 /// `rows` seen once per distinct address of `expansion` (a mail counts once
 /// per address it names), kept to the addresses on `domain_filter`, grouped
-/// by address: `address`, `count`, `unread`, `saved_count` and `latest`,
-/// the newest mail's date, newest first.
-fn grouped_by_address(rows: Query, expansion: Expr, domain_filter: Option<&[String]>) -> Query {
+/// by address.
+fn by_address(rows: Query, expansion: Expr, domain_filter: Option<&[String]>) -> Query {
     let mut rows = rows.each("address", expansion).filter(col("address").is_not_null());
     if let Some(domains) = domain_filter {
         // Postgres compared `lower(<after the last @>)` with each name, so a
@@ -483,12 +540,39 @@ fn grouped_by_address(rows: Query, expansion: Expr, domain_filter: Option<&[Stri
         rows = rows.filter(any(names.map(|name| address_on(col("address"), name))));
     }
     rows.group_by([col("address")])
+}
+
+/// [`by_address`] with the counts: `address`, `count`, `unread`,
+/// `saved_count` and `latest`, the newest mail's date, newest first.
+fn grouped_by_address(rows: Query, expansion: Expr, domain_filter: Option<&[String]>) -> Query {
+    by_address(rows, expansion, domain_filter)
         .select("address", col("address"))
         .select("count", count())
         .select("unread", count().filter(col("read").eq(false)))
         .select("saved_count", count().filter(col("saved").eq(true)))
         .select("latest", max(col("date")))
         .order_by(max(col("date")).desc())
+}
+
+/// Which mails an account statement reads, and the addresses it reads them
+/// under, shared by the account stats and the account list so the two always
+/// name the same accounts.
+fn account_rows(user_id: &str, sent: bool, spam_only: bool, scope_domains: Option<&[String]>) -> (Query, Expr) {
+    let mails = schema::table("mails");
+    let mut rows = Query::table("mails")
+        .index(INDEX_MAILS_USER_DATE, KeyRange::eq([mails.val("user_id", user_id)]))
+        .filter(col("expunged").eq(false))
+        .filter(col("draft").eq(false));
+    rows = if spam_only {
+        rows.filter(col("is_spam").eq(true)).filter(col("sent").eq(false))
+    } else {
+        rows.filter(col("is_spam").eq(false))
+    };
+    if let Some(domains) = scope_domains {
+        rows = rows.filter(mail_in_domains(domains));
+    }
+    let expansion = if sent && !spam_only { sender_addresses() } else { recipient_addresses() };
+    (rows, expansion)
 }
 
 /// The accounts (addresses) a store holds mail for, with their counts.
@@ -504,21 +588,26 @@ pub fn build_account_stats_query(
     spam_only: bool,
     scope_domains: Option<&[String]>,
 ) -> Query {
-    let mails = schema::table("mails");
-    let mut rows = Query::table("mails")
-        .index(INDEX_MAILS_USER_DATE, KeyRange::eq([mails.val("user_id", user_id)]))
-        .filter(col("expunged").eq(false))
-        .filter(col("draft").eq(false));
-    rows = if spam_only {
-        rows.filter(col("is_spam").eq(true)).filter(col("sent").eq(false))
-    } else {
-        rows.filter(col("is_spam").eq(false))
-    };
-    if let Some(domains) = scope_domains {
-        rows = rows.filter(mail_in_domains(domains));
-    }
-    let expansion = if sent && !spam_only { sender_addresses() } else { recipient_addresses() };
+    let (rows, expansion) = account_rows(user_id, sent, spam_only, scope_domains);
     grouped_by_address(rows, expansion, domain_filter)
+}
+
+/// The addresses of [`build_account_stats_query`] (not the spam view), in
+/// its order, newest mail first, without the counts: `address` and
+/// `latest`. The account list IMAP derives its account folders from, read
+/// on every LIST and on every existence check that has no recent listing to
+/// go by.
+pub fn build_account_addresses_query(
+    user_id: &str,
+    sent: bool,
+    domain_filter: Option<&[String]>,
+    scope_domains: Option<&[String]>,
+) -> Query {
+    let (rows, expansion) = account_rows(user_id, sent, false, scope_domains);
+    by_address(rows, expansion, domain_filter)
+        .select("address", col("address"))
+        .select("latest", max(col("date")))
+        .order_by(max(col("date")).desc())
 }
 
 /// The received accounts of the mails matching `search_term`, as
@@ -601,5 +690,41 @@ mod tests {
         assert_eq!(build_header_address_condition(true, true, "a@x.test"), from);
         let received = build_header_address_condition(false, false, "a@x.test");
         assert_eq!(build_header_address_condition(false, true, "a@x.test"), from.or(received));
+    }
+
+    #[test]
+    fn each_unified_folder_reads_its_side() {
+        let addresses = vec!["a@x.test".to_string()];
+        let condition = |sent, saved, spam| {
+            let options = UnifiedMailHeadersOptions { sent, saved, spam, ..Default::default() };
+            build_unified_folder_condition(&options, &addresses)
+        };
+        let received = build_unified_address_condition(&addresses);
+        let sender = build_unified_sender_condition(&addresses);
+        assert_eq!(condition(false, false, false), received);
+        assert_eq!(condition(true, false, false), sender);
+        assert_eq!(condition(false, true, false), sender.clone().or(received.clone()));
+        // Sent wins over saved, as for one account; spam over both.
+        assert_eq!(condition(true, true, false), sender);
+        assert_eq!(condition(false, false, true), received);
+        assert_eq!(condition(true, true, true), received);
+    }
+
+    #[test]
+    fn spam_wins_over_the_other_unified_folder_flags() {
+        let addresses = vec!["a@x.test".to_string()];
+        let spam = UnifiedMailHeadersOptions { spam: true, ..Default::default() };
+        let every = UnifiedMailHeadersOptions { sent: true, saved: true, spam: true, ..Default::default() };
+        let list = |options: &UnifiedMailHeadersOptions| {
+            build_unified_mail_headers_query("u", &addresses, options, Some(&["mail_id"]))
+        };
+        assert_eq!(list(&every), list(&spam));
+        let eviction = |options: &UnifiedMailHeadersOptions| {
+            build_unified_delta_eviction_query("u", options, "2026-01-01T00:00:00Z")
+        };
+        assert_eq!(eviction(&every), eviction(&spam));
+        // Sent mail leaves its folder as received mail does.
+        let sent = UnifiedMailHeadersOptions { sent: true, ..Default::default() };
+        assert_eq!(eviction(&sent), eviction(&UnifiedMailHeadersOptions::default()));
     }
 }

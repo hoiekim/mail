@@ -637,7 +637,9 @@ describe("Closed writer does not block clicks", () => {
 });
 
 describe("Folder changes and the accounts menu", () => {
-  it("moving to another folder at 390px opens the accounts menu", async () => {
+  // The folder opens across every account, so there is no account to pick
+  // first: the menu stays closed on a phone too.
+  it("moving to another folder at 390px leaves it closed", async () => {
     const { accountsOpenCalls, clickRailItem, teardown } = await mountAccounts({
       width: 390,
       accountsOpen: false,
@@ -645,7 +647,7 @@ describe("Folder changes and the accounts menu", () => {
     });
     try {
       await clickRailItem("Spam");
-      expect(accountsOpenCalls).toEqual([true]);
+      expect(accountsOpenCalls).toEqual([false]);
     } finally {
       await teardown();
     }
@@ -691,10 +693,10 @@ describe("All accounts entry", () => {
       expect(entry).not.toBeNull();
       expect(entry!.textContent).toContain("All accounts");
       expect(entry!.querySelector(".count-badge")?.textContent).toBe("4");
-      // First child of the sticky header, above the filter box.
-      expect(
-        container.querySelector(".accounts_header")?.firstElementChild
-      ).toBe(entry);
+      // First entry of the sticky header: under the column's title row,
+      // above the filter box.
+      expect(entry!.previousElementSibling?.className).toBe("accounts_title");
+      expect(entry!.nextElementSibling?.className).toBe("filter_box");
     } finally {
       await teardown();
     }
@@ -759,11 +761,67 @@ describe("All accounts entry", () => {
     }
   });
 
-  it("switching folders leaves the unified view", async () => {
-    const mounted = await mountAccounts({ allAccounts: true });
+  it("a folder opens across all accounts, the account parked", async () => {
+    const mounted = await mountAccounts({
+      selectedAccount: "maple@example.com"
+    });
     try {
       await mounted.clickRailItem("Saved");
-      expect(mounted.allAccountsCalls).toContain(false);
+      expect(mounted.allAccountsCalls).toEqual([true]);
+      expect(mounted.categoryCalls).toEqual([Category.SavedMails]);
+      expect(mounted.selectedAccountCalls).toEqual([]);
+    } finally {
+      await mounted.teardown();
+    }
+  });
+
+  it("switching folders stays in the unified view", async () => {
+    const mounted = await mountAccounts({ allAccounts: true });
+    try {
+      await mounted.clickRailItem("Sent");
+      expect(mounted.allAccountsCalls).not.toContain(false);
+      expect(mounted.categoryCalls).toEqual([Category.SentMails]);
+    } finally {
+      await mounted.teardown();
+    }
+  });
+
+  it("is the selection in any folder, not the parked account", async () => {
+    const { container, teardown } = await mountAccounts({
+      allAccounts: true,
+      category: Category.SavedMails,
+      selectedAccount: "maple@example.com"
+    });
+    try {
+      const entry = container.querySelector(
+        ".accounts_header .tag"
+      ) as HTMLElement | null;
+      expect(entry!.getAttribute("aria-current")).toBe("true");
+      // The account rows render once the accounts query resolves.
+      const { act } = await import("react");
+      const mapleRow = () =>
+        Array.from(container.querySelectorAll(".tags_container .tag")).find(
+          (el) => el.textContent?.includes("maple")
+        );
+      for (let i = 0; i < 100 && !mapleRow(); i++) {
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 10));
+        });
+      }
+      expect(mapleRow()).not.toBeUndefined();
+      expect(mapleRow()!.classList.contains("clicked")).toBe(false);
+      expect(mapleRow()!.getAttribute("aria-current")).toBeNull();
+    } finally {
+      await teardown();
+    }
+  });
+
+  it("picking it keeps the current folder", async () => {
+    const mounted = await mountAccounts({ category: Category.SpamMails });
+    try {
+      await mounted.clickAllAccounts();
+      expect(mounted.allAccountsCalls).toEqual([true]);
+      expect(mounted.categoryCalls).toEqual([Category.SpamMails]);
     } finally {
       await mounted.teardown();
     }

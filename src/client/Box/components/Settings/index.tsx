@@ -112,9 +112,8 @@ const Settings = () => {
   const addresses = fromOptions(accountsQuery.data, domains, defaultFrom);
 
   return (
+    // The header above already titles the page "Settings".
     <section className="settings" aria-label="Settings">
-      <h2>Settings</h2>
-
       {userInfo ? (
         <div className="settings-group">
           <h3>Account</h3>

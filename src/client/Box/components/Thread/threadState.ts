@@ -5,10 +5,15 @@ import { restoreListPaging, snapshotListPaging } from "../Mails/listPages";
 
 export const threadQueryUrl = (mailId: string) => `/api/mails/thread/${mailId}`;
 
-/** Whether a react-query key belongs to a mail list (a folder or search). */
+/**
+ * Whether a react-query key belongs to a mail list: an account's folder, a
+ * folder across all accounts, or search.
+ */
 const isListKey = (key: unknown) =>
   typeof key === "string" &&
-  (key.startsWith("/api/mails/headers/") || key.startsWith("/api/mails/search/"));
+  (key.startsWith("/api/mails/headers/") ||
+    key.startsWith("/api/mails/unified") ||
+    key.startsWith("/api/mails/search/"));
 
 const isThreadKey = (key: unknown) =>
   typeof key === "string" && key.startsWith("/api/mails/thread/");

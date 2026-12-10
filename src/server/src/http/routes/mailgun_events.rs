@@ -12,7 +12,7 @@ use sha2::Sha256;
 use subtle::ConstantTimeEq;
 
 use super::route::{ApiResponse, Reply, Route};
-use crate::alarm::spawn_alarm_keyed;
+use crate::alarm::Alarm;
 use crate::http::rate_limit::{get_client_ip, mailgun_events_limiter};
 use crate::http::request::HttpRequest;
 use crate::js::{NonFinite, PathKey};
@@ -259,7 +259,14 @@ async fn post_mailgun_events(req: &mut HttpRequest) -> anyhow::Result<Reply> {
         line("Reason", reason.as_deref());
         line("Message-Id", message_id);
         // A cooldown per event type, so one type cannot drown out another.
-        spawn_alarm_keyed(format!("Mailgun: {event}"), detail.join("\n"), format!("mailgun-{event}"));
+        Alarm::warning("mailgun.event", format!("Mailgun: {event}"), detail.join("\n"))
+            .key(format!("mailgun-{event}"))
+            .field("event", event)
+            .field("recipient", recipient)
+            .field("mailgun_severity", severity)
+            .field("reason", reason.as_deref())
+            .field("message_id", message_id)
+            .spawn();
     }
 
     Ok(ApiResponse::success().into())

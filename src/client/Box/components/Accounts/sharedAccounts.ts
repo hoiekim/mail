@@ -24,3 +24,16 @@ export const sharedAccountKeys = (data: AccountsGetResponse | undefined): Set<st
       [...domain.received, ...domain.sent].map((account) => account.key)
     )
   );
+
+/**
+ * The payload with only the user's own accounts in `received` and `sent`: the
+ * ones the unified ("All accounts") lists read, which leave out the domains
+ * the user only views.
+ */
+export const withOwnAccounts = (data: AccountsGetResponse): AccountsGetResponse => {
+  const shared = sharedAccountKeys(data);
+  if (!shared.size) return data;
+  const own = (list: AccountsGetResponse["received"]) =>
+    list.filter((account) => !shared.has(account.key));
+  return { ...data, received: own(data.received), sent: own(data.sent) };
+};

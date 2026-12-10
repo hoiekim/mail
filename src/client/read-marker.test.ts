@@ -260,12 +260,13 @@ describe("opening a mail clears its unread dot without a refresh", () => {
 
 // Starring from All Mails splices the mail into the Saved cache — the
 // spliced row must carry the new saved value, and unstarring a mail the
-// Saved cache does not hold must not insert a row there at all. The mock
-// below is category-aware so the Saved list loads with only the saved mail
-// (mailTwo), the way a loaded first page would: mailThree is saved but
-// absent from that page.
+// Saved cache does not hold must not insert a row there at all. The folder
+// tabs open each folder across all accounts, so the cache is the unified
+// Saved list's. The mock below is category-aware so the Saved list loads
+// with only the saved mail (mailTwo), the way a loaded first page would:
+// mailThree is saved but absent from that page.
 describe("starring updates the Saved cache without a refetch", () => {
-  const savedUrl = "/api/mails/headers/maple@example.com?saved=1";
+  const savedUrl = "/api/mails/unified?saved=1";
 
   const installSavedMocks = () => {
     const markCalls: Array<{ url: string; body: unknown }> = [];
@@ -276,7 +277,10 @@ describe("starring updates the Saved cache without a refetch", () => {
         return { status: "success", body: accountsPayload.received };
       if (url.includes("?saved=1"))
         return { status: "success", body: { next_cursor: null, headers: [mailTwo] } };
-      if (url.startsWith("/api/mails/headers/"))
+      if (
+        url.startsWith("/api/mails/headers/") ||
+        url.startsWith("/api/mails/unified")
+      )
         return {
           status: "success",
           body: { next_cursor: null, headers: [mailOne, mailTwo, mailThree] }

@@ -12,6 +12,7 @@ import type { AccountsGetResponse, HeadersPageGetResponse } from "client/common"
 import { Category, call } from "client";
 import { queryClient } from "../../../lib/queryClient";
 import { withoutPendingDeletes } from "./pendingDeletes";
+import { withOwnAccounts } from "../Accounts/sharedAccounts";
 
 /** Mails asked for per request. */
 export const LIST_PAGE_SIZE = 100;
@@ -125,9 +126,9 @@ export const missingFromList = (
 };
 
 /**
- * The count the accounts payload gives for a list: received mail across every
- * account for the unified list, saved mail on either side for Saved, and the
- * account's sent or received count otherwise.
+ * The count the accounts payload gives for a list: saved mail on either side
+ * for Saved, and the sent, spam or received count otherwise — the account's,
+ * or summed over every account for the unified list.
  */
 export const listCountInAccounts = (
   accounts: AccountsGetResponse,
@@ -135,7 +136,27 @@ export const listCountInAccounts = (
   category: Category,
   allAccounts: boolean
 ): number => {
-  if (allAccounts) return accounts.received.reduce((acc, e) => acc + e.doc_count, 0);
+  if (allAccounts) {
+    // The unified lists read the user's own accounts, not the domains they
+    // view.
+    const own = withOwnAccounts(accounts);
+    type Counted = AccountsGetResponse["received"];
+    const sum = (list: Counted, key: "doc_count" | "saved_doc_count") =>
+      list.reduce((acc, e) => acc + e[key], 0);
+    switch (category) {
+      case Category.SavedMails:
+        return (
+          sum(own.received, "saved_doc_count") +
+          sum(own.sent, "saved_doc_count")
+        );
+      case Category.SentMails:
+        return sum(own.sent, "doc_count");
+      case Category.SpamMails:
+        return sum(own.spam, "doc_count");
+      default:
+        return sum(own.received, "doc_count");
+    }
+  }
   if (category === Category.SavedMails) {
     return (
       (accounts.received.find((e) => e.key === account)?.saved_doc_count || 0) +

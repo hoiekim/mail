@@ -11,6 +11,13 @@
   justify-content: center;
   align-items: center;
 
+  .title-inner {
+    display: flex;
+    justify-content: center;
+    min-width: 0;
+    max-width: 100%;
+  }
+
   h1 {
     display: flex;
     justify-content: center;
@@ -90,4 +97,40 @@
     text-align: center;
   }
 
+}
+
+/* In the mailbox the header heads the main pane only: the rail and the
+ * accounts column beside it run the full height with their own top rows
+ * (design doc §4). It is a grid row of the shell rather than a sticky bar,
+ * with the title centred over the main pane, not over the whole window.
+ * It takes the sidebar's panel colour, set off from the pane below by a
+ * divider, so the sidebar and the header frame the mail. */
+.shell > #title_bar {
+  position: relative;
+  z-index: auto;
+  width: auto;
+  min-width: 0;
+  padding: 0 0.5rem;
+  border-bottom: 1px solid var(--divider);
+  background-color: var(--panel);
+
+  .title-inner {
+    width: 100%;
+  }
+
+  h1 {
+    max-width: 100%;
+    font-size: 22px;
+    letter-spacing: -0.01em;
+  }
+
+  .header-unread-count {
+    min-width: 22px;
+    height: 22px;
+    padding: 0 7px;
+    border-radius: 11px;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 22px;
+  }
 }

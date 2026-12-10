@@ -3,6 +3,7 @@ import { MailHeaderData, AccountsGetResponse } from "client/common";
 import { call } from "client";
 import { queryClient } from "../../../lib/queryClient";
 import { Category } from "client";
+import { withSharedAccounts } from "../Accounts/sharedAccounts";
 import {
   LIST_PAGE_SIZE,
   fetchList,
@@ -191,7 +192,11 @@ describe("the count a list is measured against", () => {
       { key: "a@x.com", doc_count: 10, saved_doc_count: 2 },
       { key: "b@x.com", doc_count: 5, saved_doc_count: 0 }
     ],
-    sent: [{ key: "a@x.com", doc_count: 7, saved_doc_count: 1 }]
+    sent: [
+      { key: "a@x.com", doc_count: 7, saved_doc_count: 1 },
+      { key: "c@x.com", doc_count: 3, saved_doc_count: 4 }
+    ],
+    spam: [{ key: "s@x.com", doc_count: 6, saved_doc_count: 0 }]
   } as unknown as AccountsGetResponse;
 
   it("reads each list's count from the accounts payload", () => {
@@ -200,5 +205,31 @@ describe("the count a list is measured against", () => {
     expect(listCountInAccounts(accounts, "a@x.com", Category.SentMails, false)).toBe(7);
     expect(listCountInAccounts(accounts, "a@x.com", Category.SavedMails, false)).toBe(3);
     expect(listCountInAccounts(accounts, "c@x.com", Category.AllMails, false)).toBe(0);
+  });
+
+  it("sums the folder over every account for the unified list", () => {
+    const unified = (category: Category) =>
+      listCountInAccounts(accounts, "a@x.com", category, true);
+    expect(unified(Category.SentMails)).toBe(10);
+    expect(unified(Category.SpamMails)).toBe(6);
+    // Saved mail on either side: 2 + 0 received, 1 + 4 sent.
+    expect(unified(Category.SavedMails)).toBe(7);
+  });
+
+  it("leaves the domains the user only views out of the unified count", () => {
+    const viewed = { key: "v@viewed.com", doc_count: 50, saved_doc_count: 50 };
+    const withViewed = withSharedAccounts({
+      ...accounts,
+      shared: [
+        { domain: "viewed.com", owner: "o", received: [viewed], sent: [viewed] }
+      ]
+    } as unknown as AccountsGetResponse);
+    const unified = (category: Category) =>
+      listCountInAccounts(withViewed, "a@x.com", category, true);
+    expect(unified(Category.AllMails)).toBe(15);
+    expect(unified(Category.SentMails)).toBe(10);
+    expect(unified(Category.SavedMails)).toBe(7);
+    // One viewed account's own list still counts it.
+    expect(listCountInAccounts(withViewed, "v@viewed.com", Category.AllMails, false)).toBe(50);
   });
 });

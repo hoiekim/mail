@@ -36,13 +36,15 @@
 
   // Search box (design doc §9): top of the center column with the scope
   // label, a 24px input on --surface with no border, and a `.clear-button`.
+  // The input's own 10px padding sits in the dot gutter, so the label and
+  // the typed term start where the rows' text does.
   .search-box {
-    padding: 10px 10px 8px;
+    padding: 4px 10px 10px calc(var(--listInset) - 10px);
     border-bottom: 1px solid var(--divider);
 
     .search-scope {
       display: block;
-      margin-bottom: 6px;
+      margin: 0 0 6px 10px;
       font-size: 14px;
       color: var(--textDim);
     }
@@ -69,29 +71,160 @@
     }
   }
 
-  // List header (design doc §5): folder + selected account's count. Not
-  // sticky — a sticky row would fight the curtain/overlay stacking in this
-  // column.
+  // List header (design doc §5): folder + selected account's count, and the
+  // Select button. Not sticky — a sticky row would fight the curtain/overlay
+  // stacking in this column; select mode's bar below is the exception.
   .list-header {
-    padding: 10px 10px 8px;
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 44px;
+    padding: 4px 6px 4px var(--listInset);
     border-bottom: 1px solid var(--divider);
 
     .list-header-count {
+      flex: 1;
+      min-width: 0;
       font-size: 14px;
       color: var(--textDim);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
+
+    .list-header-button {
+      flex-shrink: 0;
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 8px;
+      background: none;
+      color: var(--blue);
+      font: inherit;
+      font-size: 14px;
+      font-weight: 600;
+
+      &:not(:disabled):hover {
+        background-color: var(--surface);
+      }
+
+      &:focus-visible {
+        outline: 2px solid var(--blue);
+        outline-offset: -2px;
+      }
+    }
+  }
+
+  /* Select mode's bar takes the list header's place and stays at the top of
+   * the column while the list scrolls under it (z-index under the center
+   * curtain's 12, so overlays still cover it). The negative top cancels the
+   * column's top padding, so it pins flush under the header. */
+  .bulk-bar {
+    position: sticky;
+    top: calc(-1 * var(--paneTop));
+    z-index: 6;
+    padding-left: calc(var(--listInset) + var(--selectGutter));
+    background-color: var(--bg);
+
+    .list-header-count {
+      color: var(--textBright);
+      font-weight: 600;
+    }
+
+    .bulk-actions {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+    }
+
+    .bulk-action {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 34px;
+      padding: 0 10px;
+      border: none;
+      border-radius: 8px;
+      background: none;
+      color: var(--textBright);
+      font: inherit;
+      font-size: 14px;
+      white-space: nowrap;
+
+      svg {
+        flex-shrink: 0;
+        width: 16px;
+        height: 16px;
+      }
+
+      .star {
+        color: var(--orange);
+      }
+
+      &:not(:disabled):hover {
+        background-color: var(--surface);
+      }
+
+      &:focus-visible {
+        outline: 2px solid var(--blue);
+        outline-offset: -2px;
+      }
+
+      &:disabled {
+        border: none;
+        background: none;
+        color: var(--textDim);
+        opacity: 0.45;
+        cursor: default;
+      }
+    }
+  }
+
+  /* A phone has room for the actions' icons only; each keeps its label as
+   * its accessible name and tooltip. */
+  @media (max-width: 750px) {
+    .bulk-bar {
+      gap: 4px;
+
+      .bulk-action {
+        width: 40px;
+        height: 40px;
+        justify-content: center;
+        padding: 0;
+
+        svg {
+          width: 18px;
+          height: 18px;
+        }
+      }
+
+      .bulk-action-label {
+        display: none;
+      }
+    }
+  }
+
+  /* The checkbox column select mode adds at each row's left edge, and the
+   * bar's select-all box above it. */
+  .row-select {
+    position: absolute;
+    left: 12px;
+    top: 50%;
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    transform: translateY(-50%);
+    accent-color: var(--blue);
+    cursor: pointer;
   }
 
   .empty_state {
-    padding: 0 10px;
+    padding: 0 var(--listInset);
   }
 
   /* An empty folder lists the accounts that do have mail in it. */
   .empty_state_others {
-    padding: 0 10px;
+    padding: 0 var(--listInset);
     color: var(--textDim);
     font-size: 14px;
 
@@ -145,10 +278,13 @@
   // Rows, not cards (design doc §5, budget TransactionRow pattern):
   // transparent rows separated by dividers, no card background, border, or
   // shadow. The red left border is gone — unread state is the dot + bold.
+  // The dot hangs in a gutter left of the text, so sender, subject and
+  // snippet start at the same x on every row, read or not.
   .mailcard {
+    --rowPadY: 12px;
     position: relative;
     margin: 0;
-    padding: 12px 10px;
+    padding: var(--rowPadY) 10px var(--rowPadY) var(--listInset);
     background-color: transparent;
     border: none;
     border-bottom: 1px solid var(--divider);
@@ -169,6 +305,7 @@
       // up to three 30px icons (summary, saved star, kebab) at the row's
       // top-right — without it the date would sit under the icons.
       .mailcard-line1 {
+        position: relative;
         display: flex;
         align-items: center;
         gap: 6px;
@@ -176,10 +313,14 @@
         font-size: 16px;
         line-height: 1.3;
 
+        /* Centred in the row's left gutter, level with the sender. */
         .unread-dot {
-          flex-shrink: 0;
+          position: absolute;
+          left: calc((var(--listInset) + 8px) / -2);
+          top: 50%;
           width: 8px;
           height: 8px;
+          margin-top: -4px;
           border-radius: 50%;
           background-color: var(--red);
         }
@@ -325,12 +466,15 @@
       }
     }
 
+    /* Level with the first line: the 40px box is centred on the sender's
+     * 20.8px line, whatever the row's padding. */
     .actionBox {
       position: absolute;
       display: flex;
+      align-items: center;
       justify-content: center;
       right: 0.5rem;
-      top: 0;
+      top: calc(var(--rowPadY) - 9.6px);
       width: auto;
       height: 40px;
 
@@ -341,7 +485,6 @@
         align-items: center;
         gap: 2px;
         height: 40px;
-        margin-top: 4px;
         padding: 0 6px;
         border-radius: 8px;
         background-color: var(--surfaceRaised);
@@ -500,9 +643,44 @@
     }
   }
 
+  // The conversation open in the reading pane beside the list: raised, with
+  // an accent on its leading edge.
+  .mailcard.open,
+  .mailcard.open:not(.skeleton):hover {
+    background-color: var(--surfaceRaised);
+    box-shadow: inset 3px 0 0 var(--blue);
+  }
+
   // Compact density (design doc §5): tighter rows; the snippet is hidden by
   // the component (density prop), so only the padding changes here.
   &.compact .mailcard {
-    padding: 8px 10px;
+    --rowPadY: 8px;
+  }
+
+  // Select mode: each row's checkbox sits in a column before the dot's
+  // gutter, a picked row is tinted, and a click picks instead of opening —
+  // so a shift-click run doesn't also select the rows' text.
+  &.selecting .mailcard {
+    padding-left: calc(var(--listInset) + var(--selectGutter));
+    user-select: none;
+
+    &.selected {
+      background-color: color-mix(in srgb, var(--blue) 14%, transparent);
+    }
+
+    &.selected:hover {
+      background-color: color-mix(in srgb, var(--blue) 22%, transparent);
+    }
+
+    .saved-mark {
+      width: 34px;
+      height: 34px;
+      color: var(--orange);
+
+      svg {
+        width: 18px;
+        height: 18px;
+      }
+    }
   }
 }
