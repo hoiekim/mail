@@ -46,15 +46,31 @@ For detailed instruction, please keep reading this document.
 
 ## 2. Setup DNS Records
 
-Make sure your domain's MX record points to the server you're running Mail. In order to setup your MX record, check your DNS settings in your domain's provider.
+Point your domain's mail at the server you're running Mail on, in the DNS
+settings at your domain's provider. Every account receives mail at its own
+name under the domain, `<username>.<EMAIL_DOMAIN>`, so the domain needs a
+wildcard MX record beside its own.
 
-- Exmaple (assuming your domain name is `domain.com` and your server ip is `0.0.0.0`):
-  |Type|Name|Key|Meaning|
-  |----|----|---|-------|
-  |A|mail|0.0.0.0|It points request for `mail.domain.com` to `0.0.0.0`|
-  |MX|@|mail.domain.com|It points emails sent to `*@domain.com` and `*@*.domain.com` to `mail.domain.com`|
+- Example (assuming `EMAIL_DOMAIN` is `domain.com` and your server's IP is `0.0.0.0`):
+  |Type|Name|Value|Meaning|
+  |----|----|-----|-------|
+  |A|mail|0.0.0.0|It points requests for `mail.domain.com` to `0.0.0.0`|
+  |MX|@|mail.domain.com|It points mail sent to `*@domain.com` to `mail.domain.com`|
+  |MX|*|mail.domain.com|It points mail sent to `*@<name>.domain.com`, such as alice's `*@alice.domain.com`, to `mail.domain.com`|
 
-In the example above, `A` record is pointing `mail.domain.com` to `0.0.0.0` and `MX` record is pointing emails to `mail.domain.com`. When some email is sent to `something@domain.com`, it will look up `domain.com`'s `MX` record and send the email data to where it points to. So it will be eventually delivered to `0.0.0.0`
+  Give both MX records the same priority, such as `10`.
+
+When some mail is sent to `something@domain.com`, the sending server looks up
+`domain.com`'s `MX` record and delivers to the host it names,
+`mail.domain.com`, which the `A` record resolves to `0.0.0.0`. An MX record
+answers for its own name only: for `something@alice.domain.com` the sender
+looks up `alice.domain.com`, which only the wildcard `*` record answers.
+Without it, mail to the accounts' own addresses bounces.
+
+A wildcard doesn't answer for a name that has records of its own, such as
+`mail` above: an account with a name like that needs an MX record of its own.
+Where a DNS provider offers no wildcard records, add one MX record per account
+(`alice`, `bob`, …) instead.
 
 ## 3. Setup Mailgun
 
