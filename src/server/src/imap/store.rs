@@ -394,19 +394,19 @@ pub fn simplify_criterion(criterion: &SearchCriterion) -> SimplifiedCriterion {
 // Accounts
 // ---------------------------------------------------------------------------
 
-/// The statement behind the account list: the HTTP repository's, for the
-/// received and sent sides (never the spam view).
-fn build_account_stats_query(
+/// The statement behind the account list: the HTTP repository's account
+/// addresses, which name the accounts its account stats do, for the received
+/// and sent sides (never the spam view).
+fn build_account_list_query(
     user_id: &str,
     sent: bool,
     domain_filter: &[String],
     scope_domains: Option<&[String]>,
 ) -> PreparedQuery {
-    crate::postgres::repositories::mails::http_query::build_account_stats_query(
+    crate::postgres::repositories::mails::http_query::build_account_addresses_query(
         user_id,
         sent,
         Some(domain_filter),
-        false,
         scope_domains,
     )
 }
@@ -419,7 +419,7 @@ async fn get_account_addresses(
     domain_filter: &[String],
     scope_domains: Option<&[String]>,
 ) -> Vec<String> {
-    match run_query(&build_account_stats_query(user_id, sent, domain_filter, scope_domains)).await {
+    match run_query(&build_account_list_query(user_id, sent, domain_filter, scope_domains)).await {
         Ok(result) => result
             .rows
             .iter()

@@ -378,19 +378,27 @@ pub fn build_search_mails_query(user_id: &str, search_term: &str) -> PreparedQue
     }
 }
 
-/// The accounts (addresses) a store holds mail for, with their counts.
-///
-/// `domain_filter` keeps the addresses on those domains, so the external
-/// correspondents a mail names are not listed as accounts. `scope_domains`
-/// keeps only the mail of those domains, for a viewer reading one domain of
-/// the owner's.
-pub fn build_account_stats_query(
+/// Which mails and addresses an account statement reads, shared by the
+/// account stats and the account list so the two always name the same
+/// accounts: the address expansion, the row conditions, the domain condition
+/// on `address`, and the values they bind (`$1` the user, then the domain
+/// filter, then the scope).
+struct AccountRows {
+    address_expansion: &'static str,
+    address_not_null: &'static str,
+    spam_condition: &'static str,
+    scope_condition: String,
+    domain_condition: String,
+    values: Vec<Param>,
+}
+
+fn account_rows(
     user_id: &str,
     sent: bool,
     domain_filter: Option<&[String]>,
     spam_only: bool,
     scope_domains: Option<&[String]>,
-) -> PreparedQuery {
+) -> AccountRows {
     let use_sent_expansion = sent && !spam_only;
     let address_expansion = if use_sent_expansion {
         "jsonb_array_elements(from_address)->>'address' as address"
@@ -414,6 +422,24 @@ pub fn build_account_stats_query(
         }
         None => String::new(),
     };
+    AccountRows { address_expansion, address_not_null, spam_condition, scope_condition, domain_condition, values }
+}
+
+/// The accounts (addresses) a store holds mail for, with their counts.
+///
+/// `domain_filter` keeps the addresses on those domains, so the external
+/// correspondents a mail names are not listed as accounts. `scope_domains`
+/// keeps only the mail of those domains, for a viewer reading one domain of
+/// the owner's.
+pub fn build_account_stats_query(
+    user_id: &str,
+    sent: bool,
+    domain_filter: Option<&[String]>,
+    spam_only: bool,
+    scope_domains: Option<&[String]>,
+) -> PreparedQuery {
+    let AccountRows { address_expansion, address_not_null, spam_condition, scope_condition, domain_condition, values } =
+        account_rows(user_id, sent, domain_filter, spam_only, scope_domains);
     let sql = format!(
         "
       WITH expanded_mails AS (
@@ -438,6 +464,52 @@ pub fn build_account_stats_query(
       WHERE address IS NOT NULL
       {domain_condition}
       GROUP BY address
+      ORDER BY latest DESC
+    "
+    );
+    PreparedQuery { sql, values }
+}
+
+/// The addresses of [`build_account_stats_query`] (not the spam view), in
+/// its order, newest mail first, without the counts: the account list IMAP
+/// derives its account folders from, read on every LIST and on every
+/// existence check that has no recent listing to go by.
+///
+/// The same rows and addresses, read for less. Without counts there is no
+/// mail to tell apart, so the expanded rows are grouped as they come. The
+/// domain is then checked once per address rather than once per mail that
+/// names it; `MATERIALIZED` keeps the planner from pushing that check back
+/// below the grouping.
+pub fn build_account_addresses_query(
+    user_id: &str,
+    sent: bool,
+    domain_filter: Option<&[String]>,
+    scope_domains: Option<&[String]>,
+) -> PreparedQuery {
+    let AccountRows { address_expansion, address_not_null, spam_condition, scope_condition, domain_condition, values } =
+        account_rows(user_id, sent, domain_filter, false, scope_domains);
+    let sql = format!(
+        "
+      WITH latest_by_address AS MATERIALIZED (
+        SELECT address, MAX(date) as latest
+        FROM (
+          SELECT
+            date,
+            {address_expansion}
+          FROM mails
+          WHERE user_id = $1
+            AND expunged = FALSE
+            AND draft = FALSE
+            {spam_condition}
+            AND {address_not_null}
+            {scope_condition}
+        ) AS expanded_mails
+        GROUP BY address
+      )
+      SELECT address, latest
+      FROM latest_by_address
+      WHERE address IS NOT NULL
+      {domain_condition}
       ORDER BY latest DESC
     "
     );
@@ -628,6 +700,34 @@ mod tests {
         let search = build_search_account_stats_query("u", "term", Some(&own));
         assert!(search.sql.contains("= ANY($3::text[])"));
         assert_eq!(search.values.len(), 3);
+    }
+
+    #[test]
+    fn the_account_addresses_bind_as_the_account_stats_do() {
+        let own = vec!["bob.mail.test".to_string(), "example.org".to_string()];
+        let shared = vec!["example.org".to_string()];
+        for sent in [false, true] {
+            for scope in [None, Some(shared.as_slice())] {
+                let stats = build_account_stats_query("u", sent, Some(&own), false, scope);
+                let list = build_account_addresses_query("u", sent, Some(&own), scope);
+                assert_eq!(list.values, stats.values, "sent {sent}, scope {scope:?}");
+            }
+        }
+        let list = build_account_addresses_query("u", true, Some(&own), Some(&shared));
+        assert!(list.sql.contains("jsonb_array_elements(from_address)->>'address' as address"));
+        assert!(list.sql.contains("AND is_spam = FALSE"));
+        assert!(!list.sql.contains("COUNT("));
+        // The rows are scoped below the grouping, the addresses filtered by
+        // domain above it, and the grouping is kept apart from that filter.
+        let grouped = list.sql.find("GROUP BY address").unwrap();
+        assert!(list.sql.contains("WITH latest_by_address AS MATERIALIZED ("));
+        assert!(list.sql.find("= ANY($3::text[])").unwrap() < grouped);
+        assert!(list.sql.find("AND lower(regexp_replace(address, '^.*@', '')) = ANY($2::text[])").unwrap() > grouped);
+        assert!(list.sql.trim_end().ends_with("ORDER BY latest DESC"));
+        let received = build_account_addresses_query("u", false, None, None);
+        assert!(received.sql.contains("COALESCE(envelope_to, '[]'::jsonb)"));
+        assert!(!received.sql.contains("regexp_replace"));
+        assert_eq!(received.values.len(), 1);
     }
 
     #[test]

@@ -298,7 +298,7 @@ pub fn account_to_box(account_name: &str) -> String {
 }
 ```
 
-Only accounts with existing mail appear in `LIST` output — `list_mailboxes()` in `store.rs` queries the account stats and adds sub-folders only for addresses with data.
+Only accounts with existing mail appear in `LIST` output — `list_mailboxes()` in `store.rs` queries the account addresses (`build_account_addresses_query`: the addresses the account stats name, without their counts) and adds sub-folders only for addresses with data.
 
 **NAMESPACE advertisement** — the server responds per RFC 2342 with a single personal namespace using `/` as delimiter and empty prefix:
 

@@ -519,8 +519,11 @@ fn parsed_search_keys_simplify_as_recorded() {
     }
 }
 
+/// The HTTP repository's account stats. The account list the store reads
+/// names the same accounts without the counts; its statement is pinned by the
+/// store traces, and `tests/account_list_database.rs` holds it to these rows.
 #[test]
-fn the_account_list_statement_matches_the_http_repositorys() {
+fn the_account_stats_statement_is_as_recorded() {
     let fixture = fixture(BUILDERS);
     let cases = list(&fixture, "accountStats");
     assert_eq!(cases.len(), 8);
