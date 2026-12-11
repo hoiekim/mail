@@ -1,5 +1,6 @@
 //! The `mails` table and everything keyed on it.
 
+pub mod account_cache;
 pub mod core;
 pub mod core_query;
 pub mod counters;

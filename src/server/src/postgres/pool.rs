@@ -22,6 +22,7 @@
 
 use std::fmt;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -190,6 +191,39 @@ impl From<Delete> for Statement {
     }
 }
 
+/// How many writes to `mails` this process has finished: a statement on the
+/// pool once it is answered, a transaction's once its commit is. Whether one
+/// failed is not looked at (see [`MailWrite`]). Read with [`mail_writes`].
+static MAIL_WRITES: AtomicU64 = AtomicU64::new(0);
+
+/// The count of writes to `mails` this process has finished. Something read
+/// from `mails` while this held still is as the server's own writes left it.
+pub fn mail_writes() -> u64 {
+    MAIL_WRITES.load(Ordering::SeqCst)
+}
+
+/// Counts a write to `mails` in [`mail_writes`] when dropped: once the write
+/// is answered, or once waiting for it is given up, since it may have taken
+/// effect all the same. Made only for a write: one made and let go of
+/// counts too.
+struct MailWrite;
+
+impl Drop for MailWrite {
+    fn drop(&mut self) {
+        MAIL_WRITES.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Whether the statement inserts, updates or deletes rows of `mails`.
+fn writes_mails(statement: &Statement) -> bool {
+    match statement {
+        Statement::Query(_) => false,
+        Statement::Insert(insert) => insert.table == "mails",
+        Statement::Update(update) => update.rows.table == "mails",
+        Statement::Delete(delete) => delete.rows.table == "mails",
+    }
+}
+
 async fn run_on<D: Db>(db: &D, statement: Statement) -> DbResult<QueryResult> {
     let result = match statement {
         Statement::Query(query) => db.query(query).await.map(|rows| QueryResult::of(rows, false)),
@@ -286,7 +320,7 @@ impl Pool {
     /// it back. See [`with_transaction`].
     pub async fn begin(&self) -> DbResult<Tx> {
         let transaction = self.raw()?.begin().await.map_err(DbError::from)?;
-        Ok(Tx { transaction })
+        Ok(Tx { transaction, wrote_mails: AtomicBool::new(false) })
     }
 
     /// Takes the named lock, waiting while another connection holds it. It
@@ -319,8 +353,17 @@ impl Pool {
 // future stays small enough for a test thread's stack in a debug build.
 impl Executor for Pool {
     async fn run(&self, statement: Statement) -> DbResult<QueryResult> {
-        Box::pin(run_on(self.raw()?, statement)).await
+        Box::pin(run_alone(self.raw()?, statement)).await
     }
+}
+
+/// [`run_on`] for a statement that is its own transaction, counting a write
+/// to `mails`. Looking at the statement here, in the boxed future, and not
+/// in `Pool::run` keeps a second copy of it out of every future that awaits
+/// one.
+async fn run_alone(client: &hoie::Client, statement: Statement) -> DbResult<QueryResult> {
+    let _counted = if writes_mails(&statement) { Some(MailWrite) } else { None };
+    run_on(client, statement).await
 }
 
 /// A named lock held on the server. Dropping it gives it up too, by
@@ -344,18 +387,31 @@ impl Lock {
 /// An exclusive transaction. See [`Pool::begin`] and [`with_transaction`].
 pub struct Tx {
     transaction: hoie::Transaction,
+    /// Whether a statement of it wrote to `mails`: counted in
+    /// [`mail_writes`] at the commit, when others can see it.
+    wrote_mails: AtomicBool,
 }
 
 impl Executor for Tx {
     async fn run(&self, statement: Statement) -> DbResult<QueryResult> {
-        Box::pin(run_on(&self.transaction, statement)).await
+        Box::pin(run_in(self, statement)).await
     }
+}
+
+/// [`run_on`] for a statement of the transaction, noting a write to `mails`
+/// for the commit. Boxed for the same reason as [`run_alone`].
+async fn run_in(tx: &Tx, statement: Statement) -> DbResult<QueryResult> {
+    if writes_mails(&statement) {
+        tx.wrote_mails.store(true, Ordering::SeqCst);
+    }
+    run_on(&tx.transaction, statement).await
 }
 
 impl Tx {
     /// Makes the transaction's writes permanent; when this returns `Ok`
     /// they are on disk. An error means it was rolled back.
     pub async fn commit(self) -> DbResult<()> {
+        let _counted = if self.wrote_mails.into_inner() { Some(MailWrite) } else { None };
         self.transaction.commit().await.map_err(DbError::from)
     }
 
@@ -533,6 +589,20 @@ mod tests {
 
     fn refusal(url: Option<&str>) -> String {
         config_from_url(url).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn a_write_to_mails_is_one_that_inserts_updates_or_deletes_its_rows() {
+        let writes = |table: &str| {
+            [
+                Statement::Insert(Insert::into(table).set("user_id", "u")),
+                Statement::Update(Update::table(table).set("read", true)),
+                Statement::Delete(Delete::from(table)),
+            ]
+        };
+        assert!(writes("mails").iter().all(writes_mails));
+        assert!(!writes("mail_mailbox_uid").iter().any(writes_mails));
+        assert!(!writes_mails(&Statement::Query(Query::table("mails"))));
     }
 
     #[test]
