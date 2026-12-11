@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { MAILGUN_KEY, startServer, waitFor, type MailgunReply, type TestServer } from "../harness";
+import { MAILGUN_KEY, giveDomains, sleep, startServer, waitFor, type MailgunReply, type TestServer } from "../harness";
 import { JSON_TYPE, countMails, failed, fields, latestMail, multipart, newMailbox, type Mailbox } from "./mails-helpers";
 
 let server: TestServer;
@@ -170,6 +170,61 @@ describe("POST /api/mails/send — Mailgun refuses the message", () => {
     });
     expect(alarm.title).toBe("🚨 Mail Server Error: Mail Send Failed");
     expect(alarm.description).toMatch(/^\*\*Error:\*\* /);
+  });
+});
+
+describe("POST /api/mails/send — Mailgun refuses a domain the user added", () => {
+  // Domains outside the served zone (mail.test), owned by `box`: the operator
+  // hasn't set them up in Mailgun.
+  const REFUSED = "refused.example.org";
+  const ABSENT = "absent.example.org";
+  const DOMAIN_ALARM = "🚨 Mail Server Error: Mail Domain Can't Send";
+  const REMEDY =
+    "Mailgun refused to send for this domain. Add and verify it in Mailgun, and check that `MAILGUN_KEY` can send for it: " +
+    "a domain sending key sends for its own domain only. This alarm repeats at most once a day per domain.";
+  const notReady = (domain: string) =>
+    failed(`This server can't send from ${domain} yet. Ask its operator to set the domain up in Mailgun.`);
+  const fromDomain = (senderDomain: string) => ({ ...BASE, senderDomain });
+  const naming = (domain: string) => server.alarms.alarms.filter((alarm) => alarm.description.includes(domain));
+
+  beforeAll(async () => {
+    await giveDomains(server, box.id, [REFUSED, ABSENT]);
+  });
+
+  test("a 401 tells the sender the domain isn't set up and alarms a warning naming it, Mailgun's answer and what to check", async () => {
+    server.mailgun.replyAlways(() => Response.json({ message: "Invalid private key" }, { status: 401 }));
+    const before = await countMails(server, box.id);
+    const { status, body } = await box.client.post("/api/mails/send", fromDomain(REFUSED));
+    expect({ status, body }).toEqual({ status: 200, body: notReady(REFUSED) });
+    expect(server.mailgun.requests.map((request) => request.path)).toEqual([`/v3/${REFUSED}/messages`]);
+    expect(await countMails(server, box.id)).toBe(before);
+    const alarm = await waitFor(() => naming(REFUSED)[0], { what: "the refused domain's alarm" });
+    expect(alarm).toMatchObject({
+      title: DOMAIN_ALARM,
+      description: `**Domain:** ${REFUSED}\n**Error:** 401 Unauthorized\n**Details:** Invalid private key\n${REMEDY}`,
+    });
+  });
+
+  test("a 403 for the same domain the same day is worded the same and alarms no more", async () => {
+    expect(await sendAgainst(() => new Response("", { status: 403 }), fromDomain(REFUSED))).toMatchObject({
+      status: 200,
+      body: notReady(REFUSED),
+      requests: 1,
+      stored: 0,
+    });
+    await sleep(500);
+    expect(naming(REFUSED)).toHaveLength(1);
+  });
+
+  test("a 404 (Mailgun has no such domain) is worded the same and never alarms", async () => {
+    expect(await sendAgainst(() => new Response("Domain not found", { status: 404 }), fromDomain(ABSENT))).toMatchObject({
+      status: 200,
+      body: notReady(ABSENT),
+      requests: 1,
+      stored: 0,
+    });
+    await sleep(500);
+    expect(naming(ABSENT)).toEqual([]);
   });
 });
 

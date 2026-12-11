@@ -183,6 +183,20 @@ impl Alarm {
     }
 }
 
+/// What tests elsewhere in the crate read of an alarm they built.
+#[cfg(test)]
+impl Alarm {
+    /// The event the monitor gets.
+    pub(crate) fn event_json(&self) -> Value {
+        serde_json::from_str(&self.event_body("test")).expect("the event is JSON")
+    }
+
+    /// The text the webhook post carries under its title.
+    pub(crate) fn webhook_description(&self) -> String {
+        String::from_utf16_lossy(&self.description)
+    }
+}
+
 /// The webhook's JSON body: one embed whose description is the first 4000
 /// UTF-16 units of the detail.
 fn alarm_body(title: &str, detail: &[u16], now_ms: i64) -> String {
