@@ -1,5 +1,8 @@
 //! Sending a mail and recording it in Sent.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock, PoisonError};
+
 use serde_json::{json, Map, Value};
 
 use super::mailgun::{send_mailgun_mail, MailgunApiError, MailgunResponse};
@@ -205,25 +208,177 @@ impl Default for SendMailOptions {
     }
 }
 
+/// What a failed send says about whose setup is missing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SendingFailure {
+    /// Mailgun has no sending domain of this name (404), for a domain outside
+    /// the served zone: a user verified it here before the operator added it
+    /// to Mailgun.
+    DomainNotAdded,
+    /// Mailgun refused to send for a domain outside the served zone (401 or
+    /// 403): the domain isn't verified there yet, or `MAILGUN_KEY` can't send
+    /// for it (a domain sending key sends for its own domain only).
+    DomainNotAllowed,
+    /// Any other failure, and every failure for the served zone or a name
+    /// under it (every account's own domain, and every system mail): the
+    /// operator's own Mailgun setup, or Mailgun itself.
+    Fault,
+}
+
+fn classify_failure(status: Option<u16>, in_served_zone: bool) -> SendingFailure {
+    match status {
+        _ if in_served_zone => SendingFailure::Fault,
+        Some(404) => SendingFailure::DomainNotAdded,
+        Some(401 | 403) => SendingFailure::DomainNotAllowed,
+        _ => SendingFailure::Fault,
+    }
+}
+
+/// How often one domain's [`SendingFailure::DomainNotAllowed`] alarms at most.
+const DOMAIN_ALARM_EVERY_MS: i64 = 24 * 60 * 60 * 1000;
+/// How much of Mailgun's answer a log line or an alarm carries.
+const FAILURE_DETAILS_MAX: usize = 300;
+
+/// When each domain last alarmed as not allowed. In memory, so a restart may
+/// alarm once more.
+fn domain_alarms() -> &'static Mutex<HashMap<String, i64>> {
+    static ALARMS: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
+    ALARMS.get_or_init(Default::default)
+}
+
+/// Whether `domain`'s alarm is due at `now_ms`: the first time, then once
+/// [`DOMAIN_ALARM_EVERY_MS`] has passed. A due alarm is recorded, and
+/// records older than that are dropped.
+fn domain_alarm_due(last: &mut HashMap<String, i64>, domain: &str, now_ms: i64) -> bool {
+    last.retain(|_, at| now_ms - *at < DOMAIN_ALARM_EVERY_MS);
+    if last.contains_key(domain) {
+        return false;
+    }
+    last.insert(domain.to_string(), now_ms);
+    true
+}
+
+/// The log context of a failed send: the domain, and what Mailgun answered.
+/// Neither the request nor its key is in it: Mailgun's answer is all that
+/// [`MailgunApiError`] holds.
+fn failure_context(error: &anyhow::Error, domain: &str) -> Value {
+    match error.downcast_ref::<MailgunApiError>() {
+        Some(api) => json!({
+            "domain": domain,
+            "status": api.status,
+            "message": api.message,
+            "details": js::utf16_truncate(&api.details, FAILURE_DETAILS_MAX),
+        }),
+        None => json!({ "domain": domain }),
+    }
+}
+
+/// The "Mail Send Failed" alarm's text for the monitor: the error, then the
+/// domain and what Mailgun answered.
+fn failure_detail(error: &anyhow::Error, domain: &str) -> String {
+    let mut detail = format!("{error}\nSending domain: {domain}");
+    if let Some(api) = error.downcast_ref::<MailgunApiError>() {
+        detail.push_str(&format!("\nStatus: {}", api.status));
+        if !api.details.is_empty() {
+            detail.push_str(&format!("\nDetails: {}", js::utf16_truncate(&api.details, FAILURE_DETAILS_MAX)));
+        }
+    }
+    detail
+}
+
+/// The "Mail Domain Can't Send" alarm's whole text: the domain, what Mailgun
+/// answered and what to check. The monitor and the webhook each carry one
+/// text of an alarm (its detail and its description), so both get this one.
+fn domain_refused_text(error: &anyhow::Error, domain: &str) -> String {
+    let api = error.downcast_ref::<MailgunApiError>();
+    let mut text = format!("**Domain:** {domain}\n**Error:** ");
+    if let Some(api) = api {
+        text.push_str(&format!("{} ", api.status));
+    }
+    text.push_str(&error.to_string());
+    if let Some(api) = api.filter(|api| !api.details.is_empty()) {
+        text.push_str(&format!("\n**Details:** {}", js::utf16_truncate(&api.details, FAILURE_DETAILS_MAX)));
+    }
+    text.push_str(
+        "\nMailgun refused to send for this domain. Add and verify it in Mailgun, and check that \
+         `MAILGUN_KEY` can send for it: a domain sending key sends for its own domain only. \
+         This alarm repeats at most once a day per domain.",
+    );
+    text
+}
+
+/// The alarm a failed send raises, if any. `alarmed` holds when each refused
+/// custom domain last alarmed; one that is due is recorded in it at `now_ms`.
+fn failure_alarm(
+    error: &anyhow::Error,
+    domain: &str,
+    failure: SendingFailure,
+    alarmed: &mut HashMap<String, i64>,
+    now_ms: i64,
+) -> Option<Alarm> {
+    let status = error.downcast_ref::<MailgunApiError>().map(|api| api.status);
+    match failure {
+        SendingFailure::DomainNotAdded => None,
+        SendingFailure::DomainNotAllowed => {
+            if !domain_alarm_due(alarmed, domain, now_ms) {
+                return None;
+            }
+            let text = domain_refused_text(error, domain);
+            let alarm = Alarm::warning("send.domain_refused", "Mail Domain Can't Send", text.as_str())
+                .key(format!("send.domain_refused:{domain}"))
+                .detail(text)
+                .field("domain", domain)
+                .field("status", status);
+            Some(alarm)
+        }
+        SendingFailure::Fault => {
+            let alarm = Alarm::error("send.failed", "Mail Send Failed", format!("**Error:** {error}"))
+                .detail(failure_detail(error, domain))
+                .field("domain", domain)
+                .field("status", status);
+            Some(alarm)
+        }
+    }
+}
+
 /// Logs and alarms a failed send, and words it for the person who sent it.
 ///
-/// Mailgun answers 404 for a sending domain it doesn't have. Any user can
-/// verify a domain outside the served zone and send from it before the
-/// operator has added it to Mailgun, so that refusal is the sender's to act
-/// on: it is logged at warn and never alarms. A 404 for the zone or a name
-/// under it (every account's own domain, and every system mail) means the
-/// operator's own Mailgun setup is broken, so it alarms like any other fault.
+/// Any user can verify a domain outside the served zone and send from it
+/// before the operator has set it up in Mailgun, so Mailgun refusing that
+/// domain is the domain's setup to finish, not an outage. A 404 (Mailgun has
+/// no such domain) is logged at warn and never alarms. A 401 or 403 (Mailgun
+/// has it but won't send for it, or the key can't) is logged at warn and
+/// alarms as a warning once a day per domain, so a key that can't send for
+/// custom domains still reaches the operator without paging on every send.
+/// Every failure for the served zone alarms as an error, as does any other
+/// failure.
 fn sending_failure(error: &anyhow::Error, domain: &str) -> MailSendingError {
     let status = error.downcast_ref::<MailgunApiError>().map(|api| api.status);
-    if status == Some(404) && !is_in_served_zone(domain) {
-        logger::warn_with("Mailgun has no sending domain for this send", json!({ "domain": domain }), error);
-        return MailSendingError(format!(
-            "This server can't send from {domain} yet. Ask its operator to add the domain to Mailgun."
-        ));
+    let failure = classify_failure(status, is_in_served_zone(domain));
+    let context = failure_context(error, domain);
+    match failure {
+        SendingFailure::DomainNotAdded => logger::warn_with("Mailgun has no sending domain for this send", context, error),
+        SendingFailure::DomainNotAllowed => logger::warn_with("Mailgun refused to send for this domain", context, error),
+        SendingFailure::Fault => logger::error_with("Email sending request failed", context, error),
     }
-    logger::error_with("Email sending request failed", json!({}), error);
-    Alarm::error("send.failed", "Mail Send Failed", format!("**Error:** {error}")).detail(error.to_string()).spawn();
-    MailSendingError(sending_message(error))
+    let alarm = {
+        let mut alarmed = domain_alarms().lock().unwrap_or_else(PoisonError::into_inner);
+        failure_alarm(error, domain, failure, &mut alarmed, js::now_ms())
+    };
+    if let Some(alarm) = alarm {
+        alarm.spawn();
+    }
+    match failure {
+        SendingFailure::Fault => MailSendingError(sending_message(error)),
+        SendingFailure::DomainNotAdded | SendingFailure::DomainNotAllowed => {
+            MailSendingError(domain_not_ready_message(domain))
+        }
+    }
+}
+
+/// What the sender sees when their domain isn't set up in Mailgun yet.
+fn domain_not_ready_message(domain: &str) -> String {
+    format!("This server can't send from {domain} yet. Ask its operator to set the domain up in Mailgun.")
 }
 
 /// Sends mail from this server itself rather than from a user: the sign-up
@@ -575,6 +730,153 @@ mod tests {
         assert_eq!(wording(429, "x"), "Too many requests. Please try again later.");
         assert_eq!(wording(500, "x"), "Failed to send email. Please try again.");
         assert_eq!(sending_message(&anyhow::anyhow!("other")), "Failed to send email. Please try again.");
+    }
+
+    fn api_error(status: u16, message: &str, details: &str) -> anyhow::Error {
+        anyhow::Error::new(MailgunApiError { status, message: message.into(), details: details.into() })
+    }
+
+    #[test]
+    fn a_refusal_is_the_custom_domains_setup_only_outside_the_served_zone() {
+        use SendingFailure::*;
+        assert_eq!(classify_failure(Some(404), false), DomainNotAdded);
+        assert_eq!(classify_failure(Some(401), false), DomainNotAllowed);
+        assert_eq!(classify_failure(Some(403), false), DomainNotAllowed);
+        for status in [401, 403, 404, 500] {
+            assert_eq!(classify_failure(Some(status), true), Fault, "{status} in the zone");
+        }
+        for status in [Some(400), Some(402), Some(429), Some(500), Some(503), None] {
+            assert_eq!(classify_failure(status, false), Fault, "{status:?} outside the zone");
+        }
+    }
+
+    #[test]
+    fn a_refused_domain_alarms_once_a_day() {
+        let day = DOMAIN_ALARM_EVERY_MS;
+        let mut last = HashMap::new();
+        assert!(domain_alarm_due(&mut last, "a.example.org", 1_000));
+        assert!(!domain_alarm_due(&mut last, "a.example.org", 1_000 + day - 1));
+        assert!(domain_alarm_due(&mut last, "b.example.org", 2_000), "each domain has its own day");
+        assert!(domain_alarm_due(&mut last, "a.example.org", 1_000 + day));
+        // b's record is a day old by then and is dropped, so the map stays small.
+        assert!(domain_alarm_due(&mut last, "c.example.org", 2_000 + day));
+        assert_eq!(last.keys().cloned().collect::<std::collections::BTreeSet<_>>(), ["a.example.org", "c.example.org"].map(String::from).into());
+    }
+
+    #[test]
+    fn a_failure_is_logged_with_its_domain_and_mailguns_answer() {
+        let long = "x".repeat(FAILURE_DETAILS_MAX + 50);
+        let context = failure_context(&api_error(401, "Unauthorized", &long), "custom.example.org");
+        assert_eq!(
+            context,
+            json!({ "domain": "custom.example.org", "status": 401, "message": "Unauthorized", "details": "x".repeat(FAILURE_DETAILS_MAX) })
+        );
+        assert_eq!(failure_context(&anyhow::anyhow!("other"), "custom.example.org"), json!({ "domain": "custom.example.org" }));
+    }
+
+    #[test]
+    fn a_failures_alarm_text_names_the_domain_and_mailguns_answer() {
+        assert_eq!(
+            failure_detail(&api_error(401, "Unauthorized", "Invalid private key"), "custom.example.org"),
+            "Unauthorized\nSending domain: custom.example.org\nStatus: 401\nDetails: Invalid private key"
+        );
+        assert_eq!(failure_detail(&api_error(500, "oops", ""), "mydomain"), "oops\nSending domain: mydomain\nStatus: 500");
+        assert_eq!(failure_detail(&anyhow::anyhow!("other"), "mydomain"), "other\nSending domain: mydomain");
+    }
+
+    const REMEDY: &str = "Mailgun refused to send for this domain. Add and verify it in Mailgun, and check that \
+                          `MAILGUN_KEY` can send for it: a domain sending key sends for its own domain only. \
+                          This alarm repeats at most once a day per domain.";
+
+    #[test]
+    fn a_refused_custom_domain_alarms_a_warning_whose_monitor_and_webhook_texts_are_whole() {
+        let error = api_error(401, "Unauthorized", "Invalid private key");
+        let mut alarmed = HashMap::new();
+        let alarm = failure_alarm(&error, "refused.example.org", SendingFailure::DomainNotAllowed, &mut alarmed, 1_000)
+            .expect("a first refusal alarms");
+        let text = format!(
+            "**Domain:** refused.example.org\n**Error:** 401 Unauthorized\n**Details:** Invalid private key\n{REMEDY}"
+        );
+        assert_eq!(
+            alarm.event_json(),
+            json!({
+                "id": "test",
+                "kind": "send.domain_refused",
+                "severity": "warning",
+                "title": "Mail Domain Can't Send",
+                "detail": text,
+                "key": "send.domain_refused:refused.example.org",
+                "fields": { "domain": "refused.example.org", "status": 401 },
+                "notify": true,
+            })
+        );
+        // The webhook, when the monitor doesn't take it, carries the same text.
+        assert_eq!(alarm.webhook_description(), text);
+        // With no details from Mailgun, the line is left out.
+        let alarm = failure_alarm(&api_error(403, "Forbidden", ""), "other.example.org", SendingFailure::DomainNotAllowed, &mut alarmed, 1_000)
+            .expect("each domain alarms on its own");
+        assert_eq!(alarm.webhook_description(), format!("**Domain:** other.example.org\n**Error:** 403 Forbidden\n{REMEDY}"));
+    }
+
+    #[test]
+    fn a_refused_custom_domain_alarms_again_only_after_a_day() {
+        let error = api_error(401, "Unauthorized", "");
+        let mut alarmed = HashMap::new();
+        let alarm = |alarmed: &mut HashMap<String, i64>, now_ms| {
+            failure_alarm(&error, "refused.example.org", SendingFailure::DomainNotAllowed, alarmed, now_ms).is_some()
+        };
+        assert!(alarm(&mut alarmed, 1_000));
+        assert!(!alarm(&mut alarmed, 1_000 + 60_000), "a minute later");
+        assert!(!alarm(&mut alarmed, 1_000 + DOMAIN_ALARM_EVERY_MS - 1), "just short of a day later");
+        assert!(alarm(&mut alarmed, 1_000 + DOMAIN_ALARM_EVERY_MS));
+    }
+
+    #[test]
+    fn a_custom_domain_mailgun_lacks_never_alarms_nor_counts_towards_the_day() {
+        let mut alarmed = HashMap::new();
+        let error = api_error(404, "Not Found", "Domain not found");
+        assert!(failure_alarm(&error, "absent.example.org", SendingFailure::DomainNotAdded, &mut alarmed, 1_000).is_none());
+        assert!(alarmed.is_empty());
+    }
+
+    #[test]
+    fn every_other_failure_alarms_as_an_error_each_time() {
+        let mut alarmed = HashMap::new();
+        let error = api_error(401, "Unauthorized", "Invalid private key");
+        for _ in 0..2 {
+            let alarm = failure_alarm(&error, "box.mydomain", SendingFailure::Fault, &mut alarmed, 1_000).expect("a fault alarms");
+            let event = alarm.event_json();
+            assert_eq!(
+                (event["kind"].as_str(), event["severity"].as_str(), event["title"].as_str(), event["key"].as_str()),
+                (Some("send.failed"), Some("error"), Some("Mail Send Failed"), Some("Mail Send Failed"))
+            );
+            assert_eq!(event["detail"], "Unauthorized\nSending domain: box.mydomain\nStatus: 401\nDetails: Invalid private key");
+            assert_eq!(event["fields"], json!({ "domain": "box.mydomain", "status": 401 }));
+            assert_eq!(alarm.webhook_description(), "**Error:** Unauthorized");
+        }
+        assert!(alarmed.is_empty(), "a fault's alarm isn't held to the day");
+        let event = failure_alarm(&anyhow::anyhow!("other"), "box.mydomain", SendingFailure::Fault, &mut alarmed, 1_000)
+            .expect("a fault alarms")
+            .event_json();
+        assert_eq!(event["fields"], json!({ "domain": "box.mydomain" }), "no status without Mailgun's answer");
+    }
+
+    #[tokio::test]
+    async fn a_custom_domain_mailgun_refuses_is_worded_as_not_set_up_and_only_401_and_403_alarm() {
+        let not_ready = |domain: &str| format!("This server can't send from {domain} yet. Ask its operator to set the domain up in Mailgun.");
+        for (status, domain) in [(401, "unauthorized.custom-domain.example"), (403, "forbidden.custom-domain.example"), (404, "absent.custom-domain.example")] {
+            let failure = sending_failure(&api_error(status, "refused", ""), domain);
+            assert_eq!(failure.0, not_ready(domain), "{status}");
+        }
+        let alarmed = domain_alarms().lock().unwrap().clone();
+        assert!(alarmed.contains_key("unauthorized.custom-domain.example"));
+        assert!(alarmed.contains_key("forbidden.custom-domain.example"));
+        assert!(!alarmed.contains_key("absent.custom-domain.example"), "a 404 never alarms");
+        // The served zone's own refusal is still the operator's fault, worded as before.
+        let own = format!("box.{}", crate::domains::served_zone());
+        let failure = sending_failure(&api_error(401, "Unauthorized", ""), &own);
+        assert_eq!(failure.0, "Email service not configured correctly");
+        assert!(!domain_alarms().lock().unwrap().contains_key(&own));
     }
 
     #[test]

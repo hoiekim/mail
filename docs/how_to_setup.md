@@ -31,6 +31,8 @@ For detailed instruction, please keep reading this document.
                             // forge a signed cookie. Generate one with
                             // `openssl rand -base64 32`.
    MAILGUN_KEY              // (optional) API key issued by Mailgun. Used to send emails.
+                            // A domain sending key sends for its own domain only; to
+                            // send from domains users add, use the account's API key.
 
    OPENAI_KEY               // (optional) API key issued by OpenAI. Used to get insight of emails.
 
@@ -355,8 +357,19 @@ domain that another account owns moves it to you. Its viewers are dropped with
 the move, and the mail already stored stays with the previous owner.
 
 To send from a domain outside the served zone, the Mailgun account has to have
-that domain too: Mail sends through the Mailgun domain of the same name. Until
-it does, a send from that domain is refused with a message saying so.
+that domain too, verified, and `MAILGUN_KEY` has to be able to send for it: Mail
+sends through the Mailgun domain of the same name. Until then, a send from that
+domain is refused with a message asking the sender to have the operator set it
+up. Neither case is an outage, so neither alarms as one:
+
+| Mailgun answers | Logged | Alarm |
+| --------------- | ------ | ----- |
+| 404: the account has no such domain | warn | none |
+| 401 or 403: the domain isn't verified there, or the key can't send for it | warn | a warning, at most once a day per domain |
+
+A refusal for the served zone or a name under it still alarms as "Mail Send
+Failed": that is the operator's own setup. Every failed send is logged with its
+domain and Mailgun's status and answer.
 
 Removing a domain stops new mail to it. The mail already received stays with
 you, and its addresses stay in your accounts list. The same holds when someone
