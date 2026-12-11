@@ -9,6 +9,7 @@ pub mod http;
 pub mod http_query;
 pub mod imap;
 pub mod imap_query;
+pub mod inbox_filing;
 pub mod inflight;
 pub mod mapping_decisions;
 pub mod model;

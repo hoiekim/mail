@@ -157,6 +157,7 @@ fn save_mail_input(args: &Value) -> SaveMailInput {
         }),
         mailbox: string("mailbox"),
         domain_mailbox: string("domain_mailbox"),
+        inbox_filing: None,
     }
 }
 
@@ -794,7 +795,7 @@ async fn modseq_counter(user_id: &str) -> Result<i64, DbError> {
 /// The columns of `mails` the record holds. `search_vector` is gone: the
 /// full-text index (`mails_search`) is no column, and `thread_subject_key`
 /// is checked apart ([`subject_keys_are_written_with_the_subject`]).
-const MAIL_COLUMNS: [&str; 38] = [
+const MAIL_COLUMNS: [&str; 39] = [
     "mail_id",
     "user_id",
     "message_id",
@@ -824,6 +825,7 @@ const MAIL_COLUMNS: [&str; 38] = [
     "expunged",
     "insight",
     "uid_domain",
+    "uid_inbox",
     "modseq",
     "spam_score",
     "spam_reasons",

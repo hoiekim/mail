@@ -14,17 +14,27 @@
 use hoie_database_client::{coalesce, col, greatest, max, scalar, val, Delete, Expr, Insert, KeyRange, Query, PRIMARY};
 use serde_json::{json, Value};
 
-use super::domain_scope::mail_in_domains;
+use super::domain_scope::mail_in_domains_on_side;
+use super::imap_query::{domain_key, domain_modseq_index, on_side};
 use super::table::{run, Record};
 use super::views::uses_domain_uid_space;
 use crate::logger;
-use crate::postgres::schema::{self, INDEX_MAIL_MAILBOX_UID_BOX_UID, INDEX_MAILS_USER_SENT_MODSEQ, INDEX_MAILS_USER_SENT_UID};
+use crate::postgres::schema::{
+    self, INDEX_MAILS_USER_INBOX_UID, INDEX_MAILS_USER_SENT_MODSEQ, INDEX_MAILS_USER_SENT_UID,
+    INDEX_MAIL_MAILBOX_UID_BOX_UID,
+};
 use crate::postgres::{DbError, DbResult, Param};
 
 /// The highest `column` of `rows`, an index range whose last key part is
 /// `column`: read backwards, the first row holds it. NULL without rows.
 fn highest(rows: Query, column: &str) -> Expr {
-    scalar(rows.reverse().limit(1).select(column, col(column)))
+    highest_key(rows, column, col(column))
+}
+
+/// The highest `key` of `rows`, an index range whose last key part is the
+/// expression `key`, selected as `name`.
+fn highest_key(rows: Query, name: &str, key: Expr) -> Expr {
+    scalar(rows.reverse().limit(1).select(name, key))
 }
 
 /// The seed a counter row starts from: one past the highest value already
@@ -73,10 +83,21 @@ fn build_peek_uid_next_query(user_id: &str, kind: &str, scope: &str, sent: bool,
 }
 
 /// Seed for the domain-wide sequence, shared by the reservation and the peek.
+///
+/// The received side's UIDs are the received mail's `uid_domain` and the
+/// `uid_inbox` of the sent mail filed into INBOX, both reserved from this
+/// side's counter: its seed is the highest key of `mails_user_inbox_uid`,
+/// which holds the two.
 fn domain_seed(user_id: &str, sent: bool) -> Seed {
     let user = schema::table("mails").val("user_id", user_id);
-    let rows = Query::table("mails").index(INDEX_MAILS_USER_SENT_UID, KeyRange::eq([user, val(sent)]));
-    Seed { highest: vec![highest(rows, "uid_domain")] }
+    let highest = if sent {
+        let rows = Query::table("mails").index(INDEX_MAILS_USER_SENT_UID, KeyRange::eq([user, val(true)]));
+        highest(rows, "uid_domain")
+    } else {
+        let rows = Query::table("mails").index(INDEX_MAILS_USER_INBOX_UID, KeyRange::eq([user]));
+        highest_key(rows, "uid_domain", schema::inbox_uid())
+    };
+    Seed { highest: vec![highest] }
 }
 
 /// Domain-wide UID-reservation query (kind `domain`, no scope).
@@ -342,24 +363,28 @@ pub async fn get_next_modseq(user_id: &str) -> DbResult<i64> {
 /// stays the box-wide maximum, membership aside, as before.
 pub fn build_highest_modseq_query(user_id: &str, mailbox: Option<&str>, sent: bool, domains: Option<&[String]>) -> Query {
     let scope = |query: Query| match domains {
-        Some(domains) => query.filter(mail_in_domains(domains)),
+        Some(domains) => query.filter(mail_in_domains_on_side(sent, domains)),
         None => query,
     };
-    let user = schema::table("mails").val("user_id", user_id);
     match mailbox.filter(|name| !uses_domain_uid_space(Some(name))) {
-        // Read backwards along (user, sent, modseq): the first row in scope
-        // holds the highest.
-        None => scope(Query::table("mails").index(INDEX_MAILS_USER_SENT_MODSEQ, KeyRange::eq([user, val(sent)])))
-            .reverse()
-            .limit(1)
-            .select("highest", col("modseq")),
+        // Read backwards along the side's mod-sequence index: the first row
+        // in scope holds the highest. The received side's holds the sent
+        // mail filed into INBOX too.
+        None => {
+            let side = KeyRange::eq(domain_key(user_id, sent));
+            scope(Query::table("mails").alias("m").index(domain_modseq_index(sent), side))
+                .reverse()
+                .limit(1)
+                .select("highest", col("m.modseq"))
+        }
         Some(mailbox) => {
+            let user = schema::table("mails").val("user_id", user_id);
             let mapping = schema::table("mail_mailbox_uid");
             let mails = Query::table("mails")
                 .alias("m")
                 .key([col("x.mail_id")])
                 .filter(col("m.user_id").eq(col("x.user_id")))
-                .filter(col("m.sent").eq(sent));
+                .filter(on_side(sent));
             Query::table("mail_mailbox_uid")
                 .alias("x")
                 .index(INDEX_MAIL_MAILBOX_UID_BOX_UID, KeyRange::eq([user, mapping.val("mailbox", mailbox)]))

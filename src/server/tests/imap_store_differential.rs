@@ -648,6 +648,7 @@ impl Harness {
                     is_spam: opt_flag(args, "isSpam").unwrap_or(false),
                     placement: None,
                     domain_mailbox: Some("INBOX".to_string()),
+                    inbox_filing: None,
                 };
                 let saved = save_mail(&input).await?;
                 self.refresh_labels().await;

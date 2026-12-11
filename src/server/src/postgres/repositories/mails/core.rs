@@ -5,6 +5,12 @@
 //! second delivery of a Message-ID the user already holds merges into the
 //! row that exists instead of failing.
 //!
+//! A mail its owner sent to one of their own addresses is one row, on both
+//! sides: sent, in Sent under its `uid_domain`, and filed into INBOX and the
+//! account box of the address under a received-side UID, its `uid_inbox`
+//! ([`InboxFiling`]). A received delivery that merges into a sent row files
+//! it the same way.
+//!
 //! ```ignore
 //! let saved = save_mail(&SaveMailInput {
 //!     user_id,
@@ -28,10 +34,12 @@ use super::core_query::{build_mail_exists_query, build_mark_mail_spam_query};
 use super::counters::{get_next_modseq, sync_mailbox_pivot, write_mailbox_uid};
 use super::mapping_decisions::{decide_mapping_writes, MappingScope, MappingWrite, MappingWriteInput};
 use super::model::{
-    mails_table, MailModel, ENVELOPE_TO, MAIL_ID, MESSAGE_ID, MODSEQ, READ, RFC822_SIZE, SAVED, UPDATED, USER_ID,
+    mails_table, MailModel, ENVELOPE_TO, MAIL_ID, MESSAGE_ID, MODSEQ, READ, RFC822_SIZE, SAVED, SENT, UID_INBOX,
+    UPDATED, USER_ID,
 };
 use super::rfc822_size::{compute_full_message_size, MailForSize};
 use super::table::{run, Filter, Record, SelectFilter, SetValue};
+use super::views::INBOX_VIEW;
 use crate::postgres::{schema, DbError, DbResult, Param};
 use crate::{js, logger};
 
@@ -120,6 +128,46 @@ pub struct SaveMailInput {
     /// which carries `uid_mailbox`: a received mail belongs to its
     /// per-account view and to INBOX at once.
     pub domain_mailbox: Option<String>,
+    /// Where a sent mail its owner addressed to one of their own addresses is
+    /// also filed on the received side. Ignored on a received mail.
+    pub inbox_filing: Option<InboxFiling>,
+}
+
+/// Where a sent mail addressed to its owner's own address is filed on the
+/// received side: INBOX under `uid`, reserved in the owner's received
+/// domain-wide sequence and held in `mails.uid_inbox`, and the account box
+/// of the address it was sent to (`mailbox`) under `uid_mailbox`, reserved in
+/// that account's received sequence. Both are what a received delivery of the
+/// mail to that address would have reserved.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxFiling {
+    pub uid: i64,
+    pub mailbox: Option<String>,
+    pub uid_mailbox: Option<i64>,
+}
+
+impl InboxFiling {
+    /// The mapping rows that file a row holding `uid_inbox` into INBOX and
+    /// this filing's account box.
+    pub fn mapping_writes(&self, uid_inbox: i64) -> Vec<MappingWrite> {
+        decide_mapping_writes(&MappingWriteInput {
+            mailbox: self.mailbox.clone(),
+            uid_mailbox: self.uid_mailbox,
+            domain_mailbox: Some(INBOX_VIEW.to_string()),
+            uid_domain: Some(uid_inbox),
+            sent: false,
+        })
+    }
+}
+
+/// The `uid_inbox` a new row is written with: the filing's UID for a sent
+/// mail filed into INBOX, 0 (filed nowhere) otherwise.
+fn filed_uid(input: &SaveMailInput) -> i64 {
+    match &input.inbox_filing {
+        Some(filing) if input.sent && filing.uid > 0 => filing.uid,
+        _ => 0,
+    }
 }
 
 /// The row a save wrote or merged into.
@@ -289,6 +337,7 @@ fn insert_data(
         ("expunged", Param::from(input.expunged)),
         ("insight", json_param(&input.insight)),
         ("uid_domain", Param::from(input.uid_domain.unwrap_or(0))),
+        (UID_INBOX, Param::from(filed_uid(input))),
         ("modseq", Param::from(modseq)),
         ("spam_score", Param::from(input.spam_score.unwrap_or(0.0))),
         ("spam_reasons", input.spam_reasons.as_ref().map(Param::json).unwrap_or(Param::Null)),
@@ -343,19 +392,18 @@ async fn insert_mail(input: &SaveMailInput) -> Result<Option<SavedMail>> {
         return Ok(None);
     };
     let inserted_id = column_text(&row, MAIL_ID);
-    let persisted_uid = record_mappings(
-        &input.user_id,
-        &inserted_id,
-        &decide_mapping_writes(&MappingWriteInput {
-            mailbox: input.mailbox.clone(),
-            uid_mailbox: input.uid_mailbox,
-            domain_mailbox: input.domain_mailbox.clone(),
-            uid_domain: input.uid_domain,
-            sent: input.sent,
-        }),
-        input.mailbox.as_deref(),
-    )
-    .await?;
+    let mut writes = decide_mapping_writes(&MappingWriteInput {
+        mailbox: input.mailbox.clone(),
+        uid_mailbox: input.uid_mailbox,
+        domain_mailbox: input.domain_mailbox.clone(),
+        uid_domain: input.uid_domain,
+        sent: input.sent,
+    });
+    // A sent mail addressed to its owner is filed on the received side too.
+    if let (uid_inbox @ 1.., Some(filing)) = (filed_uid(input), &input.inbox_filing) {
+        writes.extend(filing.mapping_writes(uid_inbox));
+    }
+    let persisted_uid = record_mappings(&input.user_id, &inserted_id, &writes, input.mailbox.as_deref()).await?;
     // Mapped-utility invariant sync. A fresh row has no prior pivot, so the
     // write is only issued when the flag is TRUE.
     let placement = input.placement.unwrap_or_default();
@@ -457,24 +505,36 @@ async fn merge_into_existing(input: &SaveMailInput) -> Result<Option<SavedMail>>
         mails_table().update_where(&same_message, &data, &[]).await?;
     }
 
-    // The domain view describes the SURVIVING row, so its `uid_domain` and
-    // `sent` come off `existing`: the caller's reservation belongs to an
-    // INSERT that never happened, and its `sent` describes a different
-    // delivery of the same Message-ID. The mapped destination is the
-    // caller's own.
-    let persisted_uid = record_mappings(
-        &input.user_id,
-        &existing.mail_id,
-        &decide_mapping_writes(&MappingWriteInput {
-            mailbox: input.mailbox.clone(),
-            uid_mailbox: input.uid_mailbox,
-            domain_mailbox: input.domain_mailbox.clone(),
-            uid_domain: Some(existing.uid_domain),
-            sent: existing.sent,
-        }),
-        input.mailbox.as_deref(),
-    )
-    .await?;
+    // A write of the received side into a sent row files the row into INBOX
+    // (the mail came back to its sender: they addressed it to themselves),
+    // as does a sent write that carries a filing. The UID it is filed under
+    // is the caller's reservation, unless the row holds one already.
+    let received_uid = match received_side_uid(&existing, input) {
+        ReceivedUid::Held(uid) => Some(uid),
+        ReceivedUid::Offered(uid) => Some(file_into_inbox(&input.user_id, &existing.mail_id, uid).await?),
+        ReceivedUid::None => None,
+    };
+
+    // The domain view describes the SURVIVING row, so its UID and side come
+    // off `existing`: the caller's reservation belongs to an INSERT that
+    // never happened, and its `sent` describes a different delivery of the
+    // same Message-ID. A sent row filed into INBOX is on the received side
+    // under its `uid_inbox`. The mapped destination is the caller's own.
+    let (side_uid, side_sent) = match received_uid {
+        Some(uid) => (uid, false),
+        None => (existing.uid_domain, existing.sent),
+    };
+    let mut writes = decide_mapping_writes(&MappingWriteInput {
+        mailbox: input.mailbox.clone(),
+        uid_mailbox: input.uid_mailbox,
+        domain_mailbox: input.domain_mailbox.clone(),
+        uid_domain: Some(side_uid),
+        sent: side_sent,
+    });
+    if let (true, Some(filing), Some(uid_inbox)) = (input.sent, &input.inbox_filing, received_uid) {
+        writes.extend(filing.mapping_writes(uid_inbox));
+    }
+    let persisted_uid = record_mappings(&input.user_id, &existing.mail_id, &writes, input.mailbox.as_deref()).await?;
     // Mirror the placement flip into the mapped-utility pivots. A flag the
     // placement didn't touch is skipped: the invariant already held.
     sync_mapped_pivots_for_row(
@@ -486,12 +546,81 @@ async fn merge_into_existing(input: &SaveMailInput) -> Result<Option<SavedMail>>
     )
     .await?;
     // The caller's `uid_domain` is a fresh reservation no row carries; the
-    // surviving row's own is what a COPYUID / APPENDUID has to report.
-    Ok(Some(SavedMail {
-        id: existing.mail_id,
-        uid_mailbox: persisted_uid,
-        uid_domain: Some(existing.uid_domain),
-    }))
+    // surviving row's own is what a COPYUID / APPENDUID has to report: on the
+    // received side, the UID INBOX shows it under.
+    let uid_domain = match (input.sent, received_uid) {
+        (false, Some(uid)) => uid,
+        _ => existing.uid_domain,
+    };
+    Ok(Some(SavedMail { id: existing.mail_id, uid_mailbox: persisted_uid, uid_domain: Some(uid_domain) }))
+}
+
+/// The UID a merge finds or makes for the surviving row on the received side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReceivedUid {
+    /// The row is on the received side already: a received mail's
+    /// `uid_domain`, or a sent one's `uid_inbox`.
+    Held(i64),
+    /// A sent row not filed into INBOX, which the write files there under
+    /// this UID of the caller's: a delivery into the INBOX tree reserved it
+    /// as its `uid_domain`, a sent write as its filing.
+    Offered(i64),
+    /// A sent row the write does not file.
+    None,
+}
+
+fn received_side_uid(existing: &MailModel, input: &SaveMailInput) -> ReceivedUid {
+    if !existing.sent {
+        return ReceivedUid::Held(existing.uid_domain);
+    }
+    if existing.uid_inbox > 0 {
+        return ReceivedUid::Held(existing.uid_inbox);
+    }
+    let into_inbox = input.domain_mailbox.as_deref() == Some(INBOX_VIEW);
+    let offered = match &input.inbox_filing {
+        Some(filing) if input.sent => Some(filing.uid),
+        _ if !input.sent && into_inbox => input.uid_domain,
+        _ => None,
+    };
+    match offered.filter(|uid| *uid > 0) {
+        Some(uid) => ReceivedUid::Offered(uid),
+        None => ReceivedUid::None,
+    }
+}
+
+/// Files the sent row `mail_id` into INBOX under `uid`, unless a concurrent
+/// write filed it first, and returns the UID it is filed under. The filing
+/// adds the row to the received side's views, so it advances the
+/// mod-sequence.
+async fn file_into_inbox(user_id: &str, mail_id: &str, uid: i64) -> Result<i64> {
+    let unfiled = [
+        (USER_ID, Filter::from(user_id)),
+        (MAIL_ID, Filter::from(mail_id)),
+        (SENT, Filter::from(true)),
+        (UID_INBOX, Filter::from(0i64)),
+    ];
+    let data = [
+        (UID_INBOX, SetValue::from(uid)),
+        (MODSEQ, SetValue::from(get_next_modseq(user_id).await?)),
+        (UPDATED, SetValue::DbNow),
+    ];
+    if !mails_table().update_where(&unfiled, &data, &[MAIL_ID]).await?.is_empty() {
+        return Ok(uid);
+    }
+    match get_mail_by_id(user_id, mail_id).await? {
+        Some(row) if row.sent && row.uid_inbox > 0 => Ok(row.uid_inbox),
+        _ => bail!("the sent mail to file into INBOX is gone"),
+    }
+}
+
+/// Files the sent row `mail_id`, a mail its owner addressed to one of their
+/// own addresses, into INBOX and the filing's account box, and returns the
+/// UID INBOX shows it under: the filing's, or the one a concurrent write
+/// filed it under first. The mail stored before sends filed it is filed so.
+pub async fn file_sent_mail(user_id: &str, mail_id: &str, filing: &InboxFiling) -> Result<i64> {
+    let uid = file_into_inbox(user_id, mail_id, filing.uid).await?;
+    record_mappings(user_id, mail_id, &filing.mapping_writes(uid), filing.mailbox.as_deref()).await?;
+    Ok(uid)
 }
 
 fn is_unique_violation(error: &anyhow::Error) -> bool {

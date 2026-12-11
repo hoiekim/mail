@@ -36,6 +36,7 @@ pub const DRAFT: &str = "draft";
 pub const ANSWERED: &str = "answered";
 pub const EXPUNGED: &str = "expunged";
 pub const UID_DOMAIN: &str = "uid_domain";
+pub const UID_INBOX: &str = "uid_inbox";
 /// Per-message mod-sequence for CONDSTORE (RFC 7162): every insert, flag
 /// change and expunge stamps a freshly reserved value.
 pub const MODSEQ: &str = "modseq";
@@ -110,19 +111,24 @@ pub enum FieldType {
     OptionalNullableString,
     /// A nullable array that may also be missing from the row.
     OptionalNullableArray,
+    /// A number that may also be missing from the row.
+    OptionalNumber,
 }
 
 impl FieldType {
     /// `value` is `None` for a field the row does not carry.
     fn accepts(self, value: Option<&Value>) -> bool {
         match (self, value) {
-            (FieldType::OptionalNullableString | FieldType::OptionalNullableArray, None) => true,
+            (
+                FieldType::OptionalNullableString | FieldType::OptionalNullableArray | FieldType::OptionalNumber,
+                None,
+            ) => true,
             (_, None) => false,
             (FieldType::String, Some(value)) => value.is_string(),
             (FieldType::NullableString | FieldType::OptionalNullableString, Some(value)) => {
                 value.is_null() || value.is_string()
             }
-            (FieldType::Number, Some(value)) => value.is_number(),
+            (FieldType::Number | FieldType::OptionalNumber, Some(value)) => value.is_number(),
             (FieldType::NullableNumber, Some(value)) => value.is_null() || value.is_number(),
             (FieldType::Boolean, Some(value)) => value.is_boolean(),
             (FieldType::NullableObject, Some(value)) => value.is_null() || value.is_object() || value.is_array(),
@@ -223,7 +229,7 @@ fn opt_json(record: &Record, column: &str) -> Option<Value> {
 
 /// The type every field of a `mails` row must hold. `updated` and
 /// `thread_subject_key` are part of the row though not of its JSON form.
-pub const MAIL_TYPE_CHECKER: [(&str, FieldType); 40] = [
+pub const MAIL_TYPE_CHECKER: [(&str, FieldType); 41] = [
     ("mail_id", FieldType::String),
     ("user_id", FieldType::String),
     ("message_id", FieldType::String),
@@ -269,6 +275,9 @@ pub const MAIL_TYPE_CHECKER: [(&str, FieldType); 40] = [
     // Optional as well: rows built in code don't carry it, and only subject
     // threading reads it, from the database.
     ("thread_subject_key", FieldType::OptionalNullableString),
+    // Optional as well: rows built in code don't carry it. Not part of the
+    // JSON form either: it is the IMAP side's alone.
+    ("uid_inbox", FieldType::OptionalNumber),
 ];
 
 /// A row of `mails`. JSONB columns are kept as the documents they store;
@@ -319,6 +328,9 @@ pub struct MailModel {
     /// this mail by (`schema::thread_subject_key`). Every stored row has
     /// one; `None` on a model built in code, or read without the column.
     pub thread_subject_key: Option<String>,
+    /// The UID a sent mail addressed to its owner holds in INBOX; 0 for any
+    /// other mail, and on a model built in code.
+    pub uid_inbox: i64,
 }
 
 impl MailModel {
@@ -376,6 +388,7 @@ impl MailModel {
             reference_ids: opt_json(record, "reference_ids"),
             updated: opt_text(record, "updated"),
             thread_subject_key: opt_text(record, "thread_subject_key"),
+            uid_inbox: integer(record, UID_INBOX),
         })
     }
 

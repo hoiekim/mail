@@ -27,8 +27,8 @@
 
 use hoie_database_client::{col, now, val, Expr, Query, Update};
 
-use super::imap_query::{mail_is, mails, mapped_box, mapping_of_mail, shown, uid_of, Window, FLAG_COLUMNS};
-use super::model::{MODSEQ, SENT, UPDATED, USER_ID};
+use super::imap_query::{mail_is, mails, mapped_box, mapping_of_mail, on_side, shown, uid_of, Window, FLAG_COLUMNS};
+use super::model::{MODSEQ, UPDATED, USER_ID};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetMailFlagsQueries {
@@ -82,7 +82,7 @@ pub fn build_set_mail_flags_queries(
     // this side, not expunged and a member; mapping rows outlive the expunge
     // that hid their mail.
     let addressed = window.positioned(window.rows(user_id, sent, mapped).filter(shown.clone()));
-    let uid = uid_of(mapped);
+    let uid = uid_of(mapped, sent);
     let matched = addressed.clone().columns(["m.mail_id"]).select("uid", uid);
     SetMailFlagsQueries {
         select: matched.clone().columns(FLAG_COLUMNS).columns(["m.modseq"]),
@@ -114,12 +114,12 @@ impl SetMailFlagsQueries {
         let mut rows = Query::table("mails")
             .alias("m")
             .keys(mail_ids.iter().map(|id| mails().key([id.as_ref()])))
-            .filter(mail_is(USER_ID, &self.user_id).and(mail_is(SENT, self.sent)).and(self.shown.clone()));
+            .filter(mail_is(USER_ID, &self.user_id).and(on_side(self.sent)).and(self.shown.clone()));
         if let Some(mailbox) = &self.mailbox {
             rows = rows.join(mapping_of_mail(mailbox));
         }
         if let Window::Uids { low, high } = self.window {
-            rows = rows.filter(uid_of(self.mailbox.as_deref()).between(val(low), val(high)));
+            rows = rows.filter(uid_of(self.mailbox.as_deref(), self.sent).between(val(low), val(high)));
         }
         if let Some(ceiling) = ceiling {
             rows = rows.filter(col("m.modseq").le(val(ceiling)));
@@ -135,7 +135,7 @@ impl SetMailFlagsQueries {
             .set(UPDATED, now())
             .set(MODSEQ, mails().val(MODSEQ, modseq))
             .returning(["m.mail_id"])
-            .returning_expr("uid", uid_of(self.mailbox.as_deref()))
+            .returning_expr("uid", uid_of(self.mailbox.as_deref(), self.sent))
             .returning(FLAG_COLUMNS)
             .returning(["m.modseq"])
     }
@@ -146,7 +146,10 @@ mod tests {
     use hoie_database_client::{Access, Bound, KeyRange};
 
     use super::*;
-    use crate::postgres::schema::{INDEX_MAILS_USER_SENT_UID, INDEX_MAIL_MAILBOX_UID_BOX_UID};
+    use crate::postgres::repositories::mails::imap_query::inbox_uid;
+    use crate::postgres::schema::{
+        INDEX_MAILS_USER_INBOX_UID, INDEX_MAILS_USER_SENT_UID, INDEX_MAIL_MAILBOX_UID_BOX_UID,
+    };
 
     const USER: &str = "11111111-1111-4111-8111-111111111111";
     const IDS: [&str; 2] = ["22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333"];
@@ -174,15 +177,37 @@ mod tests {
 
     #[test]
     fn a_domain_store_is_one_update_over_the_rows_it_addresses() {
+        // INBOX: the received side's UID index, under the inbox UID.
         let queries = build(None, true);
         let update = queries.update(7).expect("a domain view updates its rows itself");
-        assert_eq!(update.rows, Query::table("mails").alias("m").index(INDEX_MAILS_USER_SENT_UID, {
-            let [user_id, sent] = [mails().val("user_id", USER), mails().val("sent", false)];
-            KeyRange::within([user_id, sent], Bound::included([val(3)]), Bound::included([val(9)]))
+        assert_eq!(update.rows, Query::table("mails").alias("m").index(INDEX_MAILS_USER_INBOX_UID, {
+            KeyRange::within([mails().val("user_id", USER)], Bound::included([val(3)]), Bound::included([val(9)]))
         }).filter(shown(None, false, None)));
         assert_eq!(assigned(&update), ["read", "updated", "modseq"]);
         assert_eq!(update.set[2].value, val(7));
         assert_eq!(returned(&update), ["mail_id", "uid", "read", "saved", "deleted", "draft", "answered", "modseq"]);
+        assert_eq!(update.returning[1].expr, inbox_uid());
+
+        // The unified Sent view: the sent side's, under `uid_domain`.
+        let queries = build_set_mail_flags_queries(USER, None, true, 3, 9, true, &SEEN, None);
+        let update = queries.update(7).unwrap();
+        assert_eq!(update.rows, Query::table("mails").alias("m").index(INDEX_MAILS_USER_SENT_UID, {
+            let [user_id, sent] = [mails().val("user_id", USER), mails().val("sent", true)];
+            KeyRange::within([user_id, sent], Bound::included([val(3)]), Bound::included([val(9)]))
+        }).filter(shown(None, true, None)));
+        assert_eq!(update.returning[1].expr, col("m.uid_domain"));
+    }
+
+    #[test]
+    fn a_store_by_id_takes_the_mails_of_the_box_side() {
+        // A received box also takes the sent mail filed into INBOX.
+        let received = build(Some("Archive"), true).update_matched(&IDS, 7, None);
+        let filter = format!("{:?}", received.rows.filter);
+        assert!(filter.contains("uid_inbox"), "{filter}");
+        let sent = build_set_mail_flags_queries(USER, Some("Sent Messages/accounts/a"), true, 3, 9, true, &SEEN, None)
+            .update_matched(&IDS, 7, None);
+        let filter = format!("{:?}", sent.rows.filter);
+        assert!(!filter.contains("uid_inbox"), "{filter}");
     }
 
     #[test]

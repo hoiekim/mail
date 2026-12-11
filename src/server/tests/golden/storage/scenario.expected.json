@@ -341,7 +341,7 @@
    "ok": {
     "_id": "mail(a0000000-0000-4000-8000-000000000001 <self@example.com>)",
     "uid_mailbox": 5,
-    "uid_domain": 2
+    "uid_domain": 7
    }
   },
   {
@@ -720,61 +720,61 @@
    "step": 102,
    "op": "getHighestModseq",
    "as": "after-saves.modseq.domain.received",
-   "ok": 25
+   "ok": 26
   },
   {
    "step": 103,
    "op": "getHighestModseq",
    "as": "after-saves.modseq.domain.sent",
-   "ok": 8
+   "ok": 10
   },
   {
    "step": 104,
    "op": "getHighestModseq",
    "as": "after-saves.modseq.Junk.received",
-   "ok": 25
+   "ok": 26
   },
   {
    "step": 105,
    "op": "getHighestModseq",
    "as": "after-saves.modseq.Drafts.received",
-   "ok": 25
+   "ok": 26
   },
   {
    "step": 106,
    "op": "getHighestModseq",
    "as": "after-saves.modseq.INBOX/accounts/admin.received",
-   "ok": 10
+   "ok": 11
   },
   {
    "step": 107,
    "op": "getHighestModseq",
    "as": "after-saves.modseq.INBOX/accounts/sales.received",
-   "ok": 10
+   "ok": 11
   },
   {
    "step": 108,
    "op": "getHighestModseq",
    "as": "after-saves.modseq.Sent Messages/accounts/admin.sent",
-   "ok": 8
+   "ok": 10
   },
   {
    "step": 109,
    "op": "getHighestModseq",
    "as": "after-saves.modseq.Archive.received",
-   "ok": 23
+   "ok": 24
   },
   {
    "step": 110,
    "op": "getHighestModseq",
    "as": "after-saves.modseq.Starred.received",
-   "ok": 18
+   "ok": 19
   },
   {
    "step": 111,
    "op": "getHighestModseq",
    "as": "after-saves.modseq.Trash.received",
-   "ok": 23
+   "ok": 24
   },
   {
    "step": 112,
@@ -1006,7 +1006,7 @@
     "expunged": false,
     "insight": null,
     "uid_domain": 8,
-    "modseq": 10,
+    "modseq": 11,
     "spam_score": 0,
     "spam_reasons": null,
     "is_spam": false,
@@ -1127,7 +1127,7 @@
     "expunged": false,
     "insight": null,
     "uid_domain": 2,
-    "modseq": 8,
+    "modseq": 10,
     "spam_score": 0,
     "spam_reasons": null,
     "is_spam": false,
@@ -1182,7 +1182,7 @@
     "expunged": false,
     "insight": null,
     "uid_domain": 900,
-    "modseq": 25,
+    "modseq": 26,
     "spam_score": 0,
     "spam_reasons": null,
     "is_spam": false,
@@ -1356,7 +1356,7 @@
    "step": 131,
    "op": "getHighestModseq",
    "as": "flag.read.modseq",
-   "ok": 28
+   "ok": 29
   },
   {
    "step": 132,
@@ -1477,20 +1477,20 @@
    "step": 148,
    "op": "getHighestModseq",
    "as": "flag.spam.junk-modseq",
-   "ok": 36
+   "ok": 37
   },
   {
    "step": 149,
    "op": "getHighestModseq",
    "as": "flag.spam.box-modseq",
-   "ok": 36
+   "ok": 37
   },
   {
    "step": 150,
    "op": "setFlags",
    "as": "store.deleted.range",
    "ok": {
-    "modseq": 39,
+    "modseq": 40,
     "matched": null,
     "updated": [
      {
@@ -1501,7 +1501,7 @@
       "deleted": true,
       "draft": false,
       "answered": false,
-      "modseq": 39
+      "modseq": 40
      },
      {
       "mail_id": "mail(a0000000-0000-4000-8000-000000000001 <full@example.com>)",
@@ -1511,7 +1511,7 @@
       "deleted": true,
       "draft": false,
       "answered": false,
-      "modseq": 39
+      "modseq": 40
      },
      {
       "mail_id": "mail(a0000000-0000-4000-8000-000000000001 <minimal@example.com>)",
@@ -1521,7 +1521,7 @@
       "deleted": true,
       "draft": false,
       "answered": false,
-      "modseq": 39
+      "modseq": 40
      },
      {
       "mail_id": "mail(a0000000-0000-4000-8000-000000000001 <empties@example.com>)",
@@ -1531,7 +1531,7 @@
       "deleted": true,
       "draft": false,
       "answered": false,
-      "modseq": 39
+      "modseq": 40
      },
      {
       "mail_id": "mail(a0000000-0000-4000-8000-000000000001 <spam@example.com>)",
@@ -1541,7 +1541,7 @@
       "deleted": true,
       "draft": false,
       "answered": false,
-      "modseq": 39
+      "modseq": 40
      }
     ]
    }
@@ -1551,7 +1551,7 @@
    "op": "setFlags",
    "as": "store.flagged.seq",
    "ok": {
-    "modseq": 40,
+    "modseq": 41,
     "matched": null,
     "updated": [
      {
@@ -1562,7 +1562,7 @@
       "deleted": true,
       "draft": false,
       "answered": true,
-      "modseq": 40
+      "modseq": 41
      },
      {
       "mail_id": "mail(a0000000-0000-4000-8000-000000000001 <spam@example.com>)",
@@ -1572,7 +1572,7 @@
       "deleted": true,
       "draft": false,
       "answered": true,
-      "modseq": 40
+      "modseq": 41
      }
     ]
    }
@@ -1582,7 +1582,7 @@
    "op": "setFlags",
    "as": "store.replace",
    "ok": {
-    "modseq": 41,
+    "modseq": 42,
     "matched": null,
     "updated": [
      {
@@ -1593,7 +1593,7 @@
       "deleted": false,
       "draft": false,
       "answered": false,
-      "modseq": 41
+      "modseq": 42
      }
     ]
    }
@@ -1603,7 +1603,7 @@
    "op": "setFlags",
    "as": "store.conditional",
    "ok": {
-    "modseq": 42,
+    "modseq": 43,
     "matched": [
      1,
      1,
@@ -1611,6 +1611,7 @@
      3,
      4,
      6,
+     7,
      8,
      11,
      14,
@@ -1627,7 +1628,17 @@
       "deleted": false,
       "draft": false,
       "answered": true,
-      "modseq": 42
+      "modseq": 43
+     },
+     {
+      "mail_id": "mail(a0000000-0000-4000-8000-000000000001 <self@example.com>)",
+      "uid": 7,
+      "read": true,
+      "saved": false,
+      "deleted": false,
+      "draft": false,
+      "answered": true,
+      "modseq": 43
      },
      {
       "mail_id": "mail(a0000000-0000-4000-8000-000000000001 <fanout@example.com>)",
@@ -1637,7 +1648,7 @@
       "deleted": false,
       "draft": false,
       "answered": true,
-      "modseq": 42
+      "modseq": 43
      },
      {
       "mail_id": "mail(a0000000-0000-4000-8000-000000000001 <appended-inbox@example.com>)",
@@ -1647,7 +1658,7 @@
       "deleted": false,
       "draft": false,
       "answered": true,
-      "modseq": 42
+      "modseq": 43
      },
      {
       "mail_id": "mail(a0000000-0000-4000-8000-000000000001 0123456789abcdef.copy@server)",
@@ -1657,7 +1668,7 @@
       "deleted": true,
       "draft": false,
       "answered": true,
-      "modseq": 42
+      "modseq": 43
      },
      {
       "mail_id": "mail(a0000000-0000-4000-8000-000000000001 fedcba9876543210.copy@server)",
@@ -1667,7 +1678,7 @@
       "deleted": false,
       "draft": false,
       "answered": true,
-      "modseq": 42
+      "modseq": 43
      },
      {
       "mail_id": "mail(a0000000-0000-4000-8000-000000000001 aaaabbbbccccdddd.copy@server)",
@@ -1677,7 +1688,7 @@
       "deleted": true,
       "draft": false,
       "answered": true,
-      "modseq": 42
+      "modseq": 43
      },
      {
       "mail_id": "mail(a0000000-0000-4000-8000-000000000001 <dup-mailbox-uid@example.com>)",
@@ -1687,7 +1698,7 @@
       "deleted": false,
       "draft": false,
       "answered": true,
-      "modseq": 42
+      "modseq": 43
      }
     ]
    }
@@ -1697,7 +1708,7 @@
    "op": "setFlags",
    "as": "store.conditional.zero",
    "ok": {
-    "modseq": 43,
+    "modseq": 44,
     "matched": [
      1,
      1,
@@ -1705,6 +1716,7 @@
      3,
      4,
      6,
+     7,
      8,
      11,
      14,
@@ -1720,7 +1732,7 @@
    "op": "setFlags",
    "as": "store.junk",
    "ok": {
-    "modseq": 44,
+    "modseq": 45,
     "matched": null,
     "updated": [
      {
@@ -1731,33 +1743,12 @@
       "deleted": false,
       "draft": false,
       "answered": true,
-      "modseq": 44
+      "modseq": 45
      },
      {
       "mail_id": "mail(a0000000-0000-4000-8000-000000000001 <appended-junk@example.com>)",
       "uid": 13,
       "read": true,
-      "saved": false,
-      "deleted": false,
-      "draft": false,
-      "answered": false,
-      "modseq": 44
-     }
-    ]
-   }
-  },
-  {
-   "step": 156,
-   "op": "setFlags",
-   "as": "store.drafts.seq",
-   "ok": {
-    "modseq": 45,
-    "matched": null,
-    "updated": [
-     {
-      "mail_id": "mail(a0000000-0000-4000-8000-000000000001 <appended-drafts@example.com>)",
-      "uid": 12,
-      "read": false,
       "saved": false,
       "deleted": false,
       "draft": false,
@@ -1768,11 +1759,32 @@
    }
   },
   {
+   "step": 156,
+   "op": "setFlags",
+   "as": "store.drafts.seq",
+   "ok": {
+    "modseq": 46,
+    "matched": null,
+    "updated": [
+     {
+      "mail_id": "mail(a0000000-0000-4000-8000-000000000001 <appended-drafts@example.com>)",
+      "uid": 12,
+      "read": false,
+      "saved": false,
+      "deleted": false,
+      "draft": false,
+      "answered": false,
+      "modseq": 46
+     }
+    ]
+   }
+  },
+  {
    "step": 157,
    "op": "setFlags",
    "as": "store.archive.seq",
    "ok": {
-    "modseq": 46,
+    "modseq": 47,
     "matched": null,
     "updated": [
      {
@@ -1783,7 +1795,7 @@
       "deleted": false,
       "draft": false,
       "answered": true,
-      "modseq": 46
+      "modseq": 47
      },
      {
       "mail_id": "mail(a0000000-0000-4000-8000-000000000001 aaaabbbbccccdddd.copy@server)",
@@ -1793,7 +1805,7 @@
       "deleted": false,
       "draft": false,
       "answered": true,
-      "modseq": 46
+      "modseq": 47
      }
     ]
    }
@@ -1803,7 +1815,7 @@
    "op": "setFlags",
    "as": "store.sent",
    "ok": {
-    "modseq": 47,
+    "modseq": 48,
     "matched": null,
     "updated": [
      {
@@ -1814,7 +1826,7 @@
       "deleted": false,
       "draft": false,
       "answered": true,
-      "modseq": 47
+      "modseq": 48
      },
      {
       "mail_id": "mail(a0000000-0000-4000-8000-000000000001 <self@example.com>)",
@@ -1824,7 +1836,7 @@
       "deleted": false,
       "draft": false,
       "answered": true,
-      "modseq": 47
+      "modseq": 48
      }
     ]
    }
@@ -1834,7 +1846,7 @@
    "op": "setFlags",
    "as": "store.sent.box.seq",
    "ok": {
-    "modseq": 48,
+    "modseq": 49,
     "matched": null,
     "updated": [
      {
@@ -1845,7 +1857,7 @@
       "deleted": true,
       "draft": false,
       "answered": true,
-      "modseq": 48
+      "modseq": 49
      }
     ]
    }
@@ -1864,7 +1876,7 @@
       "deleted": true,
       "draft": false,
       "answered": false,
-      "modseq": 39
+      "modseq": 40
      },
      {
       "mail_id": "mail(a0000000-0000-4000-8000-000000000001 <fanout@example.com>)",
@@ -1874,7 +1886,7 @@
       "deleted": false,
       "draft": false,
       "answered": true,
-      "modseq": 42
+      "modseq": 43
      }
     ]
    }
@@ -1884,7 +1896,7 @@
    "op": "setFlags",
    "as": "store.nomatch",
    "ok": {
-    "modseq": 49,
+    "modseq": 50,
     "matched": null,
     "updated": []
    }
@@ -1935,7 +1947,7 @@
     "expunged": false,
     "insight": null,
     "uid_domain": 2,
-    "modseq": 40,
+    "modseq": 41,
     "spam_score": 0,
     "spam_reasons": null,
     "is_spam": false,
@@ -1998,61 +2010,61 @@
    "step": 173,
    "op": "getHighestModseq",
    "as": "after-flags.modseq.domain.received",
-   "ok": 46
+   "ok": 48
   },
   {
    "step": 174,
    "op": "getHighestModseq",
    "as": "after-flags.modseq.domain.sent",
-   "ok": 48
+   "ok": 49
   },
   {
    "step": 175,
    "op": "getHighestModseq",
    "as": "after-flags.modseq.Junk.received",
-   "ok": 46
+   "ok": 48
   },
   {
    "step": 176,
    "op": "getHighestModseq",
    "as": "after-flags.modseq.Drafts.received",
-   "ok": 46
+   "ok": 48
   },
   {
    "step": 177,
    "op": "getHighestModseq",
    "as": "after-flags.modseq.INBOX/accounts/admin.received",
-   "ok": 44
+   "ok": 48
   },
   {
    "step": 178,
    "op": "getHighestModseq",
    "as": "after-flags.modseq.INBOX/accounts/sales.received",
-   "ok": 42
+   "ok": 43
   },
   {
    "step": 179,
    "op": "getHighestModseq",
    "as": "after-flags.modseq.Sent Messages/accounts/admin.sent",
-   "ok": 48
+   "ok": 49
   },
   {
    "step": 180,
    "op": "getHighestModseq",
    "as": "after-flags.modseq.Archive.received",
-   "ok": 46
+   "ok": 47
   },
   {
    "step": 181,
    "op": "getHighestModseq",
    "as": "after-flags.modseq.Starred.received",
-   "ok": 46
+   "ok": 47
   },
   {
    "step": 182,
    "op": "getHighestModseq",
    "as": "after-flags.modseq.Trash.received",
-   "ok": 40
+   "ok": 41
   },
   {
    "step": 183,
@@ -2252,61 +2264,61 @@
    "step": 212,
    "op": "getHighestModseq",
    "as": "after-delete.modseq.domain.received",
-   "ok": 46
+   "ok": 48
   },
   {
    "step": 213,
    "op": "getHighestModseq",
    "as": "after-delete.modseq.domain.sent",
-   "ok": 48
+   "ok": 49
   },
   {
    "step": 214,
    "op": "getHighestModseq",
    "as": "after-delete.modseq.Junk.received",
-   "ok": 46
+   "ok": 48
   },
   {
    "step": 215,
    "op": "getHighestModseq",
    "as": "after-delete.modseq.Drafts.received",
-   "ok": 46
+   "ok": 48
   },
   {
    "step": 216,
    "op": "getHighestModseq",
    "as": "after-delete.modseq.INBOX/accounts/admin.received",
-   "ok": 44
+   "ok": 48
   },
   {
    "step": 217,
    "op": "getHighestModseq",
    "as": "after-delete.modseq.INBOX/accounts/sales.received",
-   "ok": 42
+   "ok": 43
   },
   {
    "step": 218,
    "op": "getHighestModseq",
    "as": "after-delete.modseq.Sent Messages/accounts/admin.sent",
-   "ok": 48
+   "ok": 49
   },
   {
    "step": 219,
    "op": "getHighestModseq",
    "as": "after-delete.modseq.Archive.received",
-   "ok": 46
+   "ok": 47
   },
   {
    "step": 220,
    "op": "getHighestModseq",
    "as": "after-delete.modseq.Starred.received",
-   "ok": 46
+   "ok": 47
   },
   {
    "step": 221,
    "op": "getHighestModseq",
    "as": "after-delete.modseq.Trash.received",
-   "ok": 40
+   "ok": 41
   },
   {
    "step": 222,
@@ -3725,7 +3737,8 @@
     "expunged": false,
     "insight": null,
     "uid_domain": 14,
-    "modseq": 46,
+    "uid_inbox": 0,
+    "modseq": 47,
     "spam_score": 0,
     "spam_reasons": null,
     "is_spam": false,
@@ -3765,7 +3778,8 @@
     "expunged": false,
     "insight": null,
     "uid_domain": 12,
-    "modseq": 45,
+    "uid_inbox": 0,
+    "modseq": 46,
     "spam_score": 0,
     "spam_reasons": null,
     "is_spam": false,
@@ -3805,7 +3819,8 @@
     "expunged": false,
     "insight": null,
     "uid_domain": 11,
-    "modseq": 42,
+    "uid_inbox": 0,
+    "modseq": 43,
     "spam_score": 0,
     "spam_reasons": null,
     "is_spam": false,
@@ -3845,7 +3860,8 @@
     "expunged": false,
     "insight": null,
     "uid_domain": 13,
-    "modseq": 44,
+    "uid_inbox": 0,
+    "modseq": 45,
     "spam_score": 0,
     "spam_reasons": null,
     "is_spam": true,
@@ -3885,7 +3901,8 @@
     "expunged": false,
     "insight": null,
     "uid_domain": 1,
-    "modseq": 39,
+    "uid_inbox": 0,
+    "modseq": 40,
     "spam_score": 0,
     "spam_reasons": null,
     "is_spam": false,
@@ -3929,7 +3946,8 @@
     "expunged": false,
     "insight": null,
     "uid_domain": 900,
-    "modseq": 42,
+    "uid_inbox": 0,
+    "modseq": 43,
     "spam_score": 0,
     "spam_reasons": null,
     "is_spam": false,
@@ -3991,7 +4009,8 @@
     "expunged": false,
     "insight": null,
     "uid_domain": 8,
-    "modseq": 42,
+    "uid_inbox": 0,
+    "modseq": 43,
     "spam_score": 0,
     "spam_reasons": null,
     "is_spam": false,
@@ -4090,7 +4109,8 @@
      "summary": "A report"
     },
     "uid_domain": 1,
-    "modseq": 41,
+    "uid_inbox": 0,
+    "modseq": 42,
     "spam_score": 3,
     "spam_reasons": [],
     "is_spam": false,
@@ -4133,7 +4153,8 @@
     "expunged": false,
     "insight": null,
     "uid_domain": 2,
-    "modseq": 40,
+    "uid_inbox": 0,
+    "modseq": 41,
     "spam_score": 0,
     "spam_reasons": null,
     "is_spam": false,
@@ -4173,7 +4194,8 @@
     "expunged": false,
     "insight": null,
     "uid_domain": 6,
-    "modseq": 42,
+    "uid_inbox": 0,
+    "modseq": 43,
     "spam_score": 0,
     "spam_reasons": null,
     "is_spam": false,
@@ -4232,7 +4254,8 @@
     "expunged": false,
     "insight": null,
     "uid_domain": 2,
-    "modseq": 47,
+    "uid_inbox": 7,
+    "modseq": 48,
     "spam_score": 0,
     "spam_reasons": null,
     "is_spam": false,
@@ -4295,7 +4318,8 @@
     "expunged": false,
     "insight": null,
     "uid_domain": 1,
-    "modseq": 48,
+    "uid_inbox": 0,
+    "modseq": 49,
     "spam_score": 0,
     "spam_reasons": null,
     "is_spam": false,
@@ -4351,7 +4375,8 @@
     "expunged": false,
     "insight": null,
     "uid_domain": 4,
-    "modseq": 40,
+    "uid_inbox": 0,
+    "modseq": 41,
     "spam_score": 12,
     "spam_reasons": [
      "Suspicious subject",
@@ -4407,7 +4432,8 @@
     "expunged": false,
     "insight": null,
     "uid_domain": 5,
-    "modseq": 44,
+    "uid_inbox": 0,
+    "modseq": 45,
     "spam_score": 0,
     "spam_reasons": null,
     "is_spam": true,
@@ -4447,7 +4473,8 @@
     "expunged": false,
     "insight": null,
     "uid_domain": 16,
-    "modseq": 42,
+    "uid_inbox": 0,
+    "modseq": 43,
     "spam_score": 0,
     "spam_reasons": null,
     "is_spam": false,
@@ -4491,6 +4518,7 @@
     "expunged": false,
     "insight": null,
     "uid_domain": "<conc>",
+    "uid_inbox": 0,
     "modseq": "<conc>",
     "spam_score": 0,
     "spam_reasons": null,
@@ -4535,6 +4563,7 @@
     "expunged": false,
     "insight": null,
     "uid_domain": "<conc>",
+    "uid_inbox": 0,
     "modseq": "<conc>",
     "spam_score": 0,
     "spam_reasons": null,
@@ -4579,6 +4608,7 @@
     "expunged": false,
     "insight": null,
     "uid_domain": "<conc>",
+    "uid_inbox": 0,
     "modseq": "<conc>",
     "spam_score": 0,
     "spam_reasons": null,
@@ -4623,6 +4653,7 @@
     "expunged": false,
     "insight": null,
     "uid_domain": "<conc>",
+    "uid_inbox": 0,
     "modseq": "<conc>",
     "spam_score": 0,
     "spam_reasons": null,
@@ -4667,6 +4698,7 @@
     "expunged": false,
     "insight": null,
     "uid_domain": "<conc>",
+    "uid_inbox": 0,
     "modseq": "<conc>",
     "spam_score": 0,
     "spam_reasons": null,
@@ -4711,6 +4743,7 @@
     "expunged": false,
     "insight": null,
     "uid_domain": "<conc>",
+    "uid_inbox": 0,
     "modseq": "<conc>",
     "spam_score": 0,
     "spam_reasons": null,
@@ -4755,6 +4788,7 @@
     "expunged": false,
     "insight": null,
     "uid_domain": "<conc>",
+    "uid_inbox": 0,
     "modseq": "<conc>",
     "spam_score": 0,
     "spam_reasons": null,
@@ -4799,6 +4833,7 @@
     "expunged": false,
     "insight": null,
     "uid_domain": "<conc>",
+    "uid_inbox": 0,
     "modseq": "<conc>",
     "spam_score": 0,
     "spam_reasons": null,
@@ -4851,6 +4886,7 @@
     "expunged": false,
     "insight": null,
     "uid_domain": 1,
+    "uid_inbox": 0,
     "modseq": 2,
     "spam_score": 0,
     "spam_reasons": null,
@@ -4891,6 +4927,7 @@
     "expunged": false,
     "insight": null,
     "uid_domain": "<conc>",
+    "uid_inbox": 0,
     "modseq": "<conc>",
     "spam_score": 0,
     "spam_reasons": null,
@@ -4931,6 +4968,7 @@
     "expunged": false,
     "insight": null,
     "uid_domain": 40,
+    "uid_inbox": 0,
     "modseq": 9,
     "spam_score": 0,
     "spam_reasons": null,
@@ -4971,6 +5009,7 @@
     "expunged": false,
     "insight": null,
     "uid_domain": 41,
+    "uid_inbox": 0,
     "modseq": 8,
     "spam_score": 0,
     "spam_reasons": null,
@@ -5011,6 +5050,7 @@
     "expunged": false,
     "insight": null,
     "uid_domain": 7,
+    "uid_inbox": 0,
     "modseq": 3,
     "spam_score": 0,
     "spam_reasons": null,
@@ -5091,6 +5131,7 @@
      "summary": "nul"
     },
     "uid_domain": 1,
+    "uid_inbox": 0,
     "modseq": 1,
     "spam_score": 0,
     "spam_reasons": null,
@@ -5159,6 +5200,12 @@
     "mailbox": "INBOX",
     "mail_id": "mail(a0000000-0000-4000-8000-000000000001 <no-envelope@example.com>)",
     "uid": 6
+   },
+   {
+    "user_id": "a0000000-0000-4000-8000-000000000001",
+    "mailbox": "INBOX",
+    "mail_id": "mail(a0000000-0000-4000-8000-000000000001 <self@example.com>)",
+    "uid": 7
    },
    {
     "user_id": "a0000000-0000-4000-8000-000000000001",
@@ -5567,7 +5614,7 @@
     "uid_kind": "modseq",
     "uid_scope": "",
     "sent": false,
-    "last_uid": 49
+    "last_uid": 50
    },
    {
     "user_id": "a0000000-0000-4000-8000-000000000002",

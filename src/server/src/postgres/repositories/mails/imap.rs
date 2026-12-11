@@ -36,7 +36,7 @@ use super::imap_query::{
     build_all_uids_query, build_count_messages_query, build_expunge_deleted_filters,
     build_expunge_deleted_inbox_query, build_expunge_deleted_select_query, build_expunge_uids_filters,
     build_expunge_uids_select_query, build_first_unseen_uid_query, build_mail_flag_updates_query,
-    build_mails_by_range_query, build_scoped_expunge_deleted_select_query, build_scoped_expunge_uids_select_query,
+    build_mails_by_range_query, build_scoped_expunge_deleted_select_query, build_domain_expunge_uids_select_query,
     build_search_mails_by_uid_query, mail_is, mails, mapped_box, whole_number, SimplifiedCriterion, Window,
 };
 use super::inflight::single_flight;
@@ -875,13 +875,16 @@ pub async fn expunge_mails_by_uid(
     if uids.is_empty() {
         return Ok(Vec::new());
     }
+    // Only the unified Sent view, unscoped, takes the single UPDATE: the
+    // received side's views number a sent mail filed into INBOX by its
+    // `uid_inbox`, which the filter bag cannot name.
     let expunged = match domains {
-        Some(domains) if uses_domain_uid_space(mailbox) => {
-            let scoped = build_scoped_expunge_uids_select_query(user_id, mailbox, sent, uids, domains);
-            expunge_mapped(user_id, scoped, ExpungeGuard::NotExpunged).await
+        None if sent && uses_domain_uid_space(mailbox) => {
+            expunge_domain(user_id, &build_expunge_uids_filters(user_id, mailbox, sent, uids)).await
         }
         _ if uses_domain_uid_space(mailbox) => {
-            expunge_domain(user_id, &build_expunge_uids_filters(user_id, mailbox, sent, uids)).await
+            let lookup = build_domain_expunge_uids_select_query(user_id, mailbox, sent, uids, domains);
+            expunge_mapped(user_id, lookup, ExpungeGuard::NotExpunged).await
         }
         _ => {
             let lookup = build_expunge_uids_select_query(user_id, mailbox, sent, uids, domains);

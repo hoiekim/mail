@@ -235,6 +235,8 @@ describe("POST /api/mails/send — the stored Sent mail", () => {
       expunged: false,
       insight: null,
       uid_domain: 1,
+      // Sent to nobody of its sender's own: not filed into INBOX.
+      uid_inbox: 0,
       modseq: "1",
       spam_score: 0,
       spam_reasons: null,

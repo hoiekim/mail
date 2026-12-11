@@ -902,6 +902,9 @@ impl Store {
             }),
             mailbox: destination.filter(|name| !is_domain_scoped(name)).map(str::to_string),
             domain_mailbox: destination.and_then(domain_view_for_destination).map(str::to_string),
+            // A message a client files is filed where it names, and nowhere
+            // else: only a send files its sender's copy into INBOX too.
+            inbox_filing: None,
         }
     }
 

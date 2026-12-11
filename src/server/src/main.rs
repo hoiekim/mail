@@ -72,8 +72,14 @@ fn main() {
         Some((command, rest)) if command == "migrate" && rest.is_empty() => {
             std::process::exit(mail_server::postgres::migration::command())
         }
+        Some((command, rest)) if command == "file-sent-to-self" && rest.is_empty() => {
+            std::process::exit(mail_server::postgres::repositories::mails::inbox_filing::command())
+        }
         Some(_) => {
-            eprintln!("Usage:\n  mail-server\n  mail-server migrate\n{}", mail_server::user_admin::command::COMMANDS);
+            eprintln!(
+                "Usage:\n  mail-server\n  mail-server migrate\n  mail-server file-sent-to-self\n{}",
+                mail_server::user_admin::command::COMMANDS
+            );
             std::process::exit(1);
         }
     }

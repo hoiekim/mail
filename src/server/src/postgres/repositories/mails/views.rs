@@ -22,7 +22,7 @@
 
 use hoie_database_client::{all, col, Expr};
 
-use super::domain_scope::mail_in_domains;
+use super::domain_scope::mail_in_domains_on_side;
 
 pub const INBOX_ACCOUNTS_PREFIX: &str = "INBOX/accounts/";
 
@@ -107,13 +107,15 @@ pub fn membership_filter(mailbox: Option<&str>, sent: bool) -> MembershipFilter 
 /// those columns.
 ///
 /// With `domains`, the box additionally shows only the mail of those of the
-/// owner's domains ([`mail_in_domains`]): an IMAP login scoped to one domain
-/// sees that domain's mail in every box.
+/// owner's domains ([`mail_in_domains_on_side`]): an IMAP login scoped to one
+/// domain sees that domain's mail in every box. A box of the received side
+/// reads every mail it shows as received, a sent mail filed into INBOX
+/// included.
 pub fn membership_expr(mailbox: Option<&str>, sent: bool, domains: Option<&[String]>) -> Expr {
     let mut terms: Vec<Expr> =
         membership_filter(mailbox, sent).into_iter().map(|(column, value)| col(column).eq(value)).collect();
     if let Some(domains) = domains {
-        terms.push(mail_in_domains(domains));
+        terms.push(mail_in_domains_on_side(sent, domains));
     }
     all(terms)
 }
@@ -198,17 +200,26 @@ mod tests {
 
     #[test]
     fn a_login_scoped_to_domains_sees_only_their_mail_in_every_box() {
+        use super::super::domain_scope::{mail_delivered_to_domains, mail_in_domains};
+
         let domains = vec!["a.example".to_string()];
-        let scoped = |terms: &[(&str, bool)]| match rule(terms) {
+        let scoped = |terms: &[(&str, bool)], scope: Expr| match rule(terms) {
             Expr::And(mut parts) => {
-                parts.push(mail_in_domains(&domains));
+                parts.push(scope);
                 Expr::And(parts)
             }
             other => panic!("not a conjunction: {other:?}"),
         };
-        assert_eq!(membership_expr(Some(JUNK_VIEW), false, Some(&domains)), scoped(&[("is_spam", true)]));
-        assert_eq!(membership_expr(None, false, Some(&domains)), scoped(&[("is_spam", false), ("draft", false)]));
-        assert_eq!(membership_expr(Some("Archive"), false, Some(&domains)), scoped(&[]));
+        // The received side reads its mail as delivered, the sent side by
+        // its sender.
+        let received = || mail_delivered_to_domains(&domains);
+        assert_eq!(membership_expr(Some(JUNK_VIEW), false, Some(&domains)), scoped(&[("is_spam", true)], received()));
+        assert_eq!(
+            membership_expr(None, false, Some(&domains)),
+            scoped(&[("is_spam", false), ("draft", false)], received())
+        );
+        assert_eq!(membership_expr(Some("Archive"), false, Some(&domains)), scoped(&[], received()));
+        assert_eq!(membership_expr(None, true, Some(&domains)), scoped(&[], mail_in_domains(&domains)));
     }
 
     // the IMAP-side folder table agrees with the predicate

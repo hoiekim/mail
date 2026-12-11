@@ -120,6 +120,8 @@ describe("what one delivery stores", () => {
       expunged: false,
       insight: null,
       uid_domain: 1,
+      // A sent mail's UID in INBOX; a received one is numbered by uid_domain.
+      uid_inbox: 0,
       modseq: "1",
       spam_score: 0,
       spam_reasons: [],
