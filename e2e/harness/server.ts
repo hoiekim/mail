@@ -129,7 +129,8 @@ interface Launch {
   failFastOnPortClash?: boolean;
 }
 
-const isPortClash = (logs: string) => /EADDRINUSE|Address already in use|address in use|Failed to listen/i.test(logs);
+/** Whether `logs` say the server could not bind a port: such a start is retried on fresh ports. */
+export const isPortClash = (logs: string) => /EADDRINUSE|Address already in use|address in use|Failed to listen/i.test(logs);
 
 const launch = async ({
   env,
