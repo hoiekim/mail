@@ -55,13 +55,18 @@ pub struct MailgunResponse {
 }
 
 /// A failed Mailgun request. `status` is the HTTP status, or 400 when no
-/// response arrived; `message` is the response's error or status text.
+/// response arrived; `message` is the response's error or status text;
+/// `domain` is the Mailgun domain the request was for, empty when unknown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailgunApiError {
     pub status: u16,
     pub message: String,
     pub details: String,
+    pub domain: String,
 }
+
+/// How much of Mailgun's answer a log line or an alarm carries.
+const DETAILS_MAX: usize = 300;
 
 impl MailgunApiError {
     /// Reads `body`: its `error` field, else the status text; `details` is a
@@ -76,13 +81,47 @@ impl MailgunApiError {
             Value::String(text) => text.clone(),
             _ => field("message").unwrap_or_default(),
         };
-        MailgunApiError { status, message, details }
+        MailgunApiError { status, message, details, domain: String::new() }
+    }
+
+    /// The same error, for a request about `domain`.
+    pub fn for_domain(mut self, domain: &str) -> MailgunApiError {
+        self.domain = domain.to_string();
+        self
+    }
+
+    /// Mailgun's answer, cut to [`DETAILS_MAX`] UTF-16 units.
+    pub fn short_details(&self) -> String {
+        js::utf16_truncate(&self.details, DETAILS_MAX)
+    }
+
+    /// What a log line says about the failure. The request's key is never
+    /// part of an error, so it is never part of this.
+    pub fn log_context(&self) -> Value {
+        json!({
+            "mailgunDomain": self.domain,
+            "status": self.status,
+            "mailgunMessage": self.message,
+            "details": self.short_details(),
+        })
     }
 }
 
+/// The message, then the domain, status and Mailgun's answer when known:
+/// `Unauthorized (domain: example.com, status: 401, details: Forbidden)`.
 impl std::fmt::Display for MailgunApiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
+        f.write_str(&self.message)?;
+        let mut parts = Vec::new();
+        if !self.domain.is_empty() {
+            parts.push(format!("domain: {}", self.domain));
+        }
+        parts.push(format!("status: {}", self.status));
+        let details = self.short_details();
+        if !details.is_empty() && details != self.message {
+            parts.push(format!("details: {details}"));
+        }
+        write!(f, " ({})", parts.join(", "))
     }
 }
 
@@ -254,6 +293,13 @@ pub async fn create_mailgun_message(domain: &str, message: &MailgunMessage) -> a
     let key = env::var("MAILGUN_KEY").unwrap_or_else(|| "mailgun_key".to_string());
     let api_root = env::non_empty("MAILGUN_URL").unwrap_or_else(|| DEFAULT_MAILGUN_URL.to_string());
     let url = format!("{}/v3/{domain}/messages", api_root.trim_end_matches('/'));
+    send_message_request(&url, &key, message).await.map_err(|error| match error.downcast::<MailgunApiError>() {
+        Ok(api) => api.for_domain(domain).into(),
+        Err(other) => other,
+    })
+}
+
+async fn send_message_request(url: &str, key: &str, message: &MailgunMessage) -> anyhow::Result<MailgunResponse> {
     let encoded = encode_mailgun_message(message)?;
     if encoded.length > MAX_BODY_BYTES {
         return Err(MailgunApiError::new(
@@ -270,7 +316,7 @@ pub async fn create_mailgun_message(domain: &str, message: &MailgunMessage) -> a
     };
     let exchange = async {
         let response = http_client()
-            .post(&url)
+            .post(url)
             .header("Authorization", authorization)
             .header("Content-Type", &encoded.content_type)
             .header("Content-Length", encoded.length.to_string())
@@ -571,6 +617,18 @@ mod tests {
         let error = MailgunApiError::new(400, "ECONNREFUSED", &json!("connect failed"));
         assert_eq!((error.message.as_str(), error.details.as_str()), ("ECONNREFUSED", "connect failed"));
         assert_eq!(MailgunApiError::new(400, "X", &json!({ "error": 5 })).message, "5");
+    }
+
+    #[test]
+    fn an_error_says_which_domain_and_what_mailgun_answered() {
+        let refused = MailgunApiError::new(401, "Unauthorized", &json!("Forbidden")).for_domain("custom.example");
+        assert_eq!(refused.to_string(), "Unauthorized (domain: custom.example, status: 401, details: Forbidden)");
+        // Details that repeat the message, and an unknown domain, are left out.
+        let custom = MailgunApiError::new(400, "Bad Request", &json!({ "error": "bad" }));
+        assert_eq!(custom.to_string(), "bad (status: 400)");
+        let long = MailgunApiError::new(500, "Internal Server Error", &json!("x".repeat(1000)));
+        assert_eq!(long.short_details().len(), DETAILS_MAX);
+        assert!(long.to_string().len() < 400);
     }
 
     #[test]

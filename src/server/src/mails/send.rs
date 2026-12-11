@@ -203,24 +203,52 @@ impl Default for SendMailOptions {
     }
 }
 
-/// Logs and alarms a failed send, and words it for the person who sent it.
+/// Whether a failed send means only that Mailgun can't send for `domain`
+/// yet, which is the sender's to act on rather than a fault to alarm.
 ///
-/// Mailgun answers 404 for a sending domain it doesn't have. Any user can
-/// verify a domain outside the served zone and send from it before the
-/// operator has added it to Mailgun, so that refusal is the sender's to act
-/// on: it is logged at warn and never alarms. A 404 for the zone or a name
-/// under it (every account's own domain, and every system mail) means the
-/// operator's own Mailgun setup is broken, so it alarms like any other fault.
+/// Any user can verify a domain outside the served zone and send from it
+/// before the operator has set it up in Mailgun. Mailgun then answers 404
+/// (the account has no such domain), or 401 / 403 when the key is a sending
+/// key for another domain, or the account's key may not send for this one.
+/// For the zone and the names under it (every account's own domain, and
+/// every system mail) the same answers mean the operator's own Mailgun setup
+/// is broken: that alarms like any other fault. A key that is broken outright
+/// shows up there too, so leaving it unalarmed here hides nothing.
+fn is_unprovisioned_domain(status: Option<u16>, domain: &str) -> bool {
+    matches!(status, Some(401 | 403 | 404)) && !is_in_served_zone(domain)
+}
+
+/// What a log line says about a failed send: the domain sent from, and what
+/// Mailgun answered when it answered.
+fn failure_context(error: &anyhow::Error, domain: &str) -> Value {
+    let mut context = match error.downcast_ref::<MailgunApiError>() {
+        Some(api) => api.log_context(),
+        None => json!({}),
+    };
+    if let Value::Object(fields) = &mut context {
+        fields.insert("domain".into(), json!(domain));
+    }
+    context
+}
+
+/// Logs and alarms a failed send, and words it for the person who sent it.
+/// See [`is_unprovisioned_domain`] for the refusals that are logged at warn
+/// and never alarm.
 fn sending_failure(error: &anyhow::Error, domain: &str) -> MailSendingError {
-    let status = error.downcast_ref::<MailgunApiError>().map(|api| api.status);
-    if status == Some(404) && !is_in_served_zone(domain) {
-        logger::warn_with("Mailgun has no sending domain for this send", json!({ "domain": domain }), error);
+    let api = error.downcast_ref::<MailgunApiError>();
+    let context = failure_context(error, domain);
+    if is_unprovisioned_domain(api.map(|api| api.status), domain) {
+        logger::warn_with("Mailgun can't send for this domain yet", context, error);
         return MailSendingError(format!(
             "This server can't send from {domain} yet. Ask its operator to add the domain to Mailgun."
         ));
     }
-    logger::error_with("Email sending request failed", json!({}), error);
-    Alarm::error("send.failed", "Mail Send Failed", format!("**Error:** {error}")).detail(error.to_string()).spawn();
+    logger::error_with("Email sending request failed", context, error);
+    Alarm::error("send.failed", "Mail Send Failed", format!("**Error:** {error}"))
+        .detail(error.to_string())
+        .field("domain", domain)
+        .field("status", api.map(|api| api.status))
+        .spawn();
     MailSendingError(sending_message(error))
 }
 
@@ -535,9 +563,39 @@ mod tests {
     }
 
     #[test]
+    fn only_a_refused_domain_outside_the_zone_is_left_to_the_sender() {
+        let zone = crate::domains::served_zone();
+        let own = format!("bob.{zone}");
+        for status in [401, 403, 404] {
+            assert!(is_unprovisioned_domain(Some(status), "custom.example"), "{status}");
+            assert!(!is_unprovisioned_domain(Some(status), &zone), "{status}");
+            assert!(!is_unprovisioned_domain(Some(status), &own), "{status}");
+        }
+        for status in [Some(400), Some(429), Some(500), None] {
+            assert!(!is_unprovisioned_domain(status, "custom.example"), "{status:?}");
+        }
+    }
+
+    #[test]
+    fn a_failure_is_logged_with_its_domain_and_mailguns_answer() {
+        let refused = MailgunApiError::new(401, "Unauthorized", &json!("Forbidden")).for_domain("custom.example");
+        assert_eq!(
+            failure_context(&anyhow::Error::new(refused), "custom.example"),
+            json!({
+                "mailgunDomain": "custom.example",
+                "status": 401,
+                "mailgunMessage": "Unauthorized",
+                "details": "Forbidden",
+                "domain": "custom.example",
+            })
+        );
+        assert_eq!(failure_context(&anyhow::anyhow!("disk full"), "x.example"), json!({ "domain": "x.example" }));
+    }
+
+    #[test]
     fn delivery_failures_are_worded_for_the_user() {
         let wording = |status: u16, message: &str| {
-            sending_message(&anyhow::Error::new(MailgunApiError { status, message: message.into(), details: String::new() }))
+            sending_message(&anyhow::Error::new(MailgunApiError { status, message: message.into(), details: String::new(), domain: String::new() }))
         };
         assert_eq!(wording(401, "Unauthorized"), "Email service not configured correctly");
         assert_eq!(wording(403, "Forbidden"), "Email service not configured correctly");

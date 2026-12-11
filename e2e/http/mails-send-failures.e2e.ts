@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { MAILGUN_KEY, startServer, waitFor, type MailgunReply, type TestServer } from "../harness";
+import { MAILGUN_KEY, giveDomains, startServer, waitFor, type MailgunReply, type TestServer } from "../harness";
 import { JSON_TYPE, countMails, failed, fields, latestMail, multipart, newMailbox, type Mailbox } from "./mails-helpers";
 
 let server: TestServer;
@@ -275,4 +275,30 @@ describe("POST /api/mails/send — Mailgun configuration", () => {
       await configured.stop();
     }
   }, 90_000);
+});
+
+describe("POST /api/mails/send — Mailgun can't send for a custom domain yet", () => {
+  const CUSTOM = "custom-refused.example";
+  const NOT_YET = `This server can't send from ${CUSTOM} yet. Ask its operator to add the domain to Mailgun.`;
+
+  test("401, 403 and 404 from a domain outside the served zone are the sender's to act on, and raise no alarm", async () => {
+    const owner = await newMailbox(server);
+    await giveDomains(server, owner.id, [CUSTOM]);
+    const before = server.alarms.alarms.length;
+    for (const reply of [
+      () => new Response("Forbidden", { status: 401 }),
+      () => Response.json({ message: "nope" }, { status: 403 }),
+      () => Response.json({ message: "Domain not found" }, { status: 404 }),
+    ]) {
+      server.mailgun.reset();
+      server.mailgun.replyAlways(reply);
+      const { body } = await owner.client.post("/api/mails/send", { ...BASE, senderDomain: CUSTOM });
+      expect(body).toEqual(failed(NOT_YET));
+      expect(server.mailgun.requests.map((request) => request.domain)).toEqual([CUSTOM]);
+    }
+    server.mailgun.reset();
+    // An alarm is posted without waiting for it; give one the time to arrive.
+    await Bun.sleep(500);
+    expect(server.alarms.alarms.slice(before).filter((alarm) => alarm.description.includes(CUSTOM))).toEqual([]);
+  });
 });

@@ -415,7 +415,12 @@ the move, and the mail already stored stays with the previous owner.
 
 To send from a domain outside the served zone, the Mailgun account has to have
 that domain too: Mail sends through the Mailgun domain of the same name. Until
-it does, a send from that domain is refused with a message saying so.
+it does, a send from that domain is refused with a message saying so. That
+holds as well when `MAILGUN_KEY` may not send for the domain: a Domain Sending
+Key sends only for the Mailgun domain it was made on, so sending from other
+domains needs an account API key. Mailgun's 401, 403 and 404 for such a domain
+are logged at warn and raise no alarm; for `<EMAIL_DOMAIN>` and the names under
+it they alarm as any other failure.
 
 Removing a domain stops new mail to it. The mail already received stays with
 you, and its addresses stay in your accounts list. The same holds when someone
