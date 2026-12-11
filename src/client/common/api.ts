@@ -170,3 +170,21 @@ export interface DomainsGetResponse {
   domains: DomainEntry[];
   claims: DomainClaimEntry[];
 }
+
+/** A host that takes a domain's mail, as an MX record names it. */
+export interface MailServer {
+  priority: number;
+  host: string;
+}
+
+// /api/domains/mail-servers
+
+export interface MailServersGetResponse {
+  /**
+   * The served zone's most preferred mail servers (its MX records at their
+   * lowest priority number, leaving out any backup): where a domain added here
+   * points its MX records. Empty when the zone has no MX record; null when the
+   * server could not ask DNS.
+   */
+  mailServers: MailServer[] | null;
+}

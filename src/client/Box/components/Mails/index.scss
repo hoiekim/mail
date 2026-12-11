@@ -6,23 +6,68 @@
   justify-content: center;
   align-items: center;
 
-  div {
+  > div {
     max-width: 600px;
-    padding: 1rem;
-    position: relative;
-    top: -3vh;
+    padding: 1rem 1.25rem 2rem;
+    color: var(--textSoft);
+    line-height: 1.55;
   }
 
   h1 {
+    margin: 0.5rem 0 1rem;
     font-weight: 500;
     color: var(--orange);
+    text-align: center;
   }
 
-  h1,
-  h2,
-  p {
+  // The welcome under the title and the closing line frame the page,
+  // centered; the two lists between them read left to right.
+  h1 + p,
+  p:last-child {
     text-align: center;
-    line-height: 1.8;
+    text-wrap: balance;
+  }
+
+  h1 + p {
+    margin: 0 0 1.5rem;
+    font-size: 1.05rem;
+    color: var(--textBright);
+  }
+
+  p:last-child {
+    margin: 1.5rem 0 0;
+    color: var(--textDim);
+  }
+
+  h2 {
+    margin: 1.5rem 0 0.5rem;
+    font-size: 1.1rem;
+    font-weight: 600;
+    color: var(--textBrighter);
+  }
+
+  ul {
+    margin: 0;
+    padding-left: 1.25rem;
+  }
+
+  li {
+    margin: 0.5rem 0;
+  }
+
+  strong {
+    font-weight: 600;
+    color: var(--textBright);
+  }
+
+  // Example addresses: long enough to wrap on a phone, anywhere they must.
+  code {
+    padding: 0.1em 0.35em;
+    border-radius: 4px;
+    background: var(--surface);
+    color: var(--textBright);
+    font-size: 0.9em;
+    overflow-wrap: anywhere;
   }
 }
 

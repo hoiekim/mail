@@ -54,7 +54,8 @@ import {
   formatDataAge,
   isShowingStaleData,
   useFeedback,
-  useResolvedTheme
+  useResolvedTheme,
+  defaultDomainOf
 } from "client";
 import {
   AccountsCache,
@@ -72,6 +73,7 @@ import {
 /** Rows kept loaded beyond the ones on screen: three scroll steps of eight. */
 const PREFETCH_ROWS = 24;
 import { emptyFolderState } from "./emptyState";
+import { fillLandingText } from "./gettingStarted";
 import {
   Conversation,
   conversationSenders,
@@ -115,16 +117,23 @@ import { isPageEscape } from "../../pageEscape";
 
 import "./index.scss";
 
+// The landing page: what Mail is and what it can do, shown until an account
+// or folder is picked. Its examples name the reader's own domain, the one the
+// header shows.
 const GettingStarted = () => {
+  const { domains, userInfo, domainName } = useContext(Context);
   const queryUrl = "/text/getting_started.md";
 
-  const fetchMessage = () => call.text(queryUrl).then((r) => marked(r));
+  const fetchMessage = () => call.text(queryUrl);
 
   const query = useQuery<string>(queryUrl, fetchMessage);
 
+  const domain = defaultDomainOf(domains ?? [], userInfo?.username, domainName);
+  const __html = query.data ? marked(fillLandingText(query.data, domain)) : "";
+
   return (
     <div className="getting_started">
-      <div dangerouslySetInnerHTML={{ __html: query.data || "" }} />
+      <div dangerouslySetInnerHTML={{ __html }} />
     </div>
   );
 };

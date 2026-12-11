@@ -21,14 +21,145 @@
     color: var(--textDim);
   }
 
-  .domain-record {
-    margin-top: 0.4rem;
-    font-size: 0.8rem;
+  > .allowlist-hint {
+    margin-bottom: 0.5rem;
+
+    &:last-of-type {
+      margin-bottom: 1rem;
+    }
+  }
+
+  code {
+    color: var(--textBright);
+    // Wrap a long name or token only where it has to.
+    overflow-wrap: anywhere;
+  }
+
+  .domain-setup {
+    margin-top: 0.6rem;
+    font-size: 0.85rem;
     color: var(--textDim);
-    word-break: break-all;
+
+    p {
+      margin: 0 0 0.6rem;
+    }
+  }
+
+  .domain-setup-note {
+    margin: 0.4rem 0 0;
+    font-size: 0.85rem;
+    color: var(--textDim);
+  }
+
+  // The list rows' styles reach these nested lists too; undo them.
+  .allowlist-entries .domain-steps > li,
+  .allowlist-entries .domain-tips > li {
+    display: list-item;
+    border-top: none;
+  }
+
+  .domain-steps {
+    list-style: none;
+    counter-reset: step;
+    margin: 0;
+    padding: 0;
+
+    > li {
+      counter-increment: step;
+      padding: 0.5rem 0;
+    }
+  }
+
+  .domain-step-title {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    color: var(--textBright);
+    font-weight: 600;
+
+    &::before {
+      content: counter(step);
+      flex: 0 0 1.4rem;
+      height: 1.4rem;
+      border-radius: 50%;
+      background-color: var(--surfaceRaised);
+      color: var(--textBrighter);
+      font-size: 0.75rem;
+      line-height: 1.4rem;
+      text-align: center;
+    }
+  }
+
+  .dns-record {
+    margin: 0.4rem 0 0;
+    padding: 0.4rem 0.6rem;
+    border: 1px solid var(--surface);
+    border-radius: 8px;
+    background-color: var(--bg);
+
+    > div {
+      display: flex;
+      align-items: baseline;
+      gap: 0.5rem;
+      padding: 0.2rem 0;
+    }
+
+    dt {
+      flex: 0 0 3.6rem;
+      color: var(--textDim);
+    }
+
+    dd {
+      flex: 1;
+      min-width: 0;
+      margin: 0;
+      display: flex;
+      align-items: baseline;
+      gap: 0.5rem;
+    }
 
     code {
-      color: var(--text);
+      font-size: 0.8rem;
+    }
+
+    .dns-value {
+      min-width: 0;
+      // One tap selects the whole value, for a browser that can't copy.
+      user-select: all;
+    }
+  }
+
+  .text-button.copy-button {
+    flex-shrink: 0;
+    margin-left: auto;
+    padding: 0.1rem 0.5rem;
+    font-size: 0.75rem;
+  }
+
+  .domain-tips {
+    margin: 0.4rem 0 0.8rem;
+    padding-left: 1.2rem;
+    list-style: disc;
+
+    > li {
+      padding: 0.15rem 0;
+    }
+  }
+
+  .domain-dns {
+    margin-top: 0.4rem;
+    font-size: 0.85rem;
+    color: var(--textDim);
+
+    summary {
+      cursor: pointer;
+      width: fit-content;
+
+      &:focus-visible {
+        outline: 2px solid var(--blue);
+        outline-offset: 2px;
+        border-radius: 3px;
+      }
     }
   }
 

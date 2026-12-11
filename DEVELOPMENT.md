@@ -71,7 +71,7 @@ The IMAP/SMTP port env vars exist primarily to let non-root sandboxes bind high 
 |----------|----------|-------------|
 | `SECRET` | Yes | Signs session cookies. The server refuses to boot while it is unset or a value this repository publishes; generate one with `openssl rand -base64 32`. |
 | `APP_HOSTNAME` | Recommended | The hostname mail clients use to connect to IMAP/SMTP. Must match the TLS certificate CN/SAN. Used in autoconfig XML and IMAP/SMTP TLS greetings. |
-| `EMAIL_DOMAIN` | Yes | The domain used for email addresses (`*@EMAIL_DOMAIN`). MX records should point to this domain's mail server. |
+| `EMAIL_DOMAIN` | Yes | The domain used for email addresses: `*@EMAIL_DOMAIN`, and each account's `*@<username>.EMAIL_DOMAIN`. Its MX record and a wildcard `*` MX record should point to this server (see "2. Setup DNS Records" in `docs/how_to_setup.md`). |
 | `MAILGUN_KEY` | For sending | Mailgun API key. Required to send outgoing mail. |
 | `MAILGUN_URL` | Optional | Root of Mailgun's HTTP API. Defaults to `https://api.mailgun.net`; set `https://api.eu.mailgun.net` for an EU-region domain. |
 | `DISCORD_ALARM_WEBHOOK` | Optional | Discord webhook URL for server error alarms (unhandled exceptions, 5xx errors). With the two monitor settings below, the fallback. |

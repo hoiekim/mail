@@ -92,49 +92,73 @@ pub fn new_verification_token() -> String {
     hex::encode(bytes)
 }
 
-/// What a TXT lookup can end in, short of records.
+/// What a DNS lookup can end in, short of records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TxtLookupError {
+pub enum DnsLookupError {
     /// The name has no such record.
     NoRecord,
     /// DNS could not be asked.
     Unavailable,
 }
 
-/// The TXT lookup a verification makes; replaceable for tests.
-pub trait TxtResolver: Send + Sync {
-    fn resolve_txt<'a>(&'a self, host: &'a str) -> BoxFuture<'a, Result<Vec<Vec<String>>, TxtLookupError>>;
+/// The DNS lookups domains make; replaceable for tests.
+pub trait DnsResolver: Send + Sync {
+    fn resolve_txt<'a>(&'a self, host: &'a str) -> BoxFuture<'a, Result<Vec<Vec<String>>, DnsLookupError>>;
+    /// `host`'s MX records, as (preference, exchange) pairs.
+    fn resolve_mx<'a>(&'a self, host: &'a str) -> BoxFuture<'a, Result<Vec<(u16, String)>, DnsLookupError>>;
 }
 
-struct SystemTxtResolver;
+struct SystemDnsResolver;
 
-impl TxtResolver for SystemTxtResolver {
-    fn resolve_txt<'a>(&'a self, host: &'a str) -> BoxFuture<'a, Result<Vec<Vec<String>>, TxtLookupError>> {
+fn system_resolver() -> Result<hickory_resolver::TokioAsyncResolver, DnsLookupError> {
+    hickory_resolver::TokioAsyncResolver::tokio_from_system_conf().map_err(|_| DnsLookupError::Unavailable)
+}
+
+/// Only an answer that the name or the record doesn't exist means "no record":
+/// hickory reports SERVFAIL, REFUSED and the other error codes as
+/// `NoRecordsFound` too, and those are DNS failing to answer.
+fn lookup_error(error: &hickory_resolver::error::ResolveError) -> DnsLookupError {
+    use hickory_resolver::error::ResolveErrorKind;
+    use hickory_resolver::proto::op::ResponseCode;
+    match error.kind() {
+        ResolveErrorKind::NoRecordsFound {
+            response_code: ResponseCode::NXDomain | ResponseCode::NoError,
+            ..
+        } => DnsLookupError::NoRecord,
+        _ => DnsLookupError::Unavailable,
+    }
+}
+
+impl DnsResolver for SystemDnsResolver {
+    fn resolve_txt<'a>(&'a self, host: &'a str) -> BoxFuture<'a, Result<Vec<Vec<String>>, DnsLookupError>> {
         Box::pin(async move {
-            use hickory_resolver::error::ResolveErrorKind;
-            let resolver = hickory_resolver::TokioAsyncResolver::tokio_from_system_conf()
-                .map_err(|_| TxtLookupError::Unavailable)?;
-            match resolver.txt_lookup(host).await {
-                Ok(lookup) => Ok(lookup
-                    .iter()
-                    .map(|txt| txt.txt_data().iter().map(|chunk| String::from_utf8_lossy(chunk).into_owned()).collect())
-                    .collect()),
-                Err(error) => match error.kind() {
-                    ResolveErrorKind::NoRecordsFound { .. } => Err(TxtLookupError::NoRecord),
-                    _ => Err(TxtLookupError::Unavailable),
-                },
-            }
+            let lookup = system_resolver()?.txt_lookup(host).await.map_err(|error| lookup_error(&error))?;
+            Ok(lookup
+                .iter()
+                .map(|txt| txt.txt_data().iter().map(|chunk| String::from_utf8_lossy(chunk).into_owned()).collect())
+                .collect())
+        })
+    }
+
+    fn resolve_mx<'a>(&'a self, host: &'a str) -> BoxFuture<'a, Result<Vec<(u16, String)>, DnsLookupError>> {
+        Box::pin(async move {
+            let lookup = system_resolver()?.mx_lookup(host).await.map_err(|error| lookup_error(&error))?;
+            Ok(lookup.iter().map(|mx| (mx.preference(), mx.exchange().to_utf8())).collect())
         })
     }
 }
 
-fn resolver_slot() -> &'static RwLock<Arc<dyn TxtResolver>> {
-    static SLOT: OnceLock<RwLock<Arc<dyn TxtResolver>>> = OnceLock::new();
-    SLOT.get_or_init(|| RwLock::new(Arc::new(SystemTxtResolver)))
+fn resolver_slot() -> &'static RwLock<Arc<dyn DnsResolver>> {
+    static SLOT: OnceLock<RwLock<Arc<dyn DnsResolver>>> = OnceLock::new();
+    SLOT.get_or_init(|| RwLock::new(Arc::new(SystemDnsResolver)))
 }
 
-/// Replaces the TXT lookup; for tests. Returns the previous resolver.
-pub fn set_txt_resolver(resolver: Arc<dyn TxtResolver>) -> Arc<dyn TxtResolver> {
+fn current_resolver() -> Arc<dyn DnsResolver> {
+    resolver_slot().read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+}
+
+/// Replaces the DNS lookups; for tests. Returns the previous resolver.
+pub fn set_dns_resolver(resolver: Arc<dyn DnsResolver>) -> Arc<dyn DnsResolver> {
     let mut slot = resolver_slot().write().unwrap_or_else(|poisoned| poisoned.into_inner());
     std::mem::replace(&mut *slot, resolver)
 }
@@ -151,8 +175,7 @@ pub enum VerificationCheck {
 /// joined before comparing.
 pub async fn check_verification_record(name: &str, token: &str) -> VerificationCheck {
     let record = verification_record(name, token);
-    let resolver = resolver_slot().read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
-    match resolver.resolve_txt(&record.host).await {
+    match current_resolver().resolve_txt(&record.host).await {
         Ok(records) => {
             if records.iter().any(|chunks| chunks.concat().trim() == record.value) {
                 VerificationCheck::Found
@@ -160,9 +183,48 @@ pub async fn check_verification_record(name: &str, token: &str) -> VerificationC
                 VerificationCheck::Missing
             }
         }
-        Err(TxtLookupError::NoRecord) => VerificationCheck::Missing,
-        Err(TxtLookupError::Unavailable) => VerificationCheck::Unavailable,
+        Err(DnsLookupError::NoRecord) => VerificationCheck::Missing,
+        Err(DnsLookupError::Unavailable) => VerificationCheck::Unavailable,
     }
+}
+
+/// A host that takes a domain's mail, as an MX record names it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct MailServer {
+    pub priority: u16,
+    pub host: String,
+}
+
+/// The most preferred of the mail servers `zone`'s MX records name: those at
+/// its lowest priority number, which is this server. A domain added here
+/// points its own MX records at the same hosts, so the page that adds one can
+/// say which. A backup at a higher number, such as a mail provider's inbound
+/// host, is left out: mail that lands there never reaches this server, and a
+/// backup that doesn't know the added domain refuses its mail, which bounces
+/// it where the sender would otherwise have retried. `None` when DNS could
+/// not be asked; empty when the zone has no MX record, or only the null MX
+/// that refuses all mail (RFC 7505).
+pub async fn mail_servers_of(zone: &str) -> Option<Vec<MailServer>> {
+    mail_servers_using(current_resolver().as_ref(), zone).await
+}
+
+async fn mail_servers_using(resolver: &dyn DnsResolver, zone: &str) -> Option<Vec<MailServer>> {
+    let records = match resolver.resolve_mx(zone).await {
+        Ok(records) => records,
+        Err(DnsLookupError::NoRecord) => Vec::new(),
+        Err(DnsLookupError::Unavailable) => return None,
+    };
+    let mut servers: Vec<MailServer> = records
+        .into_iter()
+        .map(|(priority, host)| MailServer { priority, host: host.trim_end_matches('.').to_lowercase() })
+        .filter(|server| !server.host.is_empty())
+        .collect();
+    servers.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.host.cmp(&b.host)));
+    servers.dedup();
+    if let Some(preferred) = servers.first().map(|server| server.priority) {
+        servers.retain(|server| server.priority == preferred);
+    }
+    Some(servers)
 }
 
 /// The domain an address is delivered into, and the owner whose rows hold it.
@@ -354,6 +416,94 @@ mod tests {
         assert_eq!(record.host, "_mail-verification.example.net");
         assert_eq!(record.value, "mail-verification=abc");
         assert_eq!(new_verification_token().len(), 48);
+    }
+
+    /// Answers every MX lookup with the same result.
+    struct FixedMx(Result<Vec<(u16, String)>, DnsLookupError>);
+
+    impl DnsResolver for FixedMx {
+        fn resolve_txt<'a>(&'a self, _host: &'a str) -> BoxFuture<'a, Result<Vec<Vec<String>>, DnsLookupError>> {
+            Box::pin(async { Err(DnsLookupError::NoRecord) })
+        }
+
+        fn resolve_mx<'a>(&'a self, _host: &'a str) -> BoxFuture<'a, Result<Vec<(u16, String)>, DnsLookupError>> {
+            Box::pin(async move { self.0.clone() })
+        }
+    }
+
+    async fn mail_servers(answer: Result<Vec<(u16, &str)>, DnsLookupError>) -> Option<Vec<MailServer>> {
+        let answer = answer.map(|records| records.into_iter().map(|(p, host)| (p, host.to_string())).collect());
+        mail_servers_using(&FixedMx(answer), "example.com").await
+    }
+
+    fn server(priority: u16, host: &str) -> MailServer {
+        MailServer { priority, host: host.to_string() }
+    }
+
+    #[tokio::test]
+    async fn mail_servers_are_the_zones_most_preferred_mx_hosts() {
+        assert_eq!(
+            mail_servers(Ok(vec![
+                (20, "Backup.Example.com."),
+                (10, "mx-b.example.com."),
+                (10, "mx-a.example.com."),
+                (10, "MX-B.example.com."),
+            ]))
+            .await,
+            // Hosts that share the lowest priority come in one order whatever
+            // order DNS answered in, and a host listed twice comes once.
+            Some(vec![server(10, "mx-a.example.com"), server(10, "mx-b.example.com")])
+        );
+    }
+
+    #[tokio::test]
+    async fn mail_servers_leave_out_a_backup_mx() {
+        // The served zone's own server first, and a provider's inbound host as
+        // a backup: only the first is this server.
+        assert_eq!(
+            mail_servers(Ok(vec![(10, "inbound.provider.example."), (1, "mail.example.com.")])).await,
+            Some(vec![server(1, "mail.example.com")])
+        );
+    }
+
+    #[tokio::test]
+    async fn mail_servers_are_empty_without_an_mx_record_or_with_a_null_mx() {
+        assert_eq!(mail_servers(Err(DnsLookupError::NoRecord)).await, Some(vec![]));
+        assert_eq!(mail_servers(Ok(vec![(0, ".")])).await, Some(vec![]));
+    }
+
+    #[tokio::test]
+    async fn mail_servers_are_unknown_when_dns_cannot_be_asked() {
+        assert_eq!(mail_servers(Err(DnsLookupError::Unavailable)).await, None);
+    }
+
+    #[tokio::test]
+    async fn mail_servers_of_asks_the_replaceable_resolver() {
+        let answer = Ok(vec![(10, "mail.example.com.".to_string())]);
+        let previous = set_dns_resolver(Arc::new(FixedMx(answer)));
+        let servers = mail_servers_of("example.com").await;
+        set_dns_resolver(previous);
+        assert_eq!(servers, Some(vec![server(10, "mail.example.com")]));
+    }
+
+    #[test]
+    fn only_a_name_or_record_that_does_not_exist_is_no_record() {
+        use hickory_resolver::error::{ResolveError, ResolveErrorKind};
+        use hickory_resolver::proto::op::{Query, ResponseCode};
+        let answered = |response_code| {
+            lookup_error(&ResolveError::from(ResolveErrorKind::NoRecordsFound {
+                query: Box::new(Query::default()),
+                soa: None,
+                negative_ttl: None,
+                response_code,
+                trusted: false,
+            }))
+        };
+        assert_eq!(answered(ResponseCode::NXDomain), DnsLookupError::NoRecord);
+        assert_eq!(answered(ResponseCode::NoError), DnsLookupError::NoRecord);
+        assert_eq!(answered(ResponseCode::ServFail), DnsLookupError::Unavailable);
+        assert_eq!(answered(ResponseCode::Refused), DnsLookupError::Unavailable);
+        assert_eq!(lookup_error(&ResolveError::from("timed out")), DnsLookupError::Unavailable);
     }
 
     #[test]

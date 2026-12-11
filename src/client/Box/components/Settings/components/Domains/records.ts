@@ -1,0 +1,46 @@
+import type { DomainClaimEntry, MailServer } from "client/common";
+
+/** A DNS record to publish, in the fields a DNS host's form asks for. */
+export interface DnsRecord {
+  type: "TXT" | "MX";
+  /**
+   * The name without the domain at its end, the way most DNS hosts take it:
+   * they add the domain themselves. "@" is the domain itself.
+   */
+  name: string;
+  /** The whole name, for a DNS host that asks for it. */
+  fullName: string;
+  value: string;
+  /** MX records only: lower is tried first. */
+  priority?: number;
+}
+
+/**
+ * `host` written relative to `domain`: "@" for the domain itself, the labels
+ * in front of it for a name under it, and `host` as it is for any other name.
+ */
+export const relativeName = (host: string, domain: string): string => {
+  const name = host.toLowerCase().replace(/\.$/, "");
+  const zone = domain.toLowerCase().replace(/\.$/, "");
+  if (name === zone) return "@";
+  if (name.endsWith(`.${zone}`)) return name.slice(0, -(zone.length + 1));
+  return host;
+};
+
+/** The TXT record that proves `claim`'s domain belongs to whoever added it. */
+export const verificationRecordOf = (claim: DomainClaimEntry): DnsRecord => ({
+  type: claim.record.type,
+  name: relativeName(claim.record.host, claim.name),
+  fullName: claim.record.host,
+  value: claim.record.value
+});
+
+/** The MX records that deliver `domain`'s mail to the same hosts as the served zone's. */
+export const mailRecordsOf = (domain: string, mailServers: MailServer[]): DnsRecord[] =>
+  mailServers.map(({ priority, host }) => ({
+    type: "MX",
+    name: "@",
+    fullName: domain,
+    value: host,
+    priority
+  }));
