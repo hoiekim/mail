@@ -6,7 +6,7 @@ use std::time::Duration;
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use mail_server::alarm::{Alarm, MONITOR_PUSH_LIMIT};
-use mail_server::postgres::initialize::{initialize_database, initialize_domains, initialize_inbox_filing};
+use mail_server::postgres::initialize::{initialize_database, initialize_domains};
 use mail_server::postgres::pool;
 use mail_server::{http, push, smtp};
 
@@ -20,7 +20,6 @@ async fn start() -> anyhow::Result<()> {
     mail_server::sso::initialize_sso()?;
     initialize_database().await?;
     initialize_domains().await?;
-    initialize_inbox_filing().await;
     push::init_push()?;
     let http_server = http::initialize_http().await?;
     // Sweeps `attachments/.incoming`, then opens SMTP_PORT, and with a
@@ -73,8 +72,14 @@ fn main() {
         Some((command, rest)) if command == "migrate" && rest.is_empty() => {
             std::process::exit(mail_server::postgres::migration::command())
         }
+        Some((command, rest)) if command == "file-sent-to-self" && rest.is_empty() => {
+            std::process::exit(mail_server::postgres::repositories::mails::inbox_filing::command())
+        }
         Some(_) => {
-            eprintln!("Usage:\n  mail-server\n  mail-server migrate\n{}", mail_server::user_admin::command::COMMANDS);
+            eprintln!(
+                "Usage:\n  mail-server\n  mail-server migrate\n  mail-server file-sent-to-self\n{}",
+                mail_server::user_admin::command::COMMANDS
+            );
             std::process::exit(1);
         }
     }

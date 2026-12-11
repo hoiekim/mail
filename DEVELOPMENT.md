@@ -350,7 +350,7 @@ Key functions:
 - The received side of the domain views (INBOX, Drafts, Junk) holds `sent = false OR uid_inbox > 0` and reads its UID as `CASE WHEN sent THEN uid_inbox ELSE uid_domain END`, through the indexes `mails_user_inbox_uid` and `mails_user_inbox_modseq`; the sent side is `sent = true`, under `uid_domain`, as before. The same rule picks the rows of the mapped boxes (`INBOX/accounts/…`, Starred, Trash) on either side.
 - Flags, mod-sequence and expunge are the row's: a STORE through INBOX shows in Sent, and moving or expunging it from INBOX takes it out of Sent too.
 - A mail to the bare served zone never leaves the server. One sent through Mailgun to another of the sender's domains comes back under Mailgun's id, while the sent copy is stored as `<{mailgun id}@{domain}>`; the delivery takes the copy's id when that copy is filed into INBOX, and is merged into it (`adopt_sent_copy_id` in `mails/receive.rs`).
-- At boot, `initialize_inbox_filing` files the mail sent to oneself before sends filed it, oldest first, under fresh UIDs (idempotent; a mail whose returned copy is stored as a mail of its own is left alone).
+- Mail sent to oneself before sends filed it is filed once, by hand, with `mail-server file-sent-to-self` (`backfill_inbox_filing`), oldest first, under fresh UIDs; it is not run at boot. It is idempotent, and a mail whose returned copy is stored as a mail of its own is left alone.
 
 ### IMAP Mailbox Hierarchy
 

@@ -18,7 +18,7 @@ Multi-round verification pattern: the operator is supposed to run you BEFORE the
 | Diff path prefix | Load |
 |---|---|
 | `src/server/src/imap/**`, `src/server/src/smtp/**`, `src/server/src/mails/**` | `docs/agents/mail-reviewer/F-imap.md` |
-| `src/server/src/postgres/**`, `scripts/migrate-from-postgres.ts`, any file adding a migration/DDL | `docs/agents/mail-reviewer/F-postgres.md` |
+| `src/server/src/postgres/**`, any file adding a migration/DDL | `docs/agents/mail-reviewer/F-postgres.md` |
 | `src/client/**`, any user-facing rendered surface | `docs/agents/mail-reviewer/F-client.md` |
 | anything else, OR diff spans ≥2 of the above areas | load ALL 3 area files |
 

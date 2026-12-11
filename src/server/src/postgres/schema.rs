@@ -24,8 +24,7 @@
 //! [`INDEX_MAILS_THREAD_SUBJECT`] finds header-less mails by, which Postgres
 //! computed in an expression index and the database cannot (it has no
 //! regular expressions). Every row has one: the writer of `subject` writes
-//! it too, and the copy from Postgres (`scripts/migrate-from-postgres.ts`)
-//! writes it for the rows it brings over.
+//! it too, and the copy from Postgres wrote it for the rows it brought over.
 
 use std::sync::LazyLock;
 

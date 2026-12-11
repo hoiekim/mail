@@ -5,7 +5,17 @@
  * in Sent. Each view numbers it by UIDs of its own; its flags are the row's.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { ADMIN_PASSWORD, addr, createUser, deliverMail, insertMail, rfc822, type TestServer, type TestUser } from "../harness";
+import {
+  ADMIN_PASSWORD,
+  addr,
+  createUser,
+  deliverMail,
+  insertMail,
+  rfc822,
+  SERVER_BINARY,
+  type TestServer,
+  type TestUser,
+} from "../harness";
 import { ImapClient, openSession } from "../harness/imap";
 import { closeAll, deliver, mailDomain, raws, responseCode, sendOverHttp, startImapServer } from "./support";
 
@@ -354,7 +364,35 @@ describe("a mail sent to oneself", () => {
 });
 
 describe("mail sent to oneself before sends filed it", () => {
-  test("is filed into INBOX and its account box when the server starts, once", async () => {
+  // A server of its own: the test takes `uid_inbox` away, which would unfile
+  // the mail the other tests sent, and counts what the command files. The
+  // helpers above read `server`, so it stands in for the shared one here.
+  let shared: TestServer;
+  beforeAll(async () => {
+    shared = server;
+    server = await startImapServer();
+  }, 90_000);
+  afterAll(async () => {
+    await server?.stop();
+    server = shared;
+  });
+
+  /** `mail-server file-sent-to-self` against `server`'s database. */
+  const fileSentToSelf = async () => {
+    const child = Bun.spawn([SERVER_BINARY, "file-sent-to-self"], {
+      env: { ...server.env, LOG_LEVEL: "error" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    return { exitCode, stdout, stderr };
+  };
+
+  test("is filed into INBOX and its account box by `mail-server file-sent-to-self`, once", async () => {
     const box = await account();
     await deliver(server, { to: box.hello, subject: "From outside" });
     await server.kill();
@@ -379,7 +417,16 @@ describe("mail sent to oneself before sends filed it", () => {
       mail_id: old.mail_id,
       uid: 1,
     });
+    // Upgrading adds the column and leaves the old mail in Sent alone.
     await server.restart();
+    const before = await session(box);
+    expect(await listing(before, "INBOX")).toEqual(["* 1 FETCH (UID 1 FLAGS ())"]);
+    before.close();
+    expect(await fileSentToSelf()).toEqual({
+      exitCode: 0,
+      stdout: "filed 1 mail(s) sent to oneself into INBOX\n",
+      stderr: "",
+    });
     const [row] = await server.db.pick("mails", ["uid_inbox"], { mail_id: old.mail_id });
     expect(row).toEqual({ uid_inbox: 2 });
     const imap = await session(box);
@@ -390,8 +437,12 @@ describe("mail sent to oneself before sends filed it", () => {
     ]);
     expect(await listing(imap, "Sent Messages")).toEqual(["* 1 FETCH (UID 1 FLAGS (\\Seen))"]);
     imap.close();
-    // A later start files nothing again.
-    await server.restart();
+    // A second run files nothing again.
+    expect(await fileSentToSelf()).toEqual({
+      exitCode: 0,
+      stdout: "filed 0 mail(s) sent to oneself into INBOX\n",
+      stderr: "",
+    });
     const again = await session(box);
     expect(await listing(again, "INBOX")).toEqual(["* 1 FETCH (UID 1 FLAGS ())", "* 2 FETCH (UID 2 FLAGS (\\Seen))"]);
     expect(await untagged(again, "STATUS INBOX (UIDNEXT)")).toEqual(['* STATUS "INBOX" (UIDNEXT 3)']);

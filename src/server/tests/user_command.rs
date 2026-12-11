@@ -1,4 +1,5 @@
-//! `mail-server user …` and `mail-server migrate`, run as the built binary:
+//! `mail-server user …`, `mail-server migrate` and
+//! `mail-server file-sent-to-self`, run as the built binary:
 //! the exit code, what it answers, and what it leaves in a real database.
 //!
 //! The usage checks always run. The rest run when `TEST_DATABASE_URL` names
@@ -178,12 +179,15 @@ fn without_a_command_or_with_an_unknown_one_the_usage_is_the_answer() {
     assert_eq!((unknown.code, unknown.stderr), (1, format!("Unknown option --bogus\nUsage:\n{COMMANDS}")));
 
     let not_user = run(unreachable, &["frobnicate"], "");
-    assert_eq!((not_user.code, not_user.stderr), (1, format!("Usage:\n  mail-server\n  mail-server migrate\n{COMMANDS}")));
+    let usage = format!("Usage:\n  mail-server\n  mail-server migrate\n  mail-server file-sent-to-self\n{COMMANDS}");
+    assert_eq!((not_user.code, not_user.stderr), (1, usage.clone()));
+    let with_an_argument = run(unreachable, &["file-sent-to-self", "alice"], "");
+    assert_eq!((with_an_argument.code, with_an_argument.stderr), (1, usage));
 }
 
 #[test]
 fn migrate_and_the_user_commands_refuse_to_run_without_a_database_url() {
-    for args in [&["migrate"][..], &["user", "disable", "nobody"]] {
+    for args in [&["migrate"][..], &["file-sent-to-self"], &["user", "disable", "nobody"]] {
         let outcome = run("", args, "");
         assert_eq!((outcome.code, outcome.stdout.as_str()), (1, ""), "{args:?}");
         assert!(
@@ -224,6 +228,21 @@ fn migrate_creates_the_schema_once_and_then_finds_it_up_to_date() {
     assert_eq!(stderr, "");
     let (code, stdout, _) = migrate();
     assert_eq!((code, stdout.as_str()), (Some(0), "the schema is up to date\n"));
+}
+
+#[test]
+fn file_sent_to_self_files_nothing_in_a_database_without_such_mail() {
+    let Some(database) = RUNTIME.block_on(TestDatabase::create("mail_file_sent_to_self")) else {
+        eprintln!("{SKIPPED}");
+        return;
+    };
+    database.drop_at_exit();
+    assert_eq!(run(&database.url, &["migrate"], "").code, 0);
+    let outcome = run(&database.url, &["file-sent-to-self"], "");
+    assert_eq!(
+        (outcome.code, outcome.stdout.as_str(), outcome.stderr.as_str()),
+        (0, "filed 0 mail(s) sent to oneself into INBOX\n", "")
+    );
 }
 
 #[test]

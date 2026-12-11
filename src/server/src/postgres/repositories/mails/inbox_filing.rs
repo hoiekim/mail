@@ -16,8 +16,9 @@
 //! under the Message-ID Mailgun gave it; such a copy is merged into the sent
 //! row ([`sent_copy_message_id`]), so the mail is in INBOX once.
 //!
-//! A send files the mail as it saves it; [`backfill_inbox_filing`] files the
-//! mail sent before sends did, at boot.
+//! A send files the mail as it saves it. The mail sent before sends did is
+//! filed once, by hand, with `mail-server file-sent-to-self` ([`command`],
+//! [`backfill_inbox_filing`]).
 //!
 //! ```ignore
 //! if let Some(address) = own_recipient(&recipients, &owned) {
@@ -37,6 +38,7 @@ use super::domain_scope::mail_addressed_to_domains;
 use crate::domains::AddressOnDomains;
 use crate::imap::util::account_to_box;
 use crate::logger;
+use crate::postgres::pool::configure_pool;
 use crate::postgres::schema::{self, INDEX_MAILS_USER_SENT_UID};
 use crate::postgres::{pool, DbResult, Executor};
 
@@ -157,23 +159,65 @@ async fn owned_domains_by_owner() -> DbResult<BTreeMap<String, Vec<String>>> {
     Ok(owners)
 }
 
+/// What [`backfill_inbox_filing`] did: how many mails it filed, and the
+/// owners whose mail it could not file.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Backfill {
+    pub filed: usize,
+    pub failed_owners: Vec<String>,
+}
+
 /// Files into INBOX every owner's sent mail addressed to themselves that is
 /// not filed yet: the mail sent before sends filed it. Idempotent: a filed
 /// mail is passed over. One owner's failure is logged and the others go on.
-/// Returns how many mails it filed.
-pub async fn backfill_inbox_filing() -> Result<usize> {
-    let mut filed = 0;
+pub async fn backfill_inbox_filing() -> Result<Backfill> {
+    let mut backfill = Backfill::default();
     for (owner, domains) in owned_domains_by_owner().await? {
         match backfill_user_inbox_filing(&owner, &domains).await {
-            Ok(count) => filed += count,
-            Err(error) => logger::error_with(
-                "Failed to file the mail sent to oneself into INBOX",
-                json!({ "user_id": owner }),
-                &format!("{error:#}"),
-            ),
+            Ok(count) => backfill.filed += count,
+            Err(error) => {
+                logger::error_with(
+                    "Failed to file the mail sent to oneself into INBOX",
+                    json!({ "user_id": owner }),
+                    &format!("{error:#}"),
+                );
+                backfill.failed_owners.push(owner);
+            }
         }
     }
-    Ok(filed)
+    Ok(backfill)
+}
+
+/// `mail-server file-sent-to-self`: run once, by hand, after the upgrade that
+/// files a send to oneself into INBOX, and after `mail-server migrate`. Files
+/// the mail sent before it ([`backfill_inbox_filing`]) and prints how many.
+/// It may run beside the server: each filing takes fresh UIDs, as a delivery
+/// does. Reads `DATABASE_URL` and nothing else. Returns the exit code: 1 when
+/// the database cannot be read or an owner's mail could not be filed (run it
+/// again: what is filed is passed over).
+pub fn command() -> i32 {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("the runtime starts");
+    let outcome = runtime.block_on(async {
+        configure_pool()?;
+        pool().ping().await.map_err(|error| anyhow::anyhow!("Could not reach the database: {error}"))?;
+        backfill_inbox_filing().await
+    });
+    pool().end();
+    match outcome {
+        Ok(Backfill { filed, failed_owners }) if failed_owners.is_empty() => {
+            println!("filed {filed} mail(s) sent to oneself into INBOX");
+            0
+        }
+        Ok(Backfill { filed, failed_owners }) => {
+            println!("filed {filed} mail(s) sent to oneself into INBOX");
+            eprintln!("could not file the mail of {} owner(s): {}", failed_owners.len(), failed_owners.join(", "));
+            1
+        }
+        Err(error) => {
+            eprintln!("{error:#}");
+            1
+        }
+    }
 }
 
 #[cfg(test)]
