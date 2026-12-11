@@ -283,25 +283,67 @@ describe("POST /api/mails/send — Mailgun configuration", () => {
 describe("POST /api/mails/send — Mailgun can't send for a custom domain yet", () => {
   const CUSTOM = "custom-refused.example";
   const NOT_YET = `This server can't send from ${CUSTOM} yet. Ask its operator to add the domain to Mailgun.`;
+  const WARNING = "Mailgun can't send for this domain yet";
+  // A server of its own: alarms of one kind are held to one a minute, and the
+  // file's server has already raised one, so only a fresh server shows
+  // whether these refusals alarm.
+  let fresh: TestServer;
+  let owner: Mailbox;
+  beforeAll(async () => {
+    fresh = await startServer();
+    owner = await newMailbox(fresh);
+    await giveDomains(fresh, owner.id, [CUSTOM]);
+  }, 90_000);
+  afterAll(async () => {
+    await fresh?.stop();
+  });
 
-  test("401, 403 and 404 from a domain outside the served zone are the sender's to act on, and raise no alarm", async () => {
-    const owner = await newMailbox(server);
-    await giveDomains(server, owner.id, [CUSTOM]);
-    const before = server.alarms.alarms.length;
-    for (const reply of [
-      () => new Response("Forbidden", { status: 401 }),
-      () => Response.json({ message: "nope" }, { status: 403 }),
-      () => Response.json({ message: "Domain not found" }, { status: 404 }),
-    ]) {
-      server.mailgun.reset();
-      server.mailgun.replyAlways(reply);
-      const { body } = await owner.client.post("/api/mails/send", { ...BASE, senderDomain: CUSTOM });
-      expect(body).toEqual(failed(NOT_YET));
-      expect(server.mailgun.requests.map((request) => request.domain)).toEqual([CUSTOM]);
+  const sendFromCustom = async (reply: MailgunReply) => {
+    fresh.mailgun.reset();
+    fresh.mailgun.replyAlways(reply);
+    const { body } = await owner.client.post("/api/mails/send", { ...BASE, senderDomain: CUSTOM });
+    const domains = fresh.mailgun.requests.map((request) => request.domain);
+    fresh.mailgun.reset();
+    return { body, domains };
+  };
+
+  test("401, 403 and 404 from a domain outside the served zone are the sender's to act on: logged at warn, no alarm", async () => {
+    const refusals: [number, MailgunReply, string, string][] = [
+      [401, () => new Response("Forbidden", { status: 401 }), "Unauthorized", "Forbidden"],
+      [403, () => Response.json({ message: "nope" }, { status: 403 }), "Forbidden", "nope"],
+      [404, () => Response.json({ message: "Domain not found" }, { status: 404 }), "Not Found", "Domain not found"],
+    ];
+    for (const [, reply] of refusals) {
+      expect(await sendFromCustom(reply)).toEqual({ body: failed(NOT_YET), domains: [CUSTOM] });
     }
-    server.mailgun.reset();
+    const warnings = await waitFor(
+      () => {
+        const found = fresh.logEntries().filter((entry) => entry.level === "warn" && entry.message === WARNING);
+        return found.length === refusals.length ? found : undefined;
+      },
+      { what: "a warning for each refusal" }
+    );
+    expect(warnings.map((entry) => entry.context)).toEqual(
+      refusals.map(([status, , mailgunMessage, details]) => ({
+        domain: CUSTOM,
+        mailgunDomain: CUSTOM,
+        status,
+        mailgunMessage,
+        details,
+      }))
+    );
+    expect(fresh.logEntries().filter((entry) => entry.message === "Email sending request failed")).toEqual([]);
     // An alarm is posted without waiting for it; give one the time to arrive.
     await Bun.sleep(500);
-    expect(server.alarms.alarms.slice(before).filter((alarm) => alarm.description.includes(CUSTOM))).toEqual([]);
+    expect(fresh.alarms.alarms).toEqual([]);
+  });
+
+  test("any other failure from the same domain still alarms, naming the domain", async () => {
+    expect((await sendFromCustom(() => new Response("oops", { status: 500 }))).body).toEqual(failed(GENERIC));
+    const alarm = await waitFor(() => fresh.alarms.alarms.find((a) => a.title.includes("Mail Send Failed")), {
+      what: "the send failure alarm",
+    });
+    expect(alarm.description).toBe(`**Error:** Internal Server Error (domain: ${CUSTOM}, status: 500, details: oops)`);
+    expect(fresh.logEntries().filter((entry) => entry.level === "error" && entry.message === "Email sending request failed")).toHaveLength(1);
   });
 });
