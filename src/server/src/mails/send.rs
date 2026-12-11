@@ -237,7 +237,7 @@ fn failure_context(error: &anyhow::Error, domain: &str) -> Value {
 fn sending_failure(error: &anyhow::Error, domain: &str) -> MailSendingError {
     let api = error.downcast_ref::<MailgunApiError>();
     let context = failure_context(error, domain);
-    if is_unprovisioned_domain(api.map(|api| api.status), domain) {
+    if is_unprovisioned_domain(api.and_then(MailgunApiError::http_status), domain) {
         logger::warn_with("Mailgun can't send for this domain yet", context, error);
         return MailSendingError(format!(
             "This server can't send from {domain} yet. Ask its operator to add the domain to Mailgun."
@@ -247,7 +247,7 @@ fn sending_failure(error: &anyhow::Error, domain: &str) -> MailSendingError {
     Alarm::error("send.failed", "Mail Send Failed", format!("**Error:** {error}"))
         .detail(error.to_string())
         .field("domain", domain)
-        .field("status", api.map(|api| api.status))
+        .field("status", api.and_then(MailgunApiError::http_status))
         .spawn();
     MailSendingError(sending_message(error))
 }
@@ -578,7 +578,7 @@ mod tests {
 
     #[test]
     fn a_failure_is_logged_with_its_domain_and_mailguns_answer() {
-        let refused = MailgunApiError::new(401, "Unauthorized", &json!("Forbidden")).for_domain("custom.example");
+        let refused = MailgunApiError::answered(401, "Unauthorized", &json!("Forbidden")).for_domain("custom.example");
         assert_eq!(
             failure_context(&anyhow::Error::new(refused), "custom.example"),
             json!({
@@ -595,7 +595,7 @@ mod tests {
     #[test]
     fn delivery_failures_are_worded_for_the_user() {
         let wording = |status: u16, message: &str| {
-            sending_message(&anyhow::Error::new(MailgunApiError { status, message: message.into(), details: String::new(), domain: String::new() }))
+            sending_message(&anyhow::Error::new(MailgunApiError { status, message: message.into(), details: String::new(), domain: String::new(), answered: true }))
         };
         assert_eq!(wording(401, "Unauthorized"), "Email service not configured correctly");
         assert_eq!(wording(403, "Forbidden"), "Email service not configured correctly");

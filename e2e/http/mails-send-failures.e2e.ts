@@ -243,7 +243,10 @@ describe("POST /api/mails/send — Mailgun cannot be reached", () => {
     const alarm = await waitFor(() => offline.alarms.alarms.find((a) => a.title.includes("Mail Send Failed")), {
       what: "the send failure alarm",
     });
-    expect(alarm).toMatchObject({ title: "🚨 Mail Server Error: Mail Send Failed", description: "**Error:** ECONNREFUSED" });
+    expect(alarm.title).toBe("🚨 Mail Server Error: Mail Send Failed");
+    // The error code, then the Mailgun domain and the request's own failure:
+    // no status, since Mailgun never answered.
+    expect(alarm.description).toMatch(/^\*\*Error:\*\* ECONNREFUSED \(domain: mail\.test, details: [^)]*\/v3\/mail\.test\/messages\)*\)$/);
   });
 
   test("a send that needs no Mailgun still succeeds", async () => {
