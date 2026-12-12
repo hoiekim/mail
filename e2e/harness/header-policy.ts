@@ -28,7 +28,7 @@ export const SECURITY_HEADERS = {
 } as const;
 
 /** The kinds of answer the server builds, and where. */
-export type AnswerKind = "json" | "text" | "xml" | "file" | "attachment" | "redirect";
+export type AnswerKind = "json" | "text" | "xml" | "file" | "attachment" | "redirect" | "oauth" | "html" | "empty";
 
 export interface AnswerRule {
   /** The server function that builds this kind of answer. */
@@ -103,7 +103,7 @@ export const ANSWER_RULES: Record<AnswerKind, AnswerRule> = {
     acceptRanges: "parts",
     disposition: true,
   },
-  // respond.rs `redirect`: the single sign-on routes' 302s.
+  // respond.rs `redirect`: the single sign-on routes' 302s, and the connector consent page's.
   redirect: {
     builtBy: "respond.rs redirect",
     contentType: null,
@@ -111,6 +111,39 @@ export const ANSWER_RULES: Record<AnswerKind, AnswerRule> = {
     cacheControl: "no-store",
     lastModified: false,
     location: true,
+    acceptRanges: null,
+    disposition: false,
+  },
+  // mcp/oauth.rs `oauth_json`: the connector's OAuth answers, which no cache may keep.
+  oauth: {
+    builtBy: "mcp/oauth.rs oauth_json",
+    contentType: "application/json; charset=utf-8",
+    etag: "body",
+    cacheControl: "no-store",
+    lastModified: false,
+    location: false,
+    acceptRanges: null,
+    disposition: false,
+  },
+  // mcp/oauth.rs `html`: the connector's consent page, and its error page.
+  html: {
+    builtBy: "mcp/oauth.rs html",
+    contentType: "text/html; charset=utf-8",
+    etag: "body",
+    cacheControl: "no-store",
+    lastModified: false,
+    location: false,
+    acceptRanges: null,
+    disposition: false,
+  },
+  // mcp/server.rs `answer`: the 202 that accepts a JSON-RPC notification.
+  empty: {
+    builtBy: "mcp/server.rs answer",
+    contentType: null,
+    etag: null,
+    cacheControl: null,
+    lastModified: false,
+    location: false,
     acceptRanges: null,
     disposition: false,
   },
@@ -133,6 +166,9 @@ const POLICY_HEADERS = new Set([
   "content-range",
   "content-disposition",
   "set-cookie",
+  // The connector's challenges and 405s: see `checkConnectorHeaders`.
+  "www-authenticate",
+  "allow",
 ]);
 
 /**
@@ -242,6 +278,34 @@ const attachmentId = (pathname: string) => /^\/api\/mails\/attachment\/([^/]+?)\
 const isAutoconfig = (pathname: string) =>
   pathname.toLowerCase().replace(/\/$/, "") === "/.well-known/autoconfig/mail/config-v1.1.xml";
 
+/** mcp/mod.rs `is_mcp_path`: the connector's paths, lower-cased and without a trailing slash. */
+const connectorPath = (pathname: string): string | null => {
+  const lower = pathname.toLowerCase();
+  const path = lower.length > 1 ? lower.replace(/\/$/, "") : lower;
+  return [
+    "/.well-known/oauth-protected-resource",
+    "/.well-known/oauth-protected-resource/mcp",
+    "/.well-known/oauth-authorization-server",
+    "/oauth/register",
+    "/oauth/authorize",
+    "/oauth/token",
+    "/mcp",
+  ].includes(path)
+    ? path
+    : null;
+};
+
+/** mcp/mod.rs `handle`: the kinds each connector path answers with. */
+const connectorKinds = (path: string, request: AnsweredRequest, status: number): AnswerKind[] => {
+  const readsBack = request.method === "GET" || request.method === "HEAD";
+  // A refusal before the handler (a malformed body, a store fault) is error_handler.rs's text.
+  const refusal: AnswerKind[] = status >= 400 ? ["text"] : [];
+  if (path === "/mcp") return status === 202 ? ["empty"] : ["json", ...refusal];
+  if (path === "/oauth/authorize") return status === 302 ? ["redirect"] : ["html", "oauth", ...refusal];
+  if (path.startsWith("/.well-known/") && readsBack && status === 200) return ["json"];
+  return ["oauth", ...refusal];
+};
+
 /**
  * The kinds an answer may be, from the request and its status. Two when the
  * route decides at run time (the attachment route answers JSON when there is
@@ -258,6 +322,8 @@ export const answerKinds = (request: AnsweredRequest, status: number): AnswerKin
     if (status >= 400 && !/^\/api(\/|$)/.test(request.pathname)) return ["json", "text"];
     return ["json"];
   }
+  const connector = connectorPath(request.pathname);
+  if (connector) return connectorKinds(connector, request, status);
   // HttpApp::route: outside /api only GET and HEAD are served; the rest is a text 404,
   // and any refusal on the way (a malformed body, a store fault) is text too.
   if (!readsBack || ![200, 206, 304, 416].includes(status)) return ["text"];
@@ -421,6 +487,53 @@ const departures = (request: AnsweredRequest, answer: ReceivedAnswer, kind: Answ
 };
 
 /**
+ * mcp/oauth.rs `html`: the consent page's policy is the app's with one more
+ * origin in `form-action`, the one its form sends the browser back to.
+ */
+const CONSENT_PAGE_POLICY = new RegExp(
+  "^" +
+    SECURITY_HEADERS["content-security-policy"]
+      .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+      .replace(/form-action 'self'$/, "form-action 'self'( https?://[^\\s;']+)?") +
+    "$"
+);
+
+const isConsentPage = (request: AnsweredRequest, answer: ReceivedAnswer) =>
+  connectorPath(request.pathname) === "/oauth/authorize" &&
+  (answer.headers.get("content-type") ?? "").startsWith("text/html");
+
+/** mcp/server.rs `unauthorized` and mcp/oauth.rs `bearer_challenge`. */
+const BEARER_CHALLENGE =
+  /^Bearer resource_metadata="https?:\/\/[^"]+\/\.well-known\/oauth-protected-resource", scope="mail\.read"(, error="invalid_token")?$/;
+
+/** mcp/mod.rs `handle`: the methods each connector path answers, which a 405 names. */
+const CONNECTOR_ALLOW: Record<string, string> = {
+  "/.well-known/oauth-protected-resource": "GET",
+  "/.well-known/oauth-protected-resource/mcp": "GET",
+  "/.well-known/oauth-authorization-server": "GET",
+  "/oauth/register": "POST",
+  "/oauth/authorize": "GET, POST",
+  "/oauth/token": "POST",
+  "/mcp": "POST",
+};
+
+/** `WWW-Authenticate` and `Allow`: only on the connector's 401s and 405s. */
+const checkConnectorHeaders = (request: AnsweredRequest, answer: ReceivedAnswer, problems: string[]) => {
+  const path = connectorPath(request.pathname);
+  const challenge = answer.headers.get("www-authenticate");
+  if (challenge !== null) {
+    const bearer = path === "/mcp" && answer.status === 401 && BEARER_CHALLENGE.test(challenge);
+    // mcp/oauth.rs `invalid_client`: a client that authenticated with Basic is answered in kind.
+    const basic = path === "/oauth/token" && answer.status === 401 && challenge === 'Basic realm="Mail"';
+    if (!bearer && !basic) problems.push(`www-authenticate: ${JSON.stringify(challenge)} is not a challenge the server makes here`);
+  } else if (path === "/mcp" && answer.status === 401) problems.push("www-authenticate: expected a Bearer challenge, got none");
+  const allow = answer.headers.get("allow");
+  const wanted = path && answer.status === 405 ? CONNECTOR_ALLOW[path]! : null;
+  if (allow !== wanted)
+    problems.push(`allow: expected ${wanted === null ? "none" : JSON.stringify(wanted)}, got ${JSON.stringify(allow)}`);
+};
+
+/**
  * Every way an answer departs from the policy; empty when it keeps it.
  *
  * ```ts
@@ -436,9 +549,11 @@ export const checkAnswer = (
   if (refusedBeforeRouting(request, answer.status)) return checkRefusedBeforeRouting(answer);
   const problems: string[] = [];
   for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
-    if (answer.headers.get(name) !== value)
-      problems.push(`${name}: expected ${JSON.stringify(value)}, got ${JSON.stringify(answer.headers.get(name))}`);
+    const got = answer.headers.get(name);
+    if (name === "content-security-policy" && isConsentPage(request, answer) && CONSENT_PAGE_POLICY.test(got ?? "")) continue;
+    if (got !== value) problems.push(`${name}: expected ${JSON.stringify(value)}, got ${JSON.stringify(got)}`);
   }
+  checkConnectorHeaders(request, answer, problems);
   answer.headers.forEach((value, name) => {
     const transport = TRANSPORT_HEADERS.get(name);
     if (transport && !transport.test(value))

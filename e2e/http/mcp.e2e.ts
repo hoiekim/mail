@@ -1,0 +1,466 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import crypto from "crypto";
+import { startServer, type TestServer } from "../harness";
+import { type ApiClient } from "../harness/client";
+import { createUser } from "../harness/fixtures";
+import { newMailbox, type Mailbox } from "./mails-helpers";
+
+/**
+ * The Claude connector (src/server/src/mcp): discovery, client registration,
+ * the consent page, the token endpoint, and the read-only MCP tools, driven
+ * the way a client such as Claude drives them.
+ */
+
+let server: TestServer;
+
+beforeAll(async () => {
+  server = await startServer();
+}, 90_000);
+
+afterAll(async () => {
+  await server?.stop();
+});
+
+/** `https://<APP_HOSTNAME>`, as the harness sets it. */
+const BASE = "https://app.mail.test";
+const CALLBACK = "https://claude.ai/api/mcp/auth_callback";
+
+const base64url = (bytes: Buffer) => bytes.toString("base64url");
+const pkce = () => {
+  const verifier = base64url(crypto.randomBytes(32));
+  return { verifier, challenge: base64url(crypto.createHash("sha256").update(verifier).digest()) };
+};
+
+const form = (fields: Record<string, string>) => new URLSearchParams(fields).toString();
+const FORM = { "Content-Type": "application/x-www-form-urlencoded" };
+
+const register = async (client: ApiClient, metadata: Record<string, unknown> = {}) => {
+  const { status, body } = await client.post("/oauth/register", {
+    client_name: "Claude",
+    redirect_uris: [CALLBACK],
+    token_endpoint_auth_method: "none",
+    ...metadata,
+  });
+  expect(status).toBe(201);
+  return body as Record<string, any>;
+};
+
+const authorizeParams = (clientId: string, challenge: string, state = "state-1") => ({
+  response_type: "code",
+  client_id: clientId,
+  redirect_uri: CALLBACK,
+  state,
+  code_challenge: challenge,
+  code_challenge_method: "S256",
+  scope: "mail.read",
+  resource: `${BASE}/mcp`,
+});
+
+/** Answers the consent page from `client`'s browser: same-origin, as the page's own form posts. */
+const decide = (client: ApiClient, params: Record<string, string>, extra: Record<string, string> = {}) =>
+  client.request("POST", "/oauth/authorize", {
+    body: form({ ...params, decision: "allow", ...extra }),
+    headers: { ...FORM, "Sec-Fetch-Site": "same-origin" },
+  });
+
+const codeOf = (location: string) => new URL(location).searchParams.get("code")!;
+
+const redeem = (client: ApiClient, fields: Record<string, string>) =>
+  client.request("POST", "/oauth/token", { body: form(fields), headers: FORM });
+
+/** Registers, consents as `box`'s signed-in user and redeems the code: the tokens. */
+const connect = async (box: Mailbox) => {
+  const registration = await register(box.client);
+  const { verifier, challenge } = pkce();
+  const params = authorizeParams(registration.client_id, challenge);
+  const consent = await decide(box.client, params);
+  expect(consent.status).toBe(302);
+  const { status, body } = await redeem(box.client, {
+    grant_type: "authorization_code",
+    code: codeOf(consent.headers.get("location")!),
+    redirect_uri: CALLBACK,
+    client_id: registration.client_id,
+    code_verifier: verifier,
+  });
+  expect(status).toBe(200);
+  const tokens = body as { access_token: string; refresh_token: string };
+  return { clientId: registration.client_id as string, access_token: tokens.access_token, refresh_token: tokens.refresh_token };
+};
+
+let rpcId = 0;
+const rpc = (client: ApiClient, token: string | null, method: string, params?: unknown) =>
+  client.request("POST", "/mcp", {
+    json: { jsonrpc: "2.0", id: ++rpcId, method, ...(params === undefined ? {} : { params }) },
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    sendCookies: false,
+  });
+
+const callTool = async (client: ApiClient, token: string, name: string, args: Record<string, unknown> = {}) => {
+  const { status, body } = await rpc(client, token, "tools/call", { name, arguments: args });
+  expect(status).toBe(200);
+  return body.result as { isError: boolean; structuredContent?: any; content: { type: string; text: string }[] };
+};
+
+describe("discovery", () => {
+  test("the protected resource names this server as its authorization server", async () => {
+    const { status, body } = await server.client().get("/.well-known/oauth-protected-resource");
+    expect(status).toBe(200);
+    expect(body).toEqual({
+      resource: `${BASE}/mcp`,
+      authorization_servers: [BASE],
+      scopes_supported: ["mail.read"],
+      bearer_methods_supported: ["header"],
+      resource_name: "Mail",
+    });
+    const forMcp = await server.client().get("/.well-known/oauth-protected-resource/mcp");
+    expect(forMcp.body).toEqual(body);
+  });
+
+  test("the authorization server's metadata", async () => {
+    const { status, body } = await server.client().get("/.well-known/oauth-authorization-server");
+    expect(status).toBe(200);
+    expect(body).toEqual({
+      issuer: BASE,
+      authorization_endpoint: `${BASE}/oauth/authorize`,
+      token_endpoint: `${BASE}/oauth/token`,
+      registration_endpoint: `${BASE}/oauth/register`,
+      scopes_supported: ["mail.read"],
+      response_types_supported: ["code"],
+      response_modes_supported: ["query"],
+      grant_types_supported: ["authorization_code", "refresh_token"],
+      token_endpoint_auth_methods_supported: ["none", "client_secret_post", "client_secret_basic"],
+      code_challenge_methods_supported: ["S256"],
+      authorization_response_iss_parameter_supported: true,
+    });
+  });
+
+  test("an MCP request without a token is challenged toward discovery", async () => {
+    const { status, headers, body } = await rpc(server.client(), null, "initialize", { protocolVersion: "2025-06-18" });
+    expect(status).toBe(401);
+    expect(headers.get("www-authenticate")).toBe(
+      `Bearer resource_metadata="${BASE}/.well-known/oauth-protected-resource", scope="mail.read"`
+    );
+    expect(body).toEqual({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Authorization required." } });
+  });
+
+  test("a token that is not one of ours is refused as invalid", async () => {
+    const { status, headers } = await rpc(server.client(), "mcp1.forged.token", "ping");
+    expect(status).toBe(401);
+    expect(headers.get("www-authenticate")).toEndWith(', error="invalid_token"');
+  });
+
+  test("the endpoint takes POST only", async () => {
+    const { status, headers } = await server.client().get("/mcp");
+    expect(status).toBe(405);
+    expect(headers.get("allow")).toBe("POST");
+  });
+});
+
+describe("registration", () => {
+  test("a public client gets a signed client id and no secret", async () => {
+    const body = await register(server.client());
+    expect(body).toEqual({
+      client_id: expect.stringMatching(/^mcp1\./),
+      client_id_issued_at: expect.any(Number),
+      client_name: "Claude",
+      redirect_uris: [CALLBACK],
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "none",
+      scope: "mail.read",
+    });
+  });
+
+  test("a confidential client gets a secret", async () => {
+    const body = await register(server.client(), { token_endpoint_auth_method: "client_secret_post" });
+    expect(body.client_secret).toEqual(expect.any(String));
+    expect(body.client_secret_expires_at).toBe(0);
+  });
+
+  test("a redirect URI outside the allowed callbacks is refused", async () => {
+    const { status, body } = await server.client().post("/oauth/register", {
+      client_name: "Phish",
+      redirect_uris: ["https://evil.example/callback"],
+    });
+    expect(status).toBe(400);
+    expect(body).toEqual({
+      error: "invalid_redirect_uri",
+      error_description: "This server does not send authorization codes to that redirect URI.",
+    });
+  });
+});
+
+describe("the consent page", () => {
+  test("shows the client and lets its form send the browser back to the client's origin", async () => {
+    const client = server.client();
+    const registration = await register(client);
+    const params = authorizeParams(registration.client_id, pkce().challenge);
+    const { status, text, headers } = await client.get(`/oauth/authorize?${form(params)}`);
+    expect(status).toBe(200);
+    expect(headers.get("content-type")).toBe("text/html; charset=utf-8");
+    expect(headers.get("content-security-policy")).toEndWith("form-action 'self' https://claude.ai");
+    expect(text).toContain("Allow Claude to read your mail?");
+    expect(text).toContain('type="password"');
+  });
+
+  test("an unregistered client is shown an error, not redirected", async () => {
+    const params = authorizeParams("mcp1.not.registered", pkce().challenge);
+    const { status, text } = await server.client().get(`/oauth/authorize?${form(params)}`);
+    expect(status).toBe(400);
+    expect(text).toContain("This client is not registered here.");
+  });
+
+  test("a request without PKCE is sent back with an error", async () => {
+    const client = server.client();
+    const registration = await register(client);
+    const { code_challenge_method: _, ...params } = authorizeParams(registration.client_id, pkce().challenge);
+    const { status, headers } = await client.get(`/oauth/authorize?${form(params)}`);
+    expect(status).toBe(302);
+    const location = new URL(headers.get("location")!);
+    expect(location.origin + location.pathname).toBe(CALLBACK);
+    expect(Object.fromEntries(location.searchParams)).toEqual({
+      error: "invalid_request",
+      error_description: "PKCE with the S256 method is required.",
+      state: "state-1",
+      iss: BASE,
+    });
+  });
+
+  test("allowing as the signed-in user sends a code back with the state", async () => {
+    const box = await newMailbox(server);
+    const registration = await register(box.client);
+    const params = authorizeParams(registration.client_id, pkce().challenge, "abc");
+    const { status, headers } = await decide(box.client, params);
+    expect(status).toBe(302);
+    const location = new URL(headers.get("location")!);
+    expect(location.origin + location.pathname).toBe(CALLBACK);
+    expect(location.searchParams.get("code")).toStartWith("mcp1.");
+    expect(location.searchParams.get("state")).toBe("abc");
+    expect(location.searchParams.get("iss")).toBe(BASE);
+  });
+
+  test("cancelling sends access_denied back", async () => {
+    const box = await newMailbox(server);
+    const registration = await register(box.client);
+    const params = authorizeParams(registration.client_id, pkce().challenge);
+    const { status, headers } = await decide(box.client, params, { decision: "deny" });
+    expect(status).toBe(302);
+    expect(new URL(headers.get("location")!).searchParams.get("error")).toBe("access_denied");
+  });
+
+  test("without a session the page asks for a password, and takes the right one", async () => {
+    const user = await createUser(server, "consentpw");
+    const client = server.client();
+    const registration = await register(client);
+    const params = authorizeParams(registration.client_id, pkce().challenge);
+
+    const missing = await decide(client, params);
+    expect(missing.status).toBe(401);
+    expect(missing.text).toContain("Sign in to continue");
+
+    const wrong = await decide(client, params, { username: user.username, password: "not-the-password" });
+    expect(wrong.status).toBe(401);
+    expect(wrong.text).toContain("Invalid credentials.");
+
+    const right = await decide(client, params, { username: user.username, password: user.password });
+    expect(right.status).toBe(302);
+    expect(codeOf(right.headers.get("location")!)).toStartWith("mcp1.");
+  });
+
+  test("a post from another site is refused", async () => {
+    const box = await newMailbox(server);
+    const registration = await register(box.client);
+    const params = authorizeParams(registration.client_id, pkce().challenge);
+    const { status } = await box.client.request("POST", "/oauth/authorize", {
+      body: form({ ...params, decision: "allow" }),
+      headers: { ...FORM, "Sec-Fetch-Site": "cross-site" },
+    });
+    expect(status).toBe(403);
+  });
+});
+
+describe("the token endpoint", () => {
+  test("a code is redeemed once, with its verifier, for a bearer token", async () => {
+    const box = await newMailbox(server);
+    const registration = await register(box.client);
+    const { verifier, challenge } = pkce();
+    const consent = await decide(box.client, authorizeParams(registration.client_id, challenge));
+    const code = codeOf(consent.headers.get("location")!);
+    const fields = {
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: CALLBACK,
+      client_id: registration.client_id,
+    };
+
+    const wrongVerifier = await redeem(box.client, { ...fields, code_verifier: pkce().verifier });
+    expect(wrongVerifier.status).toBe(400);
+    expect(wrongVerifier.body.error).toBe("invalid_grant");
+
+    const { status, headers, body } = await redeem(box.client, { ...fields, code_verifier: verifier });
+    expect(status).toBe(200);
+    expect(headers.get("cache-control")).toBe("no-store");
+    expect(body).toEqual({
+      access_token: expect.stringMatching(/^mcp1\./),
+      token_type: "Bearer",
+      expires_in: 3600,
+      refresh_token: expect.stringMatching(/^mcp1\./),
+      scope: "mail.read",
+    });
+
+    const again = await redeem(box.client, { ...fields, code_verifier: verifier });
+    expect(again.status).toBe(400);
+    expect(again.body).toEqual({ error: "invalid_grant", error_description: "The code has already been used." });
+  });
+
+  test("a code issued to one client is refused to another", async () => {
+    const box = await newMailbox(server);
+    const registration = await register(box.client);
+    const other = await register(box.client);
+    const { verifier, challenge } = pkce();
+    const consent = await decide(box.client, authorizeParams(registration.client_id, challenge));
+    const { status, body } = await redeem(box.client, {
+      grant_type: "authorization_code",
+      code: codeOf(consent.headers.get("location")!),
+      client_id: other.client_id,
+      code_verifier: verifier,
+    });
+    expect(status).toBe(400);
+    expect(body.error).toBe("invalid_grant");
+  });
+
+  test("a refresh token gets a new access token", async () => {
+    const box = await newMailbox(server);
+    const tokens = await connect(box);
+    const { status, body } = await redeem(box.client, {
+      grant_type: "refresh_token",
+      refresh_token: tokens.refresh_token,
+      client_id: tokens.clientId,
+    });
+    expect(status).toBe(200);
+    const { status: pinged } = await rpc(server.client(), body.access_token, "ping");
+    expect(pinged).toBe(200);
+  });
+
+  test("a password change revokes every token", async () => {
+    const box = await newMailbox(server);
+    const tokens = await connect(box);
+    expect((await rpc(server.client(), tokens.access_token, "ping")).status).toBe(200);
+
+    await server.db.update("users", { user_id: box.id }, { password_version: 2 });
+
+    const { status, headers } = await rpc(server.client(), tokens.access_token, "ping");
+    expect(status).toBe(401);
+    expect(headers.get("www-authenticate")).toEndWith(', error="invalid_token"');
+    const refresh = await redeem(box.client, {
+      grant_type: "refresh_token",
+      refresh_token: tokens.refresh_token,
+      client_id: tokens.clientId,
+    });
+    expect(refresh.status).toBe(400);
+    expect(refresh.body.error).toBe("invalid_grant");
+  });
+});
+
+describe("the MCP endpoint", () => {
+  test("initialize, the initialized notification, and the tools", async () => {
+    const box = await newMailbox(server);
+    const { access_token: token } = await connect(box);
+
+    const init = await rpc(server.client(), token, "initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "test", version: "1" },
+    });
+    expect(init.status).toBe(200);
+    expect(init.body.result).toEqual({
+      protocolVersion: "2025-06-18",
+      capabilities: { tools: { listChanged: false } },
+      serverInfo: { name: "mail", title: "Mail", version: "1.0.0" },
+      instructions: expect.any(String),
+    });
+
+    const notified = await server.client().request("POST", "/mcp", {
+      json: { jsonrpc: "2.0", method: "notifications/initialized" },
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(notified.status).toBe(202);
+    expect(notified.text).toBe("");
+
+    const listed = await rpc(server.client(), token, "tools/list");
+    expect(listed.body.result.tools.map((tool: { name: string }) => tool.name)).toEqual([
+      "search_mail",
+      "list_mail",
+      "read_mail",
+      "get_thread",
+      "list_accounts",
+    ]);
+  });
+
+  test("search, list, read and thread see the user's mail, and reading leaves it unread", async () => {
+    const box = await newMailbox(server);
+    const mail = await box.mail({
+      subject: "Quarterly invoice",
+      text: "Please find the invoice attached.",
+      date: "2026-01-02T03:04:05.678Z",
+    });
+    const { access_token: token } = await connect(box);
+    const client = server.client();
+
+    const found = await callTool(client, token, "search_mail", { query: "invoice" });
+    expect(found.isError).toBe(false);
+    expect(found.structuredContent).toEqual({
+      total: 1,
+      messages: [
+        {
+          id: mail.mail_id,
+          subject: "Quarterly invoice",
+          date: "2026-01-02T03:04:05.678Z",
+          from: "Remote Sender <sender@remote.example>",
+          to: box.address(),
+          snippet: "Please find the invoice attached.",
+        },
+      ],
+    });
+    expect(JSON.parse(found.content[0]!.text)).toEqual(found.structuredContent);
+
+    const listed = await callTool(client, token, "list_mail", { limit: 10 });
+    expect(listed.structuredContent.messages.map((message: { id: string }) => message.id)).toEqual([mail.mail_id]);
+    expect(listed.structuredContent.next_cursor).toBeNull();
+
+    const forAccount = await callTool(client, token, "list_mail", { account: box.address() });
+    expect(forAccount.structuredContent.messages.map((message: { id: string }) => message.id)).toEqual([mail.mail_id]);
+
+    const read = await callTool(client, token, "read_mail", { id: mail.mail_id });
+    expect(read.structuredContent).toEqual({
+      id: mail.mail_id,
+      subject: "Quarterly invoice",
+      date: "2026-01-02T03:04:05.678Z",
+      from: "Remote Sender <sender@remote.example>",
+      to: box.address(),
+      messageId: expect.any(String),
+      text: "Please find the invoice attached.",
+    });
+    const stored = await server.db.one<{ read: boolean }>("mails", { mail_id: mail.mail_id });
+    expect(stored!.read).toBe(false);
+
+    const thread = await callTool(client, token, "get_thread", { id: mail.mail_id });
+    expect(thread.structuredContent.messages.map((message: { id: string }) => message.id)).toEqual([mail.mail_id]);
+
+    const accounts = await callTool(client, token, "list_accounts");
+    expect(accounts.structuredContent.received).toEqual([
+      { address: box.address(), messages: 1, unread: 1, latest: expect.any(String) },
+    ]);
+  });
+
+  test("another user's mail is not found", async () => {
+    const owner = await newMailbox(server);
+    const mail = await owner.mail({ subject: "Private", text: "Not yours." });
+    const other = await newMailbox(server);
+    const { access_token: token } = await connect(other);
+    const read = await callTool(server.client(), token, "read_mail", { id: mail.mail_id });
+    expect(read).toEqual({ content: [{ type: "text", text: "No mail has this id." }], isError: true });
+    const found = await callTool(server.client(), token, "search_mail", { query: "Private" });
+    expect(found.structuredContent).toEqual({ total: 0, messages: [] });
+  });
+});
