@@ -25,7 +25,7 @@ fn message() -> MailgunMessage {
 }
 
 async fn parsed(composed: &Composed, dir: &Path) -> ParsedMessage {
-    let bytes = composed.to_bytes(None);
+    let bytes = composed.clone().into_bytes(None);
     parse_message(bytes.as_slice(), &ParseOptions { attachment_dir: dir.to_path_buf() }).await.unwrap()
 }
 
@@ -60,7 +60,7 @@ async fn a_message_has_its_headers_in_order_and_no_bcc() {
     assert_eq!(value("Cc"), "dave@example.net");
     assert_eq!(value("References"), "<first@example.org>\r\n <earlier@example.org>");
     assert_eq!(value("Content-Type"), "multipart/alternative; boundary=\"=_b-alt\"");
-    assert!(!String::from_utf8(composed.to_bytes(None)).unwrap().contains("hidden@example.net"));
+    assert!(!String::from_utf8(composed.clone().into_bytes(None)).unwrap().contains("hidden@example.net"));
 }
 
 #[tokio::test]
@@ -103,7 +103,7 @@ async fn attachments_ride_beside_the_text_with_their_names_and_safe_types() {
     ];
     let composed = compose(&with_files, &FRAMING).await.unwrap();
     assert_eq!(composed.headers.last().unwrap().1, "multipart/mixed; boundary=\"=_b\"");
-    let wire = String::from_utf8(composed.to_bytes(None)).unwrap();
+    let wire = String::from_utf8(composed.clone().into_bytes(None)).unwrap();
     assert!(wire.contains("filename*=UTF-8''r%C3%A9sum%C3%A9.pdf"));
     assert!(wire.contains("Content-Type: application/octet-stream\r\n"));
     assert!(!wire.contains("X-Evil"));
@@ -161,6 +161,35 @@ fn a_mailbox_splits_into_its_name_and_address() {
 #[test]
 fn the_signature_goes_first_and_an_empty_line_ends_the_headers() {
     let composed = Composed { headers: vec![("Subject".into(), "Hi".into())], body: b"body\r\n".to_vec() };
-    assert_eq!(composed.to_bytes(Some("v=1; b=x")), b"DKIM-Signature: v=1; b=x\r\nSubject: Hi\r\n\r\nbody\r\n");
-    assert_eq!(composed.to_bytes(None), b"Subject: Hi\r\n\r\nbody\r\n");
+    assert_eq!(composed.clone().into_bytes(Some("v=1; b=x")), b"DKIM-Signature: v=1; b=x\r\nSubject: Hi\r\n\r\nbody\r\n");
+    assert_eq!(composed.clone().into_bytes(None), b"Subject: Hi\r\n\r\nbody\r\n");
+}
+
+/// Base64 the plain way: all of it, then cut into lines.
+fn base64_whole_then_cut(bytes: &[u8]) -> String {
+    let encoded = BASE64.encode(bytes);
+    encoded.as_bytes().chunks(BASE64_LINE).map(|line| format!("{}\r\n", std::str::from_utf8(line).unwrap())).collect()
+}
+
+#[test]
+fn base64_is_written_line_by_line_as_if_cut_from_the_whole() {
+    let bytes: Vec<u8> = (0..=255u8).cycle().take(BASE64_LINE_BYTES * 3 + 5).collect();
+    for len in [0, 1, 2, 3, BASE64_LINE_BYTES - 1, BASE64_LINE_BYTES, BASE64_LINE_BYTES + 1, bytes.len()] {
+        let lines = base64_lines(&bytes[..len]);
+        assert_eq!(lines, base64_whole_then_cut(&bytes[..len]), "{len}");
+        assert_eq!(lines.len(), base64_lines_len(len), "{len}");
+    }
+}
+
+#[tokio::test]
+async fn a_file_is_encoded_a_piece_at_a_time_as_if_read_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    for len in [0, 10, ATTACHMENT_PIECE, ATTACHMENT_PIECE * 2 + 100] {
+        let bytes: Vec<u8> = (0..len).map(|i| (i * 7 % 251) as u8).collect();
+        let path = dir.path().join(format!("file-{len}"));
+        std::fs::write(&path, &bytes).unwrap();
+        let mut out = b"head\r\n".to_vec();
+        push_base64_file(&mut out, path.to_str().unwrap()).await.unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), format!("head\r\n{}", base64_whole_then_cut(&bytes)), "{len}");
+    }
 }

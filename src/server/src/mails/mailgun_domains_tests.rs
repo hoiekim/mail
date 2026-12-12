@@ -333,3 +333,35 @@ async fn a_failed_add_leaves_the_verification_alone() {
     mailgun.answer(401, &json!({ "message": "Invalid private key" }));
     assert_eq!(add_verified_domain(&mailgun.api, "example.org").await, None);
 }
+
+#[tokio::test]
+async fn removing_a_domain_deletes_it_and_one_mailgun_lacks_is_gone_already() {
+    let mailgun = StandIn::start().await;
+    mailgun.answer(200, &json!({ "message": "Domain has been deleted" }));
+    assert_eq!(mailgun.api.remove_domain("example.org").await, Ok(()));
+    let request = mailgun.last();
+    assert_eq!((request.method.as_str(), request.path.as_str()), ("DELETE", "/v3/domains/example.org"));
+    assert_eq!(request.authorization.as_deref(), Some(authorization(KEY).as_str()));
+    assert_eq!(mailgun.api.remove_domain("gone.example").await, Ok(()), "the script's 404");
+    mailgun.answer(401, &json!({ "message": "Invalid private key" }));
+    assert_eq!(
+        mailgun.api.remove_domain("example.org").await,
+        Err(DomainApiError::Refused { status: 401, message: "Invalid private key".into() })
+    );
+}
+
+#[tokio::test]
+async fn a_released_domain_is_removed_and_one_in_the_zone_is_left_alone() {
+    let mailgun = StandIn::start().await;
+    mailgun.answer(200, &json!({ "message": "Domain has been deleted" }));
+    assert!(remove_released_domain(&mailgun.api, "example.org").await);
+    assert_eq!(mailgun.requests(), calls(&[("DELETE", "/v3/domains/example.org")]));
+
+    let zone = crate::domains::served_zone();
+    assert!(!remove_released_domain(&mailgun.api, &zone).await);
+    assert!(!remove_released_domain(&mailgun.api, &format!("bob.{zone}")).await);
+    assert_eq!(mailgun.requests().len(), 1, "nothing asked for the zone");
+
+    mailgun.answer(500, &json!({ "message": "Internal error" }));
+    assert!(!remove_released_domain(&mailgun.api, "example.org").await, "a failure is logged, not raised");
+}

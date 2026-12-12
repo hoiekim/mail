@@ -5,7 +5,7 @@
  */
 import { generateKeyPairSync } from "crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { giveDomains, startServer, startSmtpSink, type SmtpSink, type TestServer } from "../harness";
+import { DOMAIN, giveDomains, startServer, startSmtpSink, waitFor, type SmtpSink, type TestServer } from "../harness";
 import { countMails, failed, latestMail, newMailbox, type Mailbox } from "./mails-helpers";
 
 const OWN = "direct.example.org";
@@ -14,14 +14,18 @@ const HELO = "out.direct.test";
 let server: TestServer;
 let sink: SmtpSink;
 let box: Mailbox;
+/** The DKIM key's public half, as its TXT record's `p=` carries it. */
+let publicKey: string;
 
 beforeAll(async () => {
   sink = await startSmtpSink();
-  const { privateKey } = generateKeyPairSync("rsa", {
+  const keys = generateKeyPairSync("rsa", {
     modulusLength: 2048,
     privateKeyEncoding: { type: "pkcs8", format: "pem" },
     publicKeyEncoding: { type: "spki", format: "pem" },
   });
+  const { privateKey } = keys;
+  publicKey = keys.publicKey.replace(/-----[A-Z ]+-----|\s/g, "");
   server = await startServer({
     env: {
       SMTP_FALLBACK: "true",
@@ -42,6 +46,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   server.mailgun.reset();
+  server.alarms.reset();
   sink.reset();
 });
 
@@ -85,6 +90,23 @@ describe("POST /api/mails/send — delivered over SMTP when Mailgun refuses", ()
     );
     expect(sink.messages).toEqual([]);
     expect(await countMails(server, box.id)).toBe(before);
+
+    // Mailgun refusing the server's own zone is the operator's to fix, even
+    // with the mail delivered; and so may be a server turning it away.
+    const alarms = await waitFor(() => server.alarms.alarms.length >= 2 && server.alarms.alarms, {
+      what: "both alarms",
+    });
+    expect(alarms.map((alarm) => alarm.title).sort()).toEqual([
+      "🚨 Mail Server Error: Mail Not Delivered",
+      "🚨 Mail Server Error: Mail Sent Without Mailgun",
+    ]);
+    const bypassed = alarms.find((alarm) => alarm.title.endsWith("Mail Sent Without Mailgun"))!;
+    expect(bypassed.description).toBe(
+      `**Domain:** ${DOMAIN}\n**Error:** 401 Unauthorized\n**Details:** Forbidden\n` +
+        "Mailgun refused this mail, so this server is delivering it over SMTP itself. Check that the domain is " +
+        "added and verified in Mailgun and that `MAILGUN_KEY` can send for it: mail this server sends itself is " +
+        "likelier to land in spam. This alarm repeats at most once a day per domain."
+    );
   });
 
   test("a Mailgun failure that may have sent the mail is not delivered again", async () => {
@@ -103,22 +125,24 @@ describe("POST /api/mails/send — delivered over SMTP when Mailgun refuses", ()
 });
 
 describe("GET /api/domains/:name/direct", () => {
-  test("lists the DKIM key's record and this server's SPF term, each checked", async () => {
+  test("lists the DKIM key's record and the relay's SPF term, each checked", async () => {
     const { body } = await box.client.get(`/api/domains/${OWN}/direct`);
-    expect(body.status).toBe("success");
-    const records = body.body;
-    expect(records.spfTerm).toBe(`a:${HELO}`);
-    expect(records.dkim.type).toBe("TXT");
-    expect(records.dkim.name).toBe(`e2e._domainkey.${OWN}`);
-    expect(records.dkim.value).toMatch(/^v=DKIM1; k=rsa; p=[A-Za-z0-9+/]+=*$/);
     // Real DNS has neither for this name, or can't be asked here.
-    expect(["invalid", "unknown"]).toContain(records.dkim.valid);
-    expect(["invalid", "unknown"]).toContain(records.spf);
+    const unpublished = expect.stringMatching(/^(invalid|unknown)$/);
+    expect(body).toEqual({
+      status: "success",
+      body: {
+        dkim: { type: "TXT", name: `e2e._domainkey.${OWN}`, value: `v=DKIM1; k=rsa; p=${publicKey}`, valid: unpublished },
+        // SMTP_RELAY names where the mail leaves from, not SMTP_HELO_NAME.
+        spfTerm: "ip4:127.0.0.1",
+        spf: unpublished,
+      },
+    });
   });
 
   test("answers only for a domain the user owns outside the served zone", async () => {
     const { body } = await box.client.get(`/api/domains/${box.domain}/direct`);
-    expect(body.status).toBe("failed");
+    expect(body).toEqual(failed(`${box.domain} sends through ${DOMAIN}, which this server sets up itself.`));
     const stranger = await newMailbox(server, "stranger");
     expect((await stranger.client.get(`/api/domains/${OWN}/direct`)).body).toEqual(
       failed("You can only set up sending for a domain you own.")

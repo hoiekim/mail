@@ -3,12 +3,18 @@
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
+use tokio::io::AsyncReadExt;
 
 use super::mailgun::{MailgunAttachment, MailgunMessage};
 use super::send::js_string;
 
 /// Base64 lines are cut here (RFC 2045 §6.8).
 const BASE64_LINE: usize = 76;
+/// The bytes one base64 line encodes.
+const BASE64_LINE_BYTES: usize = BASE64_LINE / 4 * 3;
+/// How much of an attachment is read at a time: whole lines' worth, so each
+/// piece's lines run on from the last.
+const ATTACHMENT_PIECE: usize = BASE64_LINE_BYTES * 1024;
 /// UTF-8 bytes per encoded word: 52 characters of base64, so that a line
 /// with the word and a header's name stays within 78 (RFC 5322 §2.1.1).
 const ENCODED_WORD_BYTES: usize = 39;
@@ -26,16 +32,19 @@ pub struct Composed {
 
 impl Composed {
     /// The message as sent: `signature` (a `DKIM-Signature` value) first,
-    /// then the headers, an empty line and the body.
-    pub fn to_bytes(&self, signature: Option<&str>) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.body.len() + 2048);
+    /// then the headers, an empty line and the body. The body is let go as
+    /// soon as it is copied, and the room SMTP's end of data takes is kept.
+    pub fn into_bytes(self, signature: Option<&str>) -> Vec<u8> {
+        let mut head = String::new();
         if let Some(signature) = signature {
-            out.extend_from_slice(format!("DKIM-Signature: {signature}\r\n").as_bytes());
+            head.push_str(&format!("DKIM-Signature: {signature}\r\n"));
         }
         for (name, value) in &self.headers {
-            out.extend_from_slice(format!("{name}: {value}\r\n").as_bytes());
+            head.push_str(&format!("{name}: {value}\r\n"));
         }
-        out.extend_from_slice(b"\r\n");
+        head.push_str("\r\n");
+        let mut out = Vec::with_capacity(head.len() + self.body.len() + b"\r\n.\r\n".len());
+        out.extend_from_slice(head.as_bytes());
         out.extend_from_slice(&self.body);
         out
     }
@@ -131,15 +140,51 @@ fn mailbox_list<'a>(entries: impl IntoIterator<Item = &'a str>) -> String {
     entries.into_iter().map(mailbox).collect::<Vec<_>>().join(",\r\n ")
 }
 
+/// How long `len` bytes are in base64 lines.
+fn base64_lines_len(len: usize) -> usize {
+    len.div_ceil(BASE64_LINE_BYTES) * 2 + len.div_ceil(3) * 4
+}
+
+/// Appends `bytes` to `out` in base64, in lines of 76 characters, each
+/// encoded where it goes.
+fn push_base64_lines(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.reserve(base64_lines_len(bytes.len()));
+    for chunk in bytes.chunks(BASE64_LINE_BYTES) {
+        let start = out.len();
+        out.resize(start + BASE64_LINE, 0);
+        let written = BASE64.encode_slice(chunk, &mut out[start..]).expect("a line has room for its bytes");
+        out.truncate(start + written);
+        out.extend_from_slice(b"\r\n");
+    }
+}
+
 /// `bytes` in base64, in lines of 76 characters.
 fn base64_lines(bytes: &[u8]) -> String {
-    let encoded = BASE64.encode(bytes);
-    let mut out = String::with_capacity(encoded.len() + encoded.len() / BASE64_LINE * 2 + 2);
-    for line in encoded.as_bytes().chunks(BASE64_LINE) {
-        out.push_str(std::str::from_utf8(line).expect("base64 is ASCII"));
-        out.push_str("\r\n");
+    let mut out = Vec::new();
+    push_base64_lines(&mut out, bytes);
+    String::from_utf8(out).expect("base64 is ASCII")
+}
+
+/// Appends the file at `path` to `out` in base64 lines, read a piece at a
+/// time, so that only its encoding is held.
+async fn push_base64_file(out: &mut Vec<u8>, path: &str) -> std::io::Result<()> {
+    let mut file = tokio::fs::File::open(path).await?;
+    let len = usize::try_from(file.metadata().await?.len()).unwrap_or(usize::MAX);
+    out.reserve(base64_lines_len(len));
+    let mut piece = vec![0; ATTACHMENT_PIECE];
+    loop {
+        let mut filled = 0;
+        while filled < piece.len() {
+            match file.read(&mut piece[filled..]).await? {
+                0 => break,
+                read => filled += read,
+            }
+        }
+        push_base64_lines(out, &piece[..filled]);
+        if filled < piece.len() {
+            return Ok(());
+        }
     }
-    out
 }
 
 /// A file name for `Content-Disposition`: quoted when it is ASCII, and as
@@ -233,16 +278,15 @@ pub async fn compose(message: &MailgunMessage, framing: &Framing<'_>) -> std::io
     )
     .into_bytes();
     for MailgunAttachment { path, filename, content_type } in &message.attachment {
-        let bytes = tokio::fs::read(path).await?;
         body.extend_from_slice(
             format!(
-                "--{mixed}\r\nContent-Type: {}\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; {}\r\n\r\n{}",
+                "--{mixed}\r\nContent-Type: {}\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; {}\r\n\r\n",
                 safe_content_type(content_type),
                 filename_parameter(filename),
-                base64_lines(&bytes)
             )
             .as_bytes(),
         );
+        push_base64_file(&mut body, path).await?;
     }
     body.extend_from_slice(format!("--{mixed}--\r\n").as_bytes());
     Ok(Composed { headers, body })

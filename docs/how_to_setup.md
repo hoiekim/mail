@@ -457,7 +457,10 @@ A domain verified before Mail added domains to Mailgun, or one whose add
 failed, shows **Set up sending**, which adds it (`POST /api/domains/sending`).
 When Mailgun refuses the key, as it does a domain sending key, the page tells
 the owner to ask the operator for the account's primary API key. Removing a
-domain here leaves it in the Mailgun account.
+domain here removes it from the Mailgun account too (`DELETE /v3/domains/:name`)
+once it is gone here; a failure is logged at warn, and the domain stays in
+Mailgun until the operator removes it there. Names under the served zone are
+never added nor removed.
 
 Until Mailgun sends for the domain, a send from it is refused with a message
 pointing the sender to its sending setup, unless the server delivers it itself
@@ -482,14 +485,20 @@ domain's MX hosts, connects on port 25, uses STARTTLS when the server offers
 it, and signs the mail with DKIM when a key is set. Any other Mailgun failure
 (a timeout, a 5xx, a 429) may already have sent the mail, so it is reported as
 before and not delivered again. Each message gets one attempt and there is no
-queue: a server that defers the mail (a 4xx answer) or can't be reached fails
-the send, and the sender reads each server's answer.
+queue. A host that can't be reached, or that defers the session (a 4xx answer
+before any recipient is named), gives way to the domain's next MX host. Mail
+fails for every recipient when the last host has failed or one refuses the
+session outright (a 5xx), and for one recipient when the server defers or
+refuses that recipient. The sender reads each server's answer. Each message
+is held whole until its servers have answered, so at most four are delivered
+this way at once; another waits up to 30 seconds for its turn, then fails as
+"Mail Send Failed".
 
 | Setting | |
 |---|---|
 | `SMTP_FALLBACK` | `true` turns it on. |
 | `SMTP_HELO_NAME` | The name the server greets with. Default: the served zone's most preferred MX host, such as `mail.example.com`. |
-| `SMTP_RELAY` | `host[:port]` that takes every message instead of the recipients' servers, such as a provider's relay. |
+| `SMTP_RELAY` | `host[:port]` that takes every message instead of the recipients' servers. The server doesn't log in (no SMTP AUTH), so the relay must take mail from its address as it is, as a relay on the same network does. |
 | `DKIM_SELECTOR`, `DKIM_PRIVATE_KEY` | The key that signs, and the label its public key is published under: `<selector>._domainkey.<domain>`. An RSA key of 2048 bits, as PEM (`\n` for each line break on one line) or base64 DER: `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048`. |
 
 Receiving servers trust such mail only when:
@@ -497,11 +506,19 @@ Receiving servers trust such mail only when:
 - the host can reach port 25 out: many cloud providers block it until asked;
 - the server's public address has a PTR record that names `SMTP_HELO_NAME`,
   and that name's A record points back at the address;
-- each sending domain's SPF record names the server (`a:<SMTP_HELO_NAME>`), and
+- each sending domain's SPF record names the server (`a:<SMTP_HELO_NAME>`, or
+  the relay when `SMTP_RELAY` is set: `a:<host>`, `ip4:<address>`), and
   publishes the DKIM key. Mail under the served zone is signed for the zone, so
   the zone needs both too; for an added domain, its **Sending** section lists
   them (`GET /api/domains/:name/direct`) until Mailgun sends for it, each with
   what DNS has of it now.
+
+Mail delivered this way still means Mailgun refused it, so it alarms "Mail
+Sent Without Mailgun", at most once a day per domain: what made Mailgun refuse
+(a revoked key, a domain dropped from the account) is still to fix, and mail
+the server sends itself is likelier to land in spam. It is a warning for an
+added domain and an error for the served zone; a domain Mailgun doesn't have
+yet doesn't alarm, as above.
 
 Mail that no recipient's server took is logged at warn and alarms "Mail Not
 Delivered" as a warning, at most once a day per domain: a server that turns

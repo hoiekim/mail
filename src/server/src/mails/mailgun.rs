@@ -13,8 +13,8 @@ use crate::http::upload::UploadedFile;
 use crate::domains::mailgun_domain_for;
 use crate::{env, js, logger};
 
-use super::send::{js_string, text_of_html, MailDataToSend};
-use super::smtp_delivery::DirectDelivery;
+use super::send::{alarm_fallback, js_string, text_of_html, MailDataToSend};
+use super::smtp_delivery::{DirectDelivery, DirectDeliveryError};
 
 const DEFAULT_MAILGUN_URL: &str = "https://api.mailgun.net";
 const REQUEST_TIMEOUT_MS: u64 = 30_000;
@@ -350,7 +350,23 @@ async fn send_one(sending_domain: &str, message: &MailgunMessage) -> anyhow::Res
         }
     };
     logger::warn_with("Mailgun refused the send; delivering it over SMTP", json!({ "domain": sending_domain }), &refusal);
+    alarm_fallback(&refusal, sending_domain);
     direct.deliver(sending_domain, message).await
+}
+
+/// Why a send of one message per Bcc address reached nobody. When this
+/// server delivered each itself, every recipient's server answered, and the
+/// sender reads them all; otherwise the first rejection says enough.
+fn rejection_of_all(rejections: Vec<anyhow::Error>) -> anyhow::Error {
+    if !rejections.is_empty() && rejections.iter().all(|error| error.is::<DirectDeliveryError>()) {
+        let undelivered = rejections
+            .iter()
+            .filter_map(|error| error.downcast_ref::<DirectDeliveryError>())
+            .flat_map(|direct| direct.undelivered.iter().cloned())
+            .collect();
+        return anyhow::Error::new(DirectDeliveryError { undelivered });
+    }
+    rejections.into_iter().next().unwrap_or_else(|| anyhow::anyhow!("No deliverable recipient"))
 }
 
 /// The comma-separated list, trimmed, without empty items.
@@ -477,16 +493,17 @@ pub async fn send_mailgun_mail(
     let failed_list = failed.join(", ");
     let failed_json = json!(failed);
     let mut delivered = None;
-    let mut first_rejection = None;
+    let mut rejections = Vec::new();
     for result in results {
         match result {
-            Ok(response) if delivered.is_none() => delivered = Some(response),
-            Err(error) if first_rejection.is_none() => first_rejection = Some(error),
-            _ => {}
+            Ok(response) => {
+                delivered.get_or_insert(response);
+            }
+            Err(error) => rejections.push(error),
         }
     }
     let Some(delivered) = delivered else {
-        return Err(first_rejection.unwrap_or_else(|| anyhow::anyhow!("No deliverable recipient")));
+        return Err(rejection_of_all(rejections));
     };
 
     // Some recipients already hold the message: keep the send successful and
@@ -647,6 +664,26 @@ mod tests {
             assert!(!refused_for_good(&refusal(status)), "{status}");
         }
         assert!(!refused_for_good(&anyhow::anyhow!("other")));
+    }
+
+    #[test]
+    fn a_bcc_send_that_reached_nobody_names_every_recipients_answer_when_this_server_delivered_each() {
+        use super::super::smtp_delivery::Undelivered;
+        let undelivered = |address: &str| Undelivered { address: address.into(), reason: format!("{address} said no") };
+        let direct = |address| anyhow::Error::new(DirectDeliveryError { undelivered: vec![undelivered(address)] });
+        let merged = rejection_of_all(vec![direct("a@x.example"), direct("b@y.example")]);
+        assert_eq!(
+            merged.downcast_ref::<DirectDeliveryError>(),
+            Some(&DirectDeliveryError { undelivered: vec![undelivered("a@x.example"), undelivered("b@y.example")] })
+        );
+
+        // A Mailgun failure among them is the answer, as it was before.
+        let mailgun = || anyhow::Error::new(MailgunApiError::new(502, "Bad Gateway", &json!({})));
+        let first = rejection_of_all(vec![mailgun(), direct("a@x.example")]);
+        assert_eq!(first.downcast_ref::<MailgunApiError>().map(|api| api.status), Some(502));
+        let first = rejection_of_all(vec![direct("a@x.example"), mailgun()]);
+        assert_eq!(first.to_string(), "Couldn't deliver this mail to a@x.example: a@x.example said no");
+        assert_eq!(rejection_of_all(vec![]).to_string(), "No deliverable recipient");
     }
 
     #[tokio::test]

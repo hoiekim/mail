@@ -7,6 +7,7 @@
 //! and the person sending is told why.
 
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use serde_json::json;
@@ -19,6 +20,7 @@ use super::mailgun::{split_addresses, MailgunMessage, MailgunResponse};
 use super::outgoing_mime::{compose, split_mailbox, Framing};
 use crate::alarm::Alarm;
 use crate::domains::{domain_of_address, mail_exchangers, mail_servers_of, normalize_domain_name, served_zone};
+use crate::fifo_semaphore::FifoSemaphore;
 use crate::{env, logger};
 
 const SMTP_PORT: u16 = 25;
@@ -29,6 +31,12 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the reply to the end of the message may take: the server checks
 /// the whole message before it answers.
 const DATA_END_TIMEOUT: Duration = Duration::from_secs(60);
+/// How many messages this server delivers itself at once. Each is held
+/// whole, attachments and all, until every recipient's server has answered,
+/// which can take minutes: the rest wait their turn.
+const CONCURRENT_DELIVERIES: usize = 4;
+/// How long a message waits for its turn before its send fails.
+const DELIVERY_WAIT: Duration = Duration::from_secs(30);
 /// The longest reply line read. RFC 5321 §4.5.3.1.5 sets 512 octets.
 const MAX_REPLY_LINE: u64 = 2048;
 /// The most lines one reply may have.
@@ -97,6 +105,18 @@ impl DirectDelivery {
         self.dkim.as_ref()
     }
 
+    /// The SPF mechanism naming where this server's mail reaches the
+    /// recipients' servers from: the relay when `SMTP_RELAY` names one, and
+    /// this server by its HELO name otherwise. An IPv4 address is named as
+    /// one, a host name by its A records.
+    pub fn spf_term(&self) -> String {
+        let host = self.relay.as_ref().map_or(self.helo.as_str(), |relay| relay.host.as_str());
+        match host.parse::<std::net::Ipv4Addr>() {
+            Ok(address) => format!("ip4:{address}"),
+            Err(_) => format!("a:{host}"),
+        }
+    }
+
     /// Delivers `message` to each of its recipients' mail servers, signed
     /// for `sending_domain`. Succeeds when any recipient took it; the rest
     /// are logged and alarmed. Fails with [`DirectDeliveryError`] when none
@@ -114,6 +134,7 @@ impl DirectDelivery {
             undelivered.extend(recipients.into_iter().map(|address| Undelivered { address, reason: reason.clone() }));
             return Err(DirectDeliveryError { undelivered }.into());
         }
+        let _slot = Slot::take(delivery_slots(), DELIVERY_WAIT).await?;
         let id = uuid::Uuid::new_v4().simple().to_string();
         let message_id = format!("<{id}@{sending_domain}>");
         let now = chrono::Utc::now();
@@ -123,7 +144,7 @@ impl DirectDelivery {
         let composed = compose(message, &framing).await?;
         let signature =
             self.dkim.as_ref().map(|key| key.sign(sending_domain, &composed.headers, &composed.body, now.timestamp()));
-        let data = dot_stuffed(&composed.to_bytes(signature.as_deref()));
+        let data = dot_stuffed(composed.into_bytes(signature.as_deref()));
 
         let routes = self.routes(recipients);
         let attempts = routes.iter().map(|(domain, recipients)| self.deliver_to_domain(domain, recipients, &sender, &data));
@@ -135,22 +156,13 @@ impl DirectDelivery {
                 .into_iter()
                 .map(|outcome| Undelivered { address: outcome.address, reason: outcome.refusal.unwrap_or_default() }),
         );
-        if delivered.is_empty() {
-            return Err(DirectDeliveryError { undelivered }.into());
-        }
-        if !undelivered.is_empty() {
-            let list = undelivered.iter().map(Undelivered::to_string).collect::<Vec<_>>().join("\n");
-            logger::error("Some recipients were not delivered over SMTP", json!({ "count": undelivered.len() }));
-            Alarm::error("send.direct_partial", "Mail Send Partially Failed", format!("**Undelivered:**\n{list}"))
-                .field("count", undelivered.len())
-                .spawn();
+        let (response, alarm) = settle(&message_id, delivered.len(), undelivered)?;
+        if let Some(alarm) = alarm {
+            logger::error("Some recipients were not delivered over SMTP", json!({ "domain": sending_domain }));
+            alarm.spawn();
         }
         logger::info("Delivered over SMTP", json!({ "domain": sending_domain, "recipients": delivered.len() }));
-        Ok(MailgunResponse {
-            status: 250,
-            id: Some(json!(message_id)),
-            message: Some(json!("Delivered over SMTP")),
-        })
+        Ok(response)
     }
 
     /// The recipients by the domain whose mail servers take them, or all
@@ -319,21 +331,26 @@ fn envelope_recipients(message: &MailgunMessage) -> Vec<String> {
 
 /// The message as DATA sends it: a line that starts with a dot gets a
 /// second one (RFC 5321 §4.5.2), and a line with a lone dot ends it.
-fn dot_stuffed(message: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(message.len() + 64);
-    let mut line_start = true;
-    for &byte in message {
-        if line_start && byte == b'.' {
-            out.push(b'.');
+fn dot_stuffed(mut message: Vec<u8>) -> Vec<u8> {
+    // Base64 never starts a line with a dot: a message is usually ended in
+    // place, without a second copy.
+    if message.first() == Some(&b'.') || message.windows(2).any(|pair| pair == b"\n.") {
+        let mut out = Vec::with_capacity(message.len() + 64);
+        let mut line_start = true;
+        for byte in message {
+            if line_start && byte == b'.' {
+                out.push(b'.');
+            }
+            out.push(byte);
+            line_start = byte == b'\n';
         }
-        out.push(byte);
-        line_start = byte == b'\n';
+        message = out;
     }
-    if !out.ends_with(b"\r\n") {
-        out.extend_from_slice(b"\r\n");
+    if !message.ends_with(b"\r\n") {
+        message.extend_from_slice(b"\r\n");
     }
-    out.extend_from_slice(b".\r\n");
-    out
+    message.extend_from_slice(b".\r\n");
+    message
 }
 
 /// What became of one recipient: `refusal` is why it wasn't delivered.
@@ -368,6 +385,59 @@ impl std::fmt::Display for Undelivered {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}: {}", self.address, self.reason)
     }
+}
+
+/// The turns of [`CONCURRENT_DELIVERIES`].
+fn delivery_slots() -> &'static FifoSemaphore {
+    static SLOTS: OnceLock<FifoSemaphore> = OnceLock::new();
+    SLOTS.get_or_init(|| FifoSemaphore::new(CONCURRENT_DELIVERIES))
+}
+
+/// A turn to deliver, given back when dropped, however the delivery ends.
+struct Slot<'a>(&'a FifoSemaphore);
+
+impl<'a> Slot<'a> {
+    /// Waits up to `wait` for one of `slots`; fails when none came free.
+    async fn take(slots: &'a FifoSemaphore, wait: Duration) -> anyhow::Result<Slot<'a>> {
+        match slots.acquire_within(wait).await {
+            Some(_) => Ok(Slot(slots)),
+            None => anyhow::bail!(
+                "{} other messages were being delivered over SMTP for {}s",
+                slots.capacity(),
+                wait.as_secs()
+            ),
+        }
+    }
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+/// What a delivery that reached `delivered` recipients comes to: when none,
+/// the error naming each and why; otherwise the send's response, and when
+/// some missed it, the alarm naming them, as the send itself succeeds.
+fn settle(
+    message_id: &str,
+    delivered: usize,
+    undelivered: Vec<Undelivered>,
+) -> Result<(MailgunResponse, Option<Alarm>), DirectDeliveryError> {
+    if delivered == 0 {
+        return Err(DirectDeliveryError { undelivered });
+    }
+    let alarm = (!undelivered.is_empty()).then(|| {
+        let list = undelivered.iter().map(Undelivered::to_string).collect::<Vec<_>>().join("\n");
+        Alarm::error("send.direct_partial", "Mail Send Partially Failed", format!("**Undelivered:**\n{list}"))
+            .field("count", undelivered.len())
+    });
+    let response = MailgunResponse {
+        status: 250,
+        id: Some(json!(message_id)),
+        message: Some(json!("Delivered over SMTP")),
+    };
+    Ok((response, alarm))
 }
 
 /// No recipient took the mail.

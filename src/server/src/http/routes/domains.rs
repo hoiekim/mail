@@ -15,7 +15,9 @@ use crate::http::request::HttpRequest;
 use crate::http::respond::Response;
 use crate::logger;
 use crate::mails::direct_records::direct_records;
-use crate::mails::mailgun_domains::{add_verified_domain, DomainApiError, MailgunApi, SendingStatus};
+use crate::mails::mailgun_domains::{
+    add_verified_domain, remove_released_domain, DomainApiError, MailgunApi, SendingStatus,
+};
 use crate::mails::smtp_delivery::DirectDelivery;
 use crate::models::SignedUser;
 use crate::postgres::repositories::domains::{
@@ -196,10 +198,12 @@ async fn delete_domain(req: &mut HttpRequest) -> anyhow::Result<Reply> {
     if is_in_served_zone(&name) {
         return Ok(ApiResponse::failed(format!("{name} is assigned by this server and cannot be removed.")).into());
     }
-    if delete_owned_domain(&user.id, &name).await? {
-        return Ok(ApiResponse::success().into());
+    if !delete_owned_domain(&user.id, &name).await? {
+        return Ok(ApiResponse::failed(format!("You don't own {name}.")).into());
     }
-    Ok(ApiResponse::failed(format!("You don't own {name}.")).into())
+    // Off the answer's path: the domain is gone here whatever Mailgun says.
+    tokio::spawn(async move { remove_released_domain(&MailgunApi::from_env(), &name).await });
+    Ok(ApiResponse::success().into())
 }
 
 /// The domain named, when the user owns it.

@@ -58,7 +58,7 @@ fn spf_check(found: Result<Vec<String>, DnsLookupError>, term: &str) -> RecordCh
 
 /// The records `domain` needs for mail `direct` delivers, each checked.
 pub async fn direct_records(direct: &DirectDelivery, domain: &str) -> DirectRecords {
-    let spf_term = format!("a:{}", direct.helo());
+    let spf_term = direct.spf_term();
     let dkim_name = direct.dkim().map(|key| format!("{}._domainkey.{domain}", key.selector()));
     let (spf_found, dkim_found) = tokio::join!(txt_records(domain), async {
         match &dkim_name {

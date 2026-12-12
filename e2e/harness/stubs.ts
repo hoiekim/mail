@@ -50,13 +50,15 @@ export interface MailgunStub {
   keys: Set<string>;
   requests: MailgunRequest[];
   /**
-   * The account's domains by name: `POST /v4/domains` adds one, and a test
-   * marks one "active" for `PUT /v4/domains/{name}/verify` to find.
+   * The account's domains by name: `POST /v4/domains` adds one,
+   * `DELETE /v3/domains/{name}` removes one, and a test marks one "active"
+   * for `PUT /v4/domains/{name}/verify` to find.
    */
   domains: Map<string, MailgunDomain>;
   /**
    * Answers the next `/v4/domains` request only, in place of what the
-   * account's domains would give; message requests keep their own replies.
+   * account's domains would give; message requests, and removals (which
+   * the server makes on its own time, after its answer), keep their own.
    */
   replyToDomainsOnce(reply: MailgunReply): void;
   /** Answers the next message request only; later ones get the default acceptance. */
@@ -114,15 +116,24 @@ const domainAnswer = (domain: MailgunDomain, message?: string) =>
   });
 
 const DOMAIN_PATH = /^\/v4\/domains(?:\/([^/]+)(\/verify)?)?$/;
+/** Where Mailgun removes a domain: its v3 API, as it documents. */
+const DOMAIN_REMOVAL_PATH = /^\/v3\/domains\/([^/]+)$/;
+const isDomainsPath = (path: string) => DOMAIN_PATH.test(path) || DOMAIN_REMOVAL_PATH.test(path);
 
 /**
  * Mailgun's domains API over `domains`: `GET /v4/domains/{name}`,
- * `POST /v4/domains` with a `name` field, and `PUT /v4/domains/{name}/verify`.
- * Undefined for a request it does not serve; the caller refuses that.
+ * `POST /v4/domains` with a `name` field, `PUT /v4/domains/{name}/verify`
+ * and `DELETE /v3/domains/{name}`. Undefined for a request it does not
+ * serve; the caller refuses that.
  */
 const domainsApi = (request: MailgunRequest, domains: Map<string, MailgunDomain>): Response | undefined => {
-  const [, name, verify] = DOMAIN_PATH.exec(request.path) ?? [];
   const notFound = () => Response.json({ message: "Domain not found" }, { status: 404 });
+  const [, removed] = DOMAIN_REMOVAL_PATH.exec(request.path) ?? [];
+  if (removed !== undefined) {
+    if (request.method !== "DELETE") return undefined;
+    return domains.delete(removed) ? Response.json({ message: "Domain has been deleted" }) : notFound();
+  }
+  const [, name, verify] = DOMAIN_PATH.exec(request.path) ?? [];
   if (request.method === "GET" && name && !verify) {
     const domain = domains.get(name);
     return domain ? domainAnswer(domain) : notFound();
@@ -283,6 +294,7 @@ export const startMailgunStub = (): MailgunStub => {
         domain:
           /^\/v3\/([^/]+)\/messages$/.exec(url.pathname)?.[1] ??
           DOMAIN_PATH.exec(url.pathname)?.[1] ??
+          DOMAIN_REMOVAL_PATH.exec(url.pathname)?.[1] ??
           fields.name?.[0] ??
           "",
         authorization: req.headers.get("authorization"),
@@ -292,13 +304,13 @@ export const startMailgunStub = (): MailgunStub => {
         attachments,
       };
       requests.push(request);
-      if (DOMAIN_PATH.test(url.pathname)) {
+      if (isDomainsPath(url.pathname)) {
         const refusedDomain = domainsRefusal(request, stub.keys);
         if (refusedDomain) {
           reportViolation({ service: "Mailgun", request: `${req.method} ${url.pathname}`, problems: [refusedDomain.problem] });
           return refusedDomain.answer;
         }
-        const scripted = domainsOnce.shift();
+        const scripted = DOMAIN_PATH.test(url.pathname) ? domainsOnce.shift() : undefined;
         if (scripted) return scripted(request);
         const answer = domainsApi(request, domains);
         if (answer) return answer;

@@ -1,10 +1,11 @@
 /**
  * Sending from a domain a user added: `GET /api/domains/:name/sending`,
- * `POST /api/domains/sending` and `POST /api/domains/sending/verify`, against
- * the stubbed Mailgun account's domains (`/v4/domains`).
+ * `POST /api/domains/sending` and `POST /api/domains/sending/verify`, and
+ * what `DELETE /api/domains/:name` leaves in Mailgun, against the stubbed
+ * Mailgun account's domains (`/v4/domains`, and `/v3/domains` to remove).
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { DOMAIN, giveDomains, giveViewerRole, startServer, type TestServer } from "../harness";
+import { DOMAIN, giveDomains, giveViewerRole, sleep, startServer, waitFor, type TestServer } from "../harness";
 import { NOT_LOGGED_IN } from "./core-helpers";
 import { failed, newMailbox, type Mailbox } from "./mails-helpers";
 
@@ -123,5 +124,32 @@ describe("sending setup for a domain the user owns", () => {
     server.mailgun.replyToDomainsOnce(() => new Response("upstream down", { status: 502 }));
     const { body } = await owner.client.get(`/api/domains/${OWN}/sending`);
     expect(body).toEqual(failed("Mailgun could not be reached. Try again in a minute."));
+  });
+});
+
+describe("removing a domain", () => {
+  const GONE = "removed.example.org";
+
+  test("takes it out of Mailgun once it is gone here", async () => {
+    await giveDomains(server, owner.id, [GONE]);
+    server.mailgun.domains.set(GONE, { name: GONE, state: "active" });
+    server.mailgun.domains.set(OWN, { name: OWN, state: "active" });
+    const { body } = await owner.client.delete(`/api/domains/${GONE}`);
+    expect(body).toEqual({ status: "success" });
+    await waitFor(() => !server.mailgun.domains.has(GONE), { what: "Mailgun to lose the domain" });
+    expect(mailgunCalls()).toEqual([`DELETE /v3/domains/${GONE}`]);
+    expect([...server.mailgun.domains.keys()]).toEqual([OWN]);
+    expect(await server.db.count("domains", { name: GONE })).toBe(0);
+  });
+
+  test("leaves Mailgun alone when nothing here was removed", async () => {
+    const ownName = `${owner.username}.${DOMAIN}`;
+    expect((await owner.client.delete(`/api/domains/${ownName}`)).body).toEqual(
+      failed(`${ownName} is assigned by this server and cannot be removed.`)
+    );
+    expect((await viewer.client.delete(`/api/domains/${OWN}`)).body).toEqual(failed(`You don't own ${OWN}.`));
+    // A removal would follow the answer; give one the time to arrive.
+    await sleep(300);
+    expect(mailgunCalls()).toEqual([]);
   });
 });

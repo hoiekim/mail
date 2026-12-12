@@ -66,8 +66,8 @@ let requested: string[];
 let posted: { path: string; body: unknown }[];
 let domains: DomainsGetResponse;
 let mailServers: MailServersGetResponse;
-/** What `GET /api/domains/example.org/sending` answers. */
-let sending: ApiResponse<SendingStatus>;
+/** What `GET /api/domains/example.org/sending` answers, or a promise of it to hold the answer back. */
+let sending: ApiResponse<SendingStatus> | Promise<ApiResponse<SendingStatus>>;
 /** What each `POST` answers, in turn. */
 let postAnswers: ApiResponse<SendingStatus>[];
 /** What `GET /api/domains/example.org/direct` answers. */
@@ -193,6 +193,7 @@ const mountDomains = async () => {
     container,
     records,
     press,
+    settle,
     sendingSection,
     teardown: async () => {
       await act(async () => root.unmount());
@@ -412,6 +413,25 @@ describe("Settings › Domains", () => {
       await press(sendingSection().section!, "Check now");
       expect(sendingSection().section?.querySelector(".direct-delivery")).toBeNull();
       expect(sendingSection().rows.length).toBe(2);
+    } finally {
+      await teardown();
+    }
+  });
+
+  it("asks what direct delivery needs only once Mailgun has said it doesn't send yet", async () => {
+    domains = { ...domains, domains: [ownName, ownDomain] };
+    direct = { status: "success", body: directRecords };
+    let answer: (response: ApiResponse<SendingStatus>) => void = () => {};
+    sending = new Promise((resolve) => (answer = resolve));
+    const { sendingSection, settle, teardown } = await mountDomains();
+    try {
+      expect(sendingSection().section?.querySelector(".direct-delivery")).toBeNull();
+      expect(requested).not.toContain("/api/domains/example.org/direct");
+      answer({ status: "success", body: active });
+      await settle();
+      expect(sendingSection().rows.length).toBe(2);
+      expect(sendingSection().section?.querySelector(".direct-delivery")).toBeNull();
+      expect(requested).not.toContain("/api/domains/example.org/direct");
     } finally {
       await teardown();
     }

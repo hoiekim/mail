@@ -238,8 +238,39 @@ async fn refused_recipients_are_named_and_the_rest_still_get_the_mail() {
         ..Script::default()
     };
     let (port, log) = fake_server(script).await;
-    through(port).deliver("example.com", &message()).await.unwrap();
-    assert!(log.lock().unwrap()[0].data.is_some());
+    let response = through(port).deliver("example.com", &message()).await.unwrap();
+    assert_eq!((response.status, response.message), (250, Some(json!("Delivered over SMTP"))));
+    let seen = log.lock().unwrap()[0].clone();
+    assert!(seen.commands.contains(&"RCPT TO:<carol@example.net>".to_string()));
+    assert!(seen.data.is_some(), "bob and hidden still get it");
+}
+
+#[test]
+fn mail_some_recipients_missed_succeeds_and_alarms_who_and_why() {
+    let missed = |address: &str| Undelivered { address: address.into(), reason: "mx.test answered 550 No".into() };
+    let Ok((response, alarm)) = settle("<1@example.com>", 2, vec![missed("a@x.example"), missed("b@x.example")]) else {
+        panic!("two got it")
+    };
+    assert_eq!(
+        response,
+        MailgunResponse { status: 250, id: Some(json!("<1@example.com>")), message: Some(json!("Delivered over SMTP")) }
+    );
+    let Some(alarm) = alarm else { panic!("those who missed it are named") };
+    let event = alarm.event_json();
+    assert_eq!(
+        (event["kind"].as_str(), event["severity"].as_str(), event["title"].as_str()),
+        (Some("send.direct_partial"), Some("error"), Some("Mail Send Partially Failed"))
+    );
+    assert_eq!(
+        alarm.webhook_description(),
+        "**Undelivered:**\na@x.example: mx.test answered 550 No\nb@x.example: mx.test answered 550 No"
+    );
+    assert_eq!(event["fields"], json!({ "count": 2 }));
+
+    let Ok((_, alarm)) = settle("<1@example.com>", 3, vec![]) else { panic!("everyone got it") };
+    assert!(alarm.is_none());
+    let Err(error) = settle("<1@example.com>", 0, vec![missed("a@x.example")]) else { panic!("nobody got it") };
+    assert_eq!(error.undelivered, [missed("a@x.example")]);
 }
 
 #[tokio::test]
@@ -299,6 +330,35 @@ async fn a_server_that_hangs_up_on_the_message_is_not_tried_again() {
     let error = through(port).deliver("example.com", &message()).await.unwrap_err();
     assert!(undelivered(error).iter().all(|(_, reason)| reason == "127.0.0.1 stopped answering before it took the mail"));
     assert_eq!(log.lock().unwrap().len(), 1);
+
+    // Nor is the domain's next server: the first may hold the mail already.
+    let (next, next_log) = fake_server(Script::default()).await;
+    let hosts = [("127.0.0.1".to_string(), port), ("127.0.0.1".to_string(), next)];
+    let recipients = ["bob@example.org".to_string()];
+    let outcomes = through(0).deliver_through("example.org", &hosts, &recipients, "ann@example.com", b"x\r\n.\r\n").await;
+    let refusal = Some("127.0.0.1 stopped answering before it took the mail".to_string());
+    assert_eq!(outcomes, [Outcome { address: "bob@example.org".into(), refusal }]);
+    assert_eq!(log.lock().unwrap().len(), 2);
+    assert!(next_log.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_server_that_answers_out_of_turn_before_tls_is_left_for_the_next() {
+    // Text that arrives with the go-ahead, before the handshake, could have
+    // been put there by someone on the path: it would be read as the
+    // server's once the session is encrypted.
+    let script = Script { starttls: "220 Go ahead\r\n250 injected", ..Script::default() };
+    let (injected, injected_log) = fake_server(script).await;
+    let (open, open_log) = fake_server(Script::default()).await;
+    let hosts = [("127.0.0.1".to_string(), injected), ("127.0.0.1".to_string(), open)];
+    let recipients = ["bob@example.org".to_string()];
+    let outcomes = through(0).deliver_through("example.org", &hosts, &recipients, "ann@example.com", b"x\r\n.\r\n").await;
+    assert_eq!(outcomes, [Outcome { address: "bob@example.org".into(), refusal: None }]);
+    let injected_log = injected_log.lock().unwrap();
+    assert_eq!(injected_log.len(), 1, "not tried again in the clear");
+    assert_eq!(injected_log[0].commands, ["EHLO out.example.com", "STARTTLS"]);
+    let open_log = open_log.lock().unwrap();
+    assert!(open_log[0].tls && open_log[0].data.is_some());
 }
 
 #[tokio::test]
@@ -381,8 +441,10 @@ fn a_reason_is_cut_short() {
 
 #[test]
 fn a_line_that_starts_with_a_dot_gets_a_second_and_a_lone_dot_ends_the_message() {
-    assert_eq!(dot_stuffed(b".a\r\nb.\r\n..c\r\n"), b"..a\r\nb.\r\n...c\r\n.\r\n");
-    assert_eq!(dot_stuffed(b"no break"), b"no break\r\n.\r\n");
+    assert_eq!(dot_stuffed(b".a\r\nb.\r\n..c\r\n".to_vec()), b"..a\r\nb.\r\n...c\r\n.\r\n");
+    assert_eq!(dot_stuffed(b"a\r\n.b".to_vec()), b"a\r\n..b\r\n.\r\n");
+    assert_eq!(dot_stuffed(b"no break".to_vec()), b"no break\r\n.\r\n");
+    assert_eq!(dot_stuffed(b"a.\r\nb\r\n".to_vec()), b"a.\r\nb\r\n.\r\n");
 }
 
 #[tokio::test]
@@ -440,4 +502,32 @@ fn recipients_are_grouped_by_domain_unless_a_relay_takes_all() {
         ]
     );
     assert_eq!(through(25).routes(recipients.clone()).into_values().collect::<Vec<_>>(), [recipients]);
+}
+
+#[test]
+fn the_spf_term_names_where_mail_leaves_from() {
+    assert_eq!(through(25).spf_term(), "ip4:127.0.0.1", "the relay, by its address");
+    let named = DirectDelivery { relay: Some(Relay { host: "smtp.relay.example".into(), port: 587 }), ..through(0) };
+    assert_eq!(named.spf_term(), "a:smtp.relay.example");
+    assert_eq!(DirectDelivery { relay: None, ..through(0) }.spf_term(), "a:out.example.com", "this server");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_delivery_waits_its_turn_and_gives_it_back_however_it_ends() {
+    let slots = FifoSemaphore::new(1);
+    let first = Slot::take(&slots, DELIVERY_WAIT).await.unwrap();
+    let Err(error) = Slot::take(&slots, DELIVERY_WAIT).await else { panic!("the only turn is taken") };
+    assert_eq!(error.to_string(), "1 other messages were being delivered over SMTP for 30s");
+    assert_eq!(slots.in_flight(), 1, "a send that gave up holds nothing");
+    drop(first);
+    assert_eq!(slots.in_flight(), 0);
+
+    let failed: anyhow::Result<()> = async {
+        let _slot = Slot::take(&slots, DELIVERY_WAIT).await?;
+        anyhow::bail!("no recipient took it")
+    }
+    .await;
+    assert!(failed.is_err());
+    assert_eq!(slots.in_flight(), 0, "a failed delivery gives its turn back");
+    assert_eq!(delivery_slots().capacity(), CONCURRENT_DELIVERIES);
 }

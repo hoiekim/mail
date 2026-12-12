@@ -259,6 +259,16 @@ impl MailgunApi {
             Err(error) => Err(error),
         }
     }
+
+    /// Removes the domain from the Mailgun account. A domain Mailgun
+    /// doesn't have is removed already.
+    pub async fn remove_domain(&self, name: &str) -> Result<(), DomainApiError> {
+        let call = Call { method: reqwest::Method::DELETE, path: format!("/v3/domains/{name}"), form: None };
+        match self.answer(call).await {
+            Ok(_) | Err(DomainApiError::Refused { status: 404, .. }) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 /// Adds a domain its owner just verified to the Mailgun account, so that
@@ -278,6 +288,27 @@ pub async fn add_verified_domain(api: &MailgunApi, name: &str) -> Option<Sending
         Err(error) => {
             logger::warn_with("Mailgun did not add a verified domain", json!({ "domain": name }), &error);
             None
+        }
+    }
+}
+
+/// Removes a domain its owner just removed here from the Mailgun account,
+/// the other half of [`add_verified_domain`]: nobody here can send from it
+/// any more, and a Mailgun plan holds only so many domains. A name under the
+/// served zone is the zone's and is left alone. A failure is logged and
+/// answered as `false`: the domain is gone here either way.
+pub async fn remove_released_domain(api: &MailgunApi, name: &str) -> bool {
+    if is_in_served_zone(name) {
+        return false;
+    }
+    match api.remove_domain(name).await {
+        Ok(()) => {
+            logger::info("Removed a domain from Mailgun", json!({ "domain": name }));
+            true
+        }
+        Err(error) => {
+            logger::warn_with("Mailgun did not remove a released domain", json!({ "domain": name }), &error);
+            false
         }
     }
 }

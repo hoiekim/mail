@@ -182,7 +182,8 @@ const Sending = ({ name, isOnline, offlineTitle }: Props) => {
           {error}
         </div>
       ) : null}
-      {query.data?.state === "active" ? null : (
+      {/* Only once Mailgun has said it doesn't send for the domain, or can't be asked. */}
+      {(query.data && query.data.state !== "active") || query.error ? (
         <DirectDelivery
           name={name}
           spfIncludes={
@@ -191,7 +192,7 @@ const Sending = ({ name, isOnline, offlineTitle }: Props) => {
           isOnline={isOnline}
           offlineTitle={offlineTitle}
         />
-      )}
+      ) : null}
     </details>
   );
 };
