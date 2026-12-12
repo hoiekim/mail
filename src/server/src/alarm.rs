@@ -755,7 +755,7 @@ mod tests {
         assert_eq!(notify, (400, NOTIFY_REFUSED.to_string()));
         assert_eq!(answer(json!({ "kind": "panic" })).await.0, 202, "no threshold");
         assert_eq!(answer(json!({ "threshold": null })).await.0, 202, "a null threshold is none");
-        for threshold in [">0", ">00", ">20/1h", ">0/7d", ">100000/1s", ">0100000/0000001h", ">1/168h", ">1/10080m"] {
+        for threshold in [">0", ">00", ">20/1h", ">0/7d", ">100000/1s", ">0100000/0000001h", ">1/168h", ">1/10080m", ">1/604800s"] {
             assert_eq!(answer(json!({ "threshold": threshold })).await.0, 202, "{threshold}");
         }
         let shape = "threshold must be \">0\", or \">N/<window>\" such as \">20/1h\"";
@@ -770,7 +770,9 @@ mod tests {
             ("0", shape),
             ("", shape),
             (">1/1é", shape),
+            (">1", "a threshold over 0 needs a window: \">1/1h\" alarms once more than 1 come within an hour"),
             (">5", "a threshold over 0 needs a window: \">5/1h\" alarms once more than 5 come within an hour"),
+            (">100000", "a threshold over 0 needs a window: \">100000/1h\" alarms once more than 100000 come within an hour"),
             (">100001/1h", "a threshold's N is at most 100000"),
             (">1234567/1234567s", "a threshold's N is at most 100000"),
             (">1/0s", window),
