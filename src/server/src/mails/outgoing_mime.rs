@@ -1,0 +1,253 @@
+//! The RFC 5322 message for mail this server delivers itself: what Mailgun
+//! builds from the same fields when it sends.
+
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+
+use super::mailgun::{MailgunAttachment, MailgunMessage};
+use super::send::js_string;
+
+/// Base64 lines are cut here (RFC 2045 §6.8).
+const BASE64_LINE: usize = 76;
+/// UTF-8 bytes per encoded word: 52 characters of base64, so that a line
+/// with the word and a header's name stays within 78 (RFC 5322 §2.1.1).
+const ENCODED_WORD_BYTES: usize = 39;
+/// Header text is folded before a word that would take a line past this.
+const FOLD_AT: usize = 70;
+
+/// A message as headers and a body, kept apart so the headers can be
+/// signed before the message is written out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Composed {
+    /// Each header's name and value; a long value carries its own folds.
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Composed {
+    /// The message as sent: `signature` (a `DKIM-Signature` value) first,
+    /// then the headers, an empty line and the body.
+    pub fn to_bytes(&self, signature: Option<&str>) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.body.len() + 2048);
+        if let Some(signature) = signature {
+            out.extend_from_slice(format!("DKIM-Signature: {signature}\r\n").as_bytes());
+        }
+        for (name, value) in &self.headers {
+            out.extend_from_slice(format!("{name}: {value}\r\n").as_bytes());
+        }
+        out.extend_from_slice(b"\r\n");
+        out.extend_from_slice(&self.body);
+        out
+    }
+}
+
+/// Line breaks would end a header early; they become spaces.
+fn one_line(text: &str) -> String {
+    text.replace(['\r', '\n'], " ")
+}
+
+/// `text` folded before the words that would take a line past [`FOLD_AT`],
+/// or `None` when a word alone is longer. Unfolding gives `text` back.
+fn fold_words(text: &str) -> Option<String> {
+    let mut lines = vec![String::new()];
+    for (index, word) in text.split(' ').enumerate() {
+        if word.len() > FOLD_AT {
+            return None;
+        }
+        let line = lines.last_mut().expect("one line at least");
+        if index == 0 {
+            line.push_str(word);
+        } else if word.is_empty() || line.len() + 1 + word.len() <= FOLD_AT {
+            // A line of spaces alone can't be folded onto (RFC 5322 §3.2.2).
+            line.push(' ');
+            line.push_str(word);
+        } else {
+            lines.push(format!(" {word}"));
+        }
+    }
+    Some(lines.join("\r\n"))
+}
+
+/// `text` as a header value: as it is, folded, when it is printable ASCII,
+/// otherwise as RFC 2047 encoded words, each folded onto its own line.
+pub fn encode_header_text(text: &str) -> String {
+    let text = one_line(text);
+    if text.bytes().all(|byte| (0x20..0x7f).contains(&byte)) && !text.contains("=?") {
+        if let Some(folded) = fold_words(&text) {
+            return folded;
+        }
+    }
+    let mut words = Vec::new();
+    let mut chunk = String::new();
+    for c in text.chars() {
+        if chunk.len() + c.len_utf8() > ENCODED_WORD_BYTES {
+            words.push(format!("=?UTF-8?B?{}?=", BASE64.encode(&chunk)));
+            chunk.clear();
+        }
+        chunk.push(c);
+    }
+    if !chunk.is_empty() {
+        words.push(format!("=?UTF-8?B?{}?=", BASE64.encode(&chunk)));
+    }
+    words.join("\r\n ")
+}
+
+/// A display name as a header writes it: encoded when it isn't ASCII,
+/// quoted when it holds a character with a meaning in an address.
+fn display_name(name: &str) -> String {
+    let name = one_line(name).trim().to_string();
+    if !name.is_ascii() {
+        return encode_header_text(&name);
+    }
+    if name.chars().any(|c| "()<>[]:;@\\,.\"".contains(c)) {
+        return format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""));
+    }
+    name
+}
+
+/// An address as a list holds it, `Name <local@domain>` or `local@domain`:
+/// the display name, and the address alone.
+pub fn split_mailbox(entry: &str) -> (Option<&str>, &str) {
+    let entry = entry.trim();
+    match (entry.rfind('<'), entry.ends_with('>')) {
+        (Some(open), true) => {
+            let name = entry[..open].trim().trim_matches('"').trim();
+            (Some(name).filter(|name| !name.is_empty()), entry[open + 1..entry.len() - 1].trim())
+        }
+        _ => (None, entry),
+    }
+}
+
+/// A mailbox for an address header.
+fn mailbox(entry: &str) -> String {
+    match split_mailbox(entry) {
+        (Some(name), address) => format!("{} <{}>", display_name(name), one_line(address)),
+        (None, address) => one_line(address),
+    }
+}
+
+/// A list of mailboxes, one per line after the first.
+fn mailbox_list<'a>(entries: impl IntoIterator<Item = &'a str>) -> String {
+    entries.into_iter().map(mailbox).collect::<Vec<_>>().join(",\r\n ")
+}
+
+/// `bytes` in base64, in lines of 76 characters.
+fn base64_lines(bytes: &[u8]) -> String {
+    let encoded = BASE64.encode(bytes);
+    let mut out = String::with_capacity(encoded.len() + encoded.len() / BASE64_LINE * 2 + 2);
+    for line in encoded.as_bytes().chunks(BASE64_LINE) {
+        out.push_str(std::str::from_utf8(line).expect("base64 is ASCII"));
+        out.push_str("\r\n");
+    }
+    out
+}
+
+/// A file name for `Content-Disposition`: quoted when it is ASCII, and as
+/// an RFC 2231 extended value otherwise.
+fn filename_parameter(name: &str) -> String {
+    let name = one_line(name);
+    if name.is_ascii() {
+        return format!("filename=\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""));
+    }
+    let encoded: String = name
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'_' => (byte as char).to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect();
+    format!("filename*=UTF-8''{encoded}")
+}
+
+/// A content type safe to write in a header: the one given when it looks
+/// like `type/subtype`, `application/octet-stream` otherwise.
+fn safe_content_type(content_type: &str) -> &str {
+    let looks_right = content_type.split_once('/').is_some_and(|(kind, sub)| {
+        let token = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$&-^_.+".contains(&b));
+        token(kind) && token(sub)
+    });
+    if looks_right {
+        content_type
+    } else {
+        "application/octet-stream"
+    }
+}
+
+/// A text part, in base64.
+fn text_part(subtype: &str, text: &str) -> String {
+    format!(
+        "Content-Type: text/{subtype}; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{}",
+        base64_lines(text.as_bytes())
+    )
+}
+
+/// What composing needs besides the message: its id and date, and the
+/// boundary each multipart uses (fixed in tests).
+pub struct Framing<'a> {
+    pub message_id: &'a str,
+    /// An RFC 5322 date, such as `Thu, 01 Jan 2026 00:00:00 +0000`.
+    pub date: &'a str,
+    pub boundary: &'a str,
+}
+
+/// The message: text and HTML as alternatives, and the attachments, read
+/// from disk, beside them.
+pub async fn compose(message: &MailgunMessage, framing: &Framing<'_>) -> std::io::Result<Composed> {
+    let mut headers = vec![("From".to_string(), mailbox(&message.from))];
+    if !message.to.is_empty() {
+        headers.push(("To".to_string(), mailbox_list(message.to.iter().map(String::as_str))));
+    }
+    let cc: Vec<&str> = message.cc.as_deref().map(|cc| cc.split(',').filter(|e| !e.trim().is_empty()).collect()).unwrap_or_default();
+    if !cc.is_empty() {
+        headers.push(("Cc".to_string(), mailbox_list(cc)));
+    }
+    headers.push(("Subject".to_string(), encode_header_text(&js_string(&message.subject))));
+    headers.push(("Date".to_string(), one_line(framing.date)));
+    headers.push(("Message-ID".to_string(), one_line(framing.message_id)));
+    if let Some(in_reply_to) = message.in_reply_to.as_deref().filter(|id| !id.is_empty()) {
+        headers.push(("In-Reply-To".to_string(), one_line(in_reply_to)));
+    }
+    if let Some(references) = message.references.as_deref().filter(|ids| !ids.trim().is_empty()) {
+        let ids: Vec<String> = one_line(references).split_whitespace().map(str::to_string).collect();
+        headers.push(("References".to_string(), ids.join("\r\n ")));
+    }
+    headers.push(("MIME-Version".to_string(), "1.0".to_string()));
+
+    let alternative = format!("{}-alt", framing.boundary);
+    let html = js_string(&message.html);
+    let text = message.text.clone().unwrap_or_default();
+    let alternatives = format!(
+        "--{alternative}\r\n{}--{alternative}\r\n{}--{alternative}--\r\n",
+        text_part("plain", &text),
+        text_part("html", &html)
+    );
+    if message.attachment.is_empty() {
+        headers.push(("Content-Type".to_string(), format!("multipart/alternative; boundary=\"{alternative}\"")));
+        return Ok(Composed { headers, body: alternatives.into_bytes() });
+    }
+
+    let mixed = framing.boundary;
+    headers.push(("Content-Type".to_string(), format!("multipart/mixed; boundary=\"{mixed}\"")));
+    let mut body = format!(
+        "--{mixed}\r\nContent-Type: multipart/alternative; boundary=\"{alternative}\"\r\n\r\n{alternatives}"
+    )
+    .into_bytes();
+    for MailgunAttachment { path, filename, content_type } in &message.attachment {
+        let bytes = tokio::fs::read(path).await?;
+        body.extend_from_slice(
+            format!(
+                "--{mixed}\r\nContent-Type: {}\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; {}\r\n\r\n{}",
+                safe_content_type(content_type),
+                filename_parameter(filename),
+                base64_lines(&bytes)
+            )
+            .as_bytes(),
+        );
+    }
+    body.extend_from_slice(format!("--{mixed}--\r\n").as_bytes());
+    Ok(Composed { headers, body })
+}
+
+#[cfg(test)]
+#[path = "outgoing_mime_tests.rs"]
+mod tests;

@@ -30,9 +30,15 @@ For detailed instruction, please keep reading this document.
                             // this repository publishes, because either one lets anyone
                             // forge a signed cookie. Generate one with
                             // `openssl rand -base64 32`.
-   MAILGUN_KEY              // (optional) API key issued by Mailgun. Used to send emails.
-                            // A domain sending key sends for its own domain only; to
-                            // send from domains users add, use the account's API key.
+   MAILGUN_KEY              // (optional) API key issued by Mailgun. Used to send emails,
+                            // and to add the domains users verify to the Mailgun account.
+                            // Use the account's primary API key: a domain sending key
+                            // sends for its own domain only and can't add domains.
+
+   SMTP_FALLBACK            // (optional) `true` delivers mail Mailgun refuses straight to
+                            // the recipients' mail servers. See "Delivering mail itself"
+                            // below, with SMTP_HELO_NAME, SMTP_RELAY, DKIM_SELECTOR and
+                            // DKIM_PRIVATE_KEY.
 
    OPENAI_KEY               // (optional) API key issued by OpenAI. Used to get insight of emails.
 
@@ -419,11 +425,44 @@ Whoever controls a domain's DNS decides who receives its mail, so verifying a
 domain that another account owns moves it to you. Its viewers are dropped with
 the move, and the mail already stored stays with the previous owner.
 
-To send from a domain outside the served zone, the Mailgun account has to have
-that domain too, verified, and `MAILGUN_KEY` has to be able to send for it: Mail
-sends through the Mailgun domain of the same name. Until then, a send from that
-domain is refused with a message asking the sender to have the operator set it
-up. Neither case is an outage, so neither alarms as one:
+Removing a domain stops new mail to it. The mail already received stays with
+you, and its addresses stay in your accounts list. The same holds when someone
+else verifies a domain you owned: new mail goes to them, and the mail you have
+stays yours.
+
+### Sending from an added domain
+
+Mail sends from a domain outside the served zone through a Mailgun domain of
+the same name, so the Mailgun account needs that domain too, verified there.
+Mail adds it: when a domain passes **Verify**, the server creates it in
+Mailgun (`POST /v4/domains`). That needs `MAILGUN_KEY` to be the account's
+primary API key. Under the domain, Settings › Domains then shows a **Sending**
+section with the records Mailgun asks for, read from Mailgun
+(`GET /api/domains/:name/sending`):
+
+| Type | Name | Value |
+|---|---|---|
+| TXT | `example.org` | SPF: `v=spf1 include:mailgun.org ~all` |
+| TXT | `<selector>._domainkey.example.org` | the DKIM key Mailgun made for the domain |
+
+Mailgun may list more, such as a CNAME for its click tracking; the page shows
+whatever Mailgun lists, never its MX records, which would take the domain's
+mail away from this server. A domain may have only one SPF record, so one
+that has an SPF record already adds `include:mailgun.org` to it instead; the
+page says so. Mailgun checks the records on its own every so often, and
+**Check now** asks it at once (`POST /api/domains/sending/verify`). Once it
+has found them, the section says the domain sends.
+
+A domain verified before Mail added domains to Mailgun, or one whose add
+failed, shows **Set up sending**, which adds it (`POST /api/domains/sending`).
+When Mailgun refuses the key, as it does a domain sending key, the page tells
+the owner to ask the operator for the account's primary API key. Removing a
+domain here leaves it in the Mailgun account.
+
+Until Mailgun sends for the domain, a send from it is refused with a message
+pointing the sender to its sending setup, unless the server delivers it itself
+(see "Delivering mail itself" below). Neither case is an outage, so
+neither alarms as one:
 
 | Mailgun answers | Logged | Alarm |
 | --------------- | ------ | ----- |
@@ -434,10 +473,41 @@ A refusal for the served zone or a name under it still alarms as "Mail Send
 Failed": that is the operator's own setup. Every failed send is logged with its
 domain and Mailgun's status and answer.
 
-Removing a domain stops new mail to it. The mail already received stays with
-you, and its addresses stay in your accounts list. The same holds when someone
-else verifies a domain you owned: new mail goes to them, and the mail you have
-stays yours.
+### Delivering mail itself
+
+With `SMTP_FALLBACK=true`, mail that Mailgun refuses for good (401, 403 or 404:
+the key can't send for the domain, or Mailgun doesn't have it) goes straight to
+each recipient's mail server instead. The server looks up the recipient
+domain's MX hosts, connects on port 25, uses STARTTLS when the server offers
+it, and signs the mail with DKIM when a key is set. Any other Mailgun failure
+(a timeout, a 5xx, a 429) may already have sent the mail, so it is reported as
+before and not delivered again. Each message gets one attempt and there is no
+queue: a server that defers the mail (a 4xx answer) or can't be reached fails
+the send, and the sender reads each server's answer.
+
+| Setting | |
+|---|---|
+| `SMTP_FALLBACK` | `true` turns it on. |
+| `SMTP_HELO_NAME` | The name the server greets with. Default: the served zone's most preferred MX host, such as `mail.example.com`. |
+| `SMTP_RELAY` | `host[:port]` that takes every message instead of the recipients' servers, such as a provider's relay. |
+| `DKIM_SELECTOR`, `DKIM_PRIVATE_KEY` | The key that signs, and the label its public key is published under: `<selector>._domainkey.<domain>`. An RSA key of 2048 bits, as PEM (`\n` for each line break on one line) or base64 DER: `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048`. |
+
+Receiving servers trust such mail only when:
+
+- the host can reach port 25 out: many cloud providers block it until asked;
+- the server's public address has a PTR record that names `SMTP_HELO_NAME`,
+  and that name's A record points back at the address;
+- each sending domain's SPF record names the server (`a:<SMTP_HELO_NAME>`), and
+  publishes the DKIM key. Mail under the served zone is signed for the zone, so
+  the zone needs both too; for an added domain, its **Sending** section lists
+  them (`GET /api/domains/:name/direct`) until Mailgun sends for it, each with
+  what DNS has of it now.
+
+Mail that no recipient's server took is logged at warn and alarms "Mail Not
+Delivered" as a warning, at most once a day per domain: a server that turns
+this one away may be the DNS above to fix, but an unknown address is the
+sender's. When some recipients took it and others didn't, the send succeeds and
+"Mail Send Partially Failed" names the others.
 
 ### Roles: owner and viewer
 

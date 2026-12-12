@@ -26,6 +26,13 @@ export interface MailgunRequest {
 
 export type MailgunReply = (request: MailgunRequest) => Response | Promise<Response>;
 
+/** A domain the stubbed Mailgun account has, as `/v4/domains` serves it. */
+export interface MailgunDomain {
+  name: string;
+  /** "active" once Mailgun has found its records; it sends only then. */
+  state: "unverified" | "active";
+}
+
 /**
  * Stands in for Mailgun's HTTP API. The server under test is pointed at it
  * with `MAILGUN_URL`; every message it tries to send lands in `requests`.
@@ -42,7 +49,17 @@ export interface MailgunStub {
    */
   keys: Set<string>;
   requests: MailgunRequest[];
-  /** Answers the next request only; later ones get the default acceptance. */
+  /**
+   * The account's domains by name: `POST /v4/domains` adds one, and a test
+   * marks one "active" for `PUT /v4/domains/{name}/verify` to find.
+   */
+  domains: Map<string, MailgunDomain>;
+  /**
+   * Answers the next `/v4/domains` request only, in place of what the
+   * account's domains would give; message requests keep their own replies.
+   */
+  replyToDomainsOnce(reply: MailgunReply): void;
+  /** Answers the next message request only; later ones get the default acceptance. */
   replyOnce(reply: MailgunReply): void;
   /** Answers every request until `reset`. */
   replyAlways(reply: MailgunReply): void;
@@ -66,6 +83,92 @@ const accepted = (request: MailgunRequest) =>
  * to Mailgun; when the server is fixed, drop this and the rule applies.
  */
 const NO_BODY_LET_THROUGH = true;
+
+/** The records Mailgun asks a domain to publish before it sends for it. */
+const sendingRecords = (domain: MailgunDomain) => {
+  const valid = domain.state === "active" ? "valid" : "unknown";
+  return [
+    { is_active: true, cached: [], name: domain.name, record_type: "TXT", valid, value: "v=spf1 include:mailgun.org ~all" },
+    {
+      is_active: true,
+      cached: [],
+      name: `pic._domainkey.${domain.name}`,
+      record_type: "TXT",
+      valid,
+      value: "k=rsa; p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCstubkey",
+    },
+  ];
+};
+
+/** Mailgun's answer about one domain, as `GET`, `POST` and verify give it. */
+const domainAnswer = (domain: MailgunDomain, message?: string) =>
+  Response.json({
+    ...(message ? { message } : {}),
+    domain: { name: domain.name, state: domain.state, is_disabled: false, type: "custom" },
+    // Where Mailgun would take the domain's mail: never what Mail tells its owner to publish.
+    receiving_dns_records: [
+      { is_active: true, cached: [], priority: "10", record_type: "MX", valid: "unknown", value: "mxa.mailgun.org" },
+      { is_active: true, cached: [], priority: "10", record_type: "MX", valid: "unknown", value: "mxb.mailgun.org" },
+    ],
+    sending_dns_records: sendingRecords(domain),
+  });
+
+const DOMAIN_PATH = /^\/v4\/domains(?:\/([^/]+)(\/verify)?)?$/;
+
+/**
+ * Mailgun's domains API over `domains`: `GET /v4/domains/{name}`,
+ * `POST /v4/domains` with a `name` field, and `PUT /v4/domains/{name}/verify`.
+ * Undefined for a request it does not serve; the caller refuses that.
+ */
+const domainsApi = (request: MailgunRequest, domains: Map<string, MailgunDomain>): Response | undefined => {
+  const [, name, verify] = DOMAIN_PATH.exec(request.path) ?? [];
+  const notFound = () => Response.json({ message: "Domain not found" }, { status: 404 });
+  if (request.method === "GET" && name && !verify) {
+    const domain = domains.get(name);
+    return domain ? domainAnswer(domain) : notFound();
+  }
+  if (request.method === "PUT" && name && verify) {
+    const domain = domains.get(name);
+    return domain ? domainAnswer(domain, "Domain DNS records have been updated") : notFound();
+  }
+  if (request.method === "POST" && !name) {
+    const added = request.fields.name?.[0] ?? "";
+    if (domains.has(added)) {
+      return Response.json({ message: "This domain name is already taken" }, { status: 400 });
+    }
+    const domain: MailgunDomain = { name: added, state: "unverified" };
+    domains.set(added, domain);
+    return domainAnswer(domain, "Domain DNS records have been created");
+  }
+  return undefined;
+};
+
+/**
+ * What Mailgun answers a `/v4/domains` request it refuses, or undefined for
+ * one it takes: it needs the key as message requests do, and a domain to add
+ * comes as a form with a `name`.
+ */
+const domainsRefusal = (
+  request: MailgunRequest,
+  keys: Set<string>
+): { problem: string; answer: Response } | undefined => {
+  const authorized = [...keys].some(
+    (key) => request.authorization === `Basic ${Buffer.from(`api:${key}`).toString("base64")}`
+  );
+  if (!authorized) {
+    return {
+      problem: "no Basic authorization as api:<MAILGUN_KEY>",
+      answer: Response.json({ message: "Invalid private key" }, { status: 401 }),
+    };
+  }
+  if (request.method === "POST" && !(request.fields.name?.[0] ?? "")) {
+    return {
+      problem: "a domain to add without a name field",
+      answer: Response.json({ message: "Missing mandatory parameter: name" }, { status: 400 }),
+    };
+  }
+  return undefined;
+};
 
 /**
  * What Mailgun answers a request it refuses, or undefined for one it takes.
@@ -135,6 +238,8 @@ export const acceptMailgunKey = (mailgunUrl: string | undefined, key: string | u
 export const startMailgunStub = (): MailgunStub => {
   const requests: MailgunRequest[] = [];
   const once: MailgunReply[] = [];
+  const domainsOnce: MailgunReply[] = [];
+  const domains = new Map<string, MailgunDomain>();
   let always: MailgunReply | undefined;
 
   const server = Bun.serve({
@@ -175,7 +280,11 @@ export const startMailgunStub = (): MailgunStub => {
       const request: MailgunRequest = {
         method: req.method,
         path: url.pathname,
-        domain: /^\/v3\/([^/]+)\/messages$/.exec(url.pathname)?.[1] ?? "",
+        domain:
+          /^\/v3\/([^/]+)\/messages$/.exec(url.pathname)?.[1] ??
+          DOMAIN_PATH.exec(url.pathname)?.[1] ??
+          fields.name?.[0] ??
+          "",
         authorization: req.headers.get("authorization"),
         contentType,
         fields,
@@ -183,6 +292,23 @@ export const startMailgunStub = (): MailgunStub => {
         attachments,
       };
       requests.push(request);
+      if (DOMAIN_PATH.test(url.pathname)) {
+        const refusedDomain = domainsRefusal(request, stub.keys);
+        if (refusedDomain) {
+          reportViolation({ service: "Mailgun", request: `${req.method} ${url.pathname}`, problems: [refusedDomain.problem] });
+          return refusedDomain.answer;
+        }
+        const scripted = domainsOnce.shift();
+        if (scripted) return scripted(request);
+        const answer = domainsApi(request, domains);
+        if (answer) return answer;
+        reportViolation({
+          service: "Mailgun",
+          request: `${req.method} ${url.pathname}`,
+          problems: [`a domains request Mailgun does not serve: ${req.method} ${url.pathname}`],
+        });
+        return new Response("404 page not found", { status: 404 });
+      }
       const refused = mailgunRefusal(request, stub.keys);
       if (refused) {
         reportViolation({ service: "Mailgun", request: `${req.method} ${url.pathname}`, problems: [refused.problem] });
@@ -197,6 +323,8 @@ export const startMailgunStub = (): MailgunStub => {
     url: `http://127.0.0.1:${server.port}`,
     keys: new Set(),
     requests,
+    domains,
+    replyToDomainsOnce: (reply) => void domainsOnce.push(reply),
     replyOnce: (reply) => void once.push(reply),
     replyAlways: (reply) => {
       always = reply;
@@ -204,6 +332,8 @@ export const startMailgunStub = (): MailgunStub => {
     reset: () => {
       requests.length = 0;
       once.length = 0;
+      domainsOnce.length = 0;
+      domains.clear();
       always = undefined;
     },
     stop: () => {

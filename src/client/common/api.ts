@@ -177,6 +177,61 @@ export interface MailServer {
   host: string;
 }
 
+// /api/domains/:name/sending (GET), /api/domains/sending and
+// /api/domains/sending/verify (POST)
+
+/**
+ * How far Mailgun is with a domain: "active" sends, "unverified" waits for
+ * its DNS records, "disabled" was stopped by Mailgun, and "notAdded" is not
+ * in the Mailgun account yet.
+ */
+export type SendingState = "active" | "unverified" | "disabled" | "notAdded";
+
+/** What Mailgun's last look at a record found: "unknown" before it looked. */
+export type SendingRecordCheck = "valid" | "invalid" | "unknown";
+
+/** A DNS record Mailgun needs before it sends for a domain. */
+export interface SendingRecord {
+  type: string;
+  /** The whole name, such as `mx._domainkey.example.com`. */
+  name: string;
+  value: string;
+  valid: SendingRecordCheck;
+}
+
+export interface SendingStatus {
+  name: string;
+  state: SendingState;
+  records: SendingRecord[];
+}
+
+export type SendingGetResponse = SendingStatus;
+
+export interface SendingPostBody {
+  name: string;
+}
+
+export type SendingPostResponse = SendingStatus;
+
+// /api/domains/:name/direct
+
+/**
+ * The records a domain needs before receiving servers trust the mail this
+ * server delivers for it itself, when Mailgun won't send it, and what DNS
+ * has of each now.
+ */
+export interface DirectRecords {
+  /** The TXT record of the key that signs the mail; null when unsigned. */
+  dkim: SendingRecord | null;
+  /** What the domain's SPF record must hold, such as `a:mail.example.com`. */
+  spfTerm: string;
+  /** Whether the domain's SPF record holds it. */
+  spf: SendingRecordCheck;
+}
+
+/** Null when this server doesn't deliver mail itself. */
+export type DirectGetResponse = DirectRecords | null;
+
 // /api/domains/mail-servers
 
 export interface MailServersGetResponse {

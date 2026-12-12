@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState, KeyboardEventHandler } from "react";
+import { useContext, useState, KeyboardEventHandler } from "react";
 import { useMutation, useQuery } from "react-query";
 
 import {
@@ -9,7 +9,9 @@ import {
 } from "client/common";
 import { Context, call, queryClient, useIsOnline } from "client";
 
-import { DnsRecord, mailRecordsOf, verificationRecordOf } from "./records";
+import { mailRecordsOf, verificationRecordOf } from "./records";
+import RecordFields from "./RecordFields";
+import Sending from "./Sending";
 
 import "../Allowlist/index.scss";
 import "./index.scss";
@@ -18,67 +20,6 @@ const queryUrl = "/api/domains";
 const mailServersUrl = "/api/domains/mail-servers";
 
 type Result = { status: string; message?: string };
-
-const canCopy = () => typeof navigator !== "undefined" && !!navigator.clipboard;
-
-/** Copies `text`, and says so for a moment. */
-const CopyButton = ({ text, label }: { text: string; label: string }) => {
-  const [copied, setCopied] = useState(false);
-
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 1500);
-    return () => clearTimeout(timer);
-  }, [copied]);
-
-  if (!canCopy()) return null;
-  return (
-    <button
-      type="button"
-      className="text-button copy-button"
-      aria-label={copied ? `Copied ${label}` : `Copy ${label}`}
-      onClick={() => navigator.clipboard.writeText(text).then(() => setCopied(true), () => {})}
-    >
-      {copied ? "Copied" : "Copy"}
-    </button>
-  );
-};
-
-/** A record's fields, labelled the way DNS hosts' forms label them. */
-const RecordFields = ({ record }: { record: DnsRecord }) => (
-  <dl className="dns-record">
-    <div>
-      <dt>Type</dt>
-      <dd>
-        <code>{record.type}</code>
-      </dd>
-    </div>
-    <div>
-      <dt>Name</dt>
-      <dd>
-        <code className="dns-value">{record.name}</code>
-        {record.name === "@" ? null : (
-          <CopyButton text={record.name} label={`${record.type} name`} />
-        )}
-      </dd>
-    </div>
-    <div>
-      <dt>Value</dt>
-      <dd>
-        <code className="dns-value">{record.value}</code>
-        <CopyButton text={record.value} label={`${record.type} value`} />
-      </dd>
-    </div>
-    {record.priority === undefined ? null : (
-      <div>
-        <dt>Priority</dt>
-        <dd>
-          <code>{record.priority}</code>
-        </dd>
-      </div>
-    )}
-  </dl>
-);
 
 /**
  * The user's domains: the ones they own (and who views each), the ones they
@@ -154,7 +95,10 @@ const Domains = () => {
     (name: string) => call.post<DomainEntry, { name: string }>(`${queryUrl}/verify`, { name }),
     {
       onSuccess: (res) => {
-        after(res, `${res.body?.name ?? "The domain"} is verified.`);
+        after(
+          res,
+          `${res.body?.name ?? "The domain"} is verified. To send from it too, add the records under Sending.`
+        );
       }
     }
   );
@@ -251,12 +195,15 @@ const Domains = () => {
         </div>
         {domain.managedByServer ? null : (
           <details className="domain-dns">
-            <summary>DNS record</summary>
+            <summary>Receiving</summary>
             <p className="domain-setup-note">
               Mail for {domain.name} comes here as long as this record is in place:
             </p>
             {renderMailRecords(domain.name)}
           </details>
+        )}
+        {domain.managedByServer ? null : (
+          <Sending name={domain.name} isOnline={isOnline} offlineTitle={offlineTitle} />
         )}
         <div className="domain-viewers">
           {(domain.viewers ?? []).map((username) => (
@@ -391,8 +338,8 @@ const Domains = () => {
   return (
     <div className="allowlist domains">
       <p className="allowlist-hint">
-        Get mail at a domain you own, such as <code>example.com</code>. Add it
-        below, and this page shows the two DNS records to set up for it.
+        Get mail at a domain you own, such as <code>example.com</code>, and send
+        from it. Add it below, and this page shows the DNS records to set up for it.
       </p>
       <p className="allowlist-hint">
         Sharing a domain lets someone read its mail, including password-reset

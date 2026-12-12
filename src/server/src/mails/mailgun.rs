@@ -1,4 +1,5 @@
-//! Sending through Mailgun's HTTP API.
+//! Sending through Mailgun's HTTP API, and straight over SMTP when Mailgun
+//! refuses a message and the server is set up to deliver it itself.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -13,6 +14,7 @@ use crate::domains::mailgun_domain_for;
 use crate::{env, js, logger};
 
 use super::send::{js_string, text_of_html, MailDataToSend};
+use super::smtp_delivery::DirectDelivery;
 
 const DEFAULT_MAILGUN_URL: &str = "https://api.mailgun.net";
 const REQUEST_TIMEOUT_MS: u64 = 30_000;
@@ -247,13 +249,26 @@ fn parse_body(text: &str) -> Value {
     js::json_parse(text).unwrap_or_else(|| Value::String(text.to_string()))
 }
 
-/// Sends one message through Mailgun's HTTP API, failing after 30 seconds or
-/// without a request when the body would pass 50 MiB. The API root is
-/// `MAILGUN_URL` when set and non-empty; it and `MAILGUN_KEY` are read per call.
-pub async fn create_mailgun_message(domain: &str, message: &MailgunMessage) -> anyhow::Result<MailgunResponse> {
+/// The API root without a trailing slash, and the key: `MAILGUN_URL` when
+/// set and non-empty, and `MAILGUN_KEY`. Read per call.
+pub(crate) fn api_root() -> (String, String) {
     let key = env::var("MAILGUN_KEY").unwrap_or_else(|| "mailgun_key".to_string());
-    let api_root = env::non_empty("MAILGUN_URL").unwrap_or_else(|| DEFAULT_MAILGUN_URL.to_string());
-    let url = format!("{}/v3/{domain}/messages", api_root.trim_end_matches('/'));
+    let root = env::non_empty("MAILGUN_URL").unwrap_or_else(|| DEFAULT_MAILGUN_URL.to_string());
+    (root.trim_end_matches('/').to_string(), key)
+}
+
+/// HTTP Basic as Mailgun takes it: user `api`, the key as the password.
+pub(crate) fn authorization(key: &str) -> String {
+    use base64::Engine;
+    format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("api:{key}")))
+}
+
+/// Sends one message through Mailgun's HTTP API, failing after 30 seconds or
+/// without a request when the body would pass 50 MiB. See [`api_root`] for
+/// where it goes and the key it uses.
+pub async fn create_mailgun_message(domain: &str, message: &MailgunMessage) -> anyhow::Result<MailgunResponse> {
+    let (api_root, key) = api_root();
+    let url = format!("{api_root}/v3/{domain}/messages");
     let encoded = encode_mailgun_message(message)?;
     if encoded.length > MAX_BODY_BYTES {
         return Err(MailgunApiError::new(
@@ -264,10 +279,7 @@ pub async fn create_mailgun_message(domain: &str, message: &MailgunMessage) -> a
         .into());
     }
 
-    let authorization = {
-        use base64::Engine;
-        format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("api:{key}")))
-    };
+    let authorization = authorization(&key);
     let exchange = async {
         let response = http_client()
             .post(&url)
@@ -312,6 +324,33 @@ pub async fn create_mailgun_message(domain: &str, message: &MailgunMessage) -> a
         },
         _ => MailgunResponse { status: code, id: None, message: None },
     })
+}
+
+/// Whether Mailgun refused a message for good before sending any of it: the
+/// key can't send for the domain (401, 403), or Mailgun has no such domain
+/// (404). A timeout or a 5xx may have sent it, and a 429 asks for a retry.
+fn refused_for_good(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<MailgunApiError>().is_some_and(|api| matches!(api.status, 401 | 403 | 404))
+}
+
+/// Sends one message through Mailgun or, when Mailgun refuses it for good
+/// and `SMTP_FALLBACK` is on, straight to its recipients' mail servers.
+async fn send_one(sending_domain: &str, message: &MailgunMessage) -> anyhow::Result<MailgunResponse> {
+    let refusal = match create_mailgun_message(sending_domain, message).await {
+        Ok(response) => return Ok(response),
+        Err(error) if refused_for_good(&error) => error,
+        Err(error) => return Err(error),
+    };
+    let direct = match DirectDelivery::from_env().await {
+        Ok(Some(direct)) => direct,
+        Ok(None) => return Err(refusal),
+        Err(reason) => {
+            logger::error("SMTP_FALLBACK is on but can't be used", json!({ "reason": reason }));
+            return Err(refusal);
+        }
+    };
+    logger::warn_with("Mailgun refused the send; delivering it over SMTP", json!({ "domain": sending_domain }), &refusal);
+    direct.deliver(sending_domain, message).await
 }
 
 /// The comma-separated list, trimmed, without empty items.
@@ -416,7 +455,7 @@ pub async fn send_mailgun_mail(
     let bcc = match plan {
         MailgunPlan::Local => unreachable!("answered above"),
         MailgunPlan::One { to, cc, bcc } => {
-            let data = create_mailgun_message(&sending_domain, &message(to, cc, bcc)).await?;
+            let data = send_one(&sending_domain, &message(to, cc, bcc)).await?;
             logger::info("Email sending request succeeded", json!({}));
             return Ok(Some(data));
         }
@@ -426,7 +465,7 @@ pub async fn send_mailgun_mail(
     let results = send_batched(&bcc, |address| {
         let message = message(vec![address], None, None);
         let domain = sending_domain.clone();
-        async move { create_mailgun_message(&domain, &message).await }
+        async move { send_one(&domain, &message).await }
     })
     .await;
     let failed: Vec<&str> = bcc
@@ -596,6 +635,18 @@ mod tests {
             MailgunPlan::PerBcc(vec!["b1@out.example".into(), "b2@out.example".into()])
         );
         assert_eq!(plan_mailgun_send(Some(" , "), None, None, d), MailgunPlan::PerBcc(vec![]));
+    }
+
+    #[test]
+    fn only_a_refusal_that_sent_nothing_and_would_recur_is_delivered_another_way() {
+        let refusal = |status| anyhow::Error::new(MailgunApiError::new(status, "x", &json!({})));
+        for status in [401, 403, 404] {
+            assert!(refused_for_good(&refusal(status)), "{status}");
+        }
+        for status in [400, 402, 413, 429, 500, 502] {
+            assert!(!refused_for_good(&refusal(status)), "{status}");
+        }
+        assert!(!refused_for_good(&anyhow::anyhow!("other")));
     }
 
     #[tokio::test]

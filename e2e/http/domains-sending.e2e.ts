@@ -1,0 +1,127 @@
+/**
+ * Sending from a domain a user added: `GET /api/domains/:name/sending`,
+ * `POST /api/domains/sending` and `POST /api/domains/sending/verify`, against
+ * the stubbed Mailgun account's domains (`/v4/domains`).
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { DOMAIN, giveDomains, giveViewerRole, startServer, type TestServer } from "../harness";
+import { NOT_LOGGED_IN } from "./core-helpers";
+import { failed, newMailbox, type Mailbox } from "./mails-helpers";
+
+const OWN = "sending.example.org";
+const SPF = "v=spf1 include:mailgun.org ~all";
+const DKIM = "k=rsa; p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCstubkey";
+
+let server: TestServer;
+let owner: Mailbox;
+let viewer: Mailbox;
+
+beforeAll(async () => {
+  server = await startServer();
+  owner = await newMailbox(server, "sender");
+  viewer = await newMailbox(server, "reader");
+  await giveDomains(server, owner.id, [OWN]);
+  await giveViewerRole(server, viewer.id, OWN);
+}, 90_000);
+
+afterAll(async () => {
+  await server?.stop();
+});
+
+beforeEach(() => {
+  server.mailgun.reset();
+});
+
+/** Each Mailgun request so far, as method and path. */
+const mailgunCalls = () => server.mailgun.requests.map(({ method, path }) => `${method} ${path}`);
+
+const records = (valid: "valid" | "unknown") => [
+  { type: "TXT", name: OWN, value: SPF, valid },
+  { type: "TXT", name: `pic._domainkey.${OWN}`, value: DKIM, valid },
+];
+
+describe("sending setup for a domain the user owns", () => {
+  test("needs a session", async () => {
+    const { status, body } = await server.client().get(`/api/domains/${OWN}/sending`);
+    expect({ status, body }).toEqual({ status: 401, body: NOT_LOGGED_IN });
+    expect(mailgunCalls()).toEqual([]);
+  });
+
+  test("a domain Mailgun lacks reads as not added, and reading adds nothing", async () => {
+    const { body } = await owner.client.get(`/api/domains/${OWN}/sending`);
+    expect(body).toEqual({ status: "success", body: { name: OWN, state: "notAdded", records: [] } });
+    expect(mailgunCalls()).toEqual([`GET /v4/domains/${OWN}`]);
+    expect(server.mailgun.domains.size).toBe(0);
+  });
+
+  test("setting it up adds it to Mailgun and lists only the records for sending", async () => {
+    const { body } = await owner.client.post("/api/domains/sending", { name: OWN });
+    // Mailgun's MX records would take the domain's mail away from this server.
+    expect(body).toEqual({ status: "success", body: { name: OWN, state: "unverified", records: records("unknown") } });
+    expect(mailgunCalls()).toEqual([`GET /v4/domains/${OWN}`, "POST /v4/domains"]);
+    expect(server.mailgun.requests[1].fields).toEqual({ name: [OWN] });
+    expect([...server.mailgun.domains.keys()]).toEqual([OWN]);
+
+    // Asking again reads the domain back and adds nothing.
+    server.mailgun.requests.length = 0;
+    const again = await owner.client.post("/api/domains/sending", { name: OWN });
+    expect(again.body).toEqual(body);
+    expect(mailgunCalls()).toEqual([`GET /v4/domains/${OWN}`]);
+  });
+
+  test("checking asks Mailgun to look now, and a domain it found sends", async () => {
+    server.mailgun.domains.set(OWN, { name: OWN, state: "unverified" });
+    const waiting = await owner.client.post("/api/domains/sending/verify", { name: OWN });
+    expect(waiting.body.body.state).toBe("unverified");
+    server.mailgun.domains.set(OWN, { name: OWN, state: "active" });
+    const { body } = await owner.client.post("/api/domains/sending/verify", { name: OWN });
+    expect(body).toEqual({ status: "success", body: { name: OWN, state: "active", records: records("valid") } });
+    expect(mailgunCalls()).toEqual([`PUT /v4/domains/${OWN}/verify`, `PUT /v4/domains/${OWN}/verify`]);
+  });
+
+  test("only the owner asks, and only for a domain outside the server's zone", async () => {
+    const notOwned = failed("You can only set up sending for a domain you own.");
+    expect((await viewer.client.get(`/api/domains/${OWN}/sending`)).body).toEqual(notOwned);
+    expect((await viewer.client.post("/api/domains/sending", { name: OWN })).body).toEqual(notOwned);
+    expect((await viewer.client.post("/api/domains/sending/verify", { name: OWN })).body).toEqual(notOwned);
+    expect((await owner.client.post("/api/domains/sending", { name: "nobody.example" })).body).toEqual(notOwned);
+    expect((await owner.client.post("/api/domains/sending", {})).body).toEqual(notOwned);
+
+    const ownName = `${owner.username}.${DOMAIN}`;
+    expect((await owner.client.get(`/api/domains/${ownName}/sending`)).body).toEqual(
+      failed(`${ownName} sends through ${DOMAIN}, which this server sets up itself.`)
+    );
+    expect(mailgunCalls()).toEqual([]);
+  });
+
+  test("a key that may only send is refused in words the owner can pass on", async () => {
+    server.mailgun.replyToDomainsOnce(() => Response.json({ message: "Invalid private key" }, { status: 401 }));
+    const { body } = await owner.client.post("/api/domains/sending", { name: OWN });
+    expect(body).toEqual(
+      failed(
+        "This server's Mailgun key can only send mail, so it can't set up sending for your domain. " +
+          "Ask whoever runs this server to use the Mailgun account's primary API key."
+      )
+    );
+    // Refused at the first read: nothing was created.
+    expect(mailgunCalls()).toEqual([`GET /v4/domains/${OWN}`]);
+    expect(server.mailgun.domains.size).toBe(0);
+  });
+
+  test("Mailgun refusing the add is passed on with its reason", async () => {
+    server.mailgun.replyToDomainsOnce(() => Response.json({ message: "Domain not found" }, { status: 404 }));
+    server.mailgun.replyToDomainsOnce(() =>
+      Response.json({ message: "You have reached the domain limit of your plan" }, { status: 400 })
+    );
+    const { body } = await owner.client.post("/api/domains/sending", { name: OWN });
+    expect(body).toEqual(failed(`Mailgun refused ${OWN}: You have reached the domain limit of your plan`));
+    // A refused add is read back once, in case another request added it meanwhile.
+    expect(mailgunCalls()).toEqual([`GET /v4/domains/${OWN}`, "POST /v4/domains", `GET /v4/domains/${OWN}`]);
+  });
+
+  test("Mailgun not answering is said as such", async () => {
+    server.mailgun.replyToDomainsOnce(() => new Response("upstream down", { status: 502 }));
+    const { body } = await owner.client.get(`/api/domains/${OWN}/sending`);
+    expect(body).toEqual(failed("Mailgun could not be reached. Try again in a minute."));
+  });
+});
