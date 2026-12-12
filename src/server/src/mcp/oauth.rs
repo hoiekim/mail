@@ -12,7 +12,8 @@ use super::config::{base_url, is_allowed_redirect_uri, resource};
 use super::page::{render_consent, render_error, ConsentPage};
 use super::token::{
     client_digest, is_valid_verifier, now, random_id, s256_challenge, Client, Code, Grant, Signer, ACCESS_LIFETIME,
-    CODE_LIFETIME, REFRESH_LIFETIME, TYP_ACCESS, TYP_CLIENT, TYP_CODE, TYP_REFRESH,
+    CODE_LIFETIME, MAX_TOKEN_LENGTH, REFRESH_LIFETIME, TYP_ACCESS, TYP_CLIENT, TYP_CODE, TYP_REFRESH, VIA_PASSWORD,
+    VIA_SSO,
 };
 use crate::http::rate_limit::{get_client_ip, login_limiter};
 use crate::http::request::{read_text_body, HttpRequest, Query};
@@ -153,6 +154,11 @@ pub fn register(req: &HttpRequest) -> Response {
     let client = Client { typ: TYP_CLIENT.into(), name: name.clone(), redirect_uris: redirect_uris.clone(), auth: auth.into(), iat: issued_at, jti: random_id() };
     let signer = Signer::current();
     let client_id = signer.seal(&client);
+    // The id is the registration: one too long to be opened again would be
+    // refused at every later step.
+    if client_id.len() > MAX_TOKEN_LENGTH {
+        return invalid("The registration is too large: register fewer or shorter redirect URIs.");
+    }
     let mut answer = json!({
         "client_id": client_id,
         "client_id_issued_at": issued_at,
@@ -426,18 +432,20 @@ pub async fn authorize_decision(req: &mut HttpRequest) -> anyhow::Result<Respons
 
     let username = get("username").filter(|value| !js::trim(value).is_empty());
     let password = get("password").filter(|value| !value.is_empty());
-    let user = match (username, password) {
+    let (user, via) = match (username, password) {
         (Some(username), Some(password)) if is_local_login_allowed() => {
             match sign_in_with_password(req, &username, &password).await? {
-                PasswordSignIn::User(user) => user,
+                PasswordSignIn::User(user) => (user, VIA_PASSWORD),
                 PasswordSignIn::Refused(message) => return Ok(consent_response(req, &request, &params, Some(message), 401)),
                 PasswordSignIn::Limited => {
                     return Ok(consent_response(req, &request, &params, Some("Too many sign-in attempts. Try again later."), 429))
                 }
             }
         }
+        // A session that came from single sign-on keeps what the provider
+        // gave it; any other was started with a password.
         _ => match req.session.user.clone() {
-            Some(user) => user,
+            Some(user) => (user, if req.session.auth.is_some() { VIA_SSO } else { VIA_PASSWORD }),
             None => {
                 let message = if is_local_login_allowed() {
                     "Sign in to continue: enter your username and password."
@@ -459,6 +467,8 @@ pub async fn authorize_decision(req: &mut HttpRequest) -> anyhow::Result<Respons
         scope: SCOPE.into(),
         exp: now() + CODE_LIFETIME,
         jti: random_id(),
+        auth_time: now(),
+        via: via.into(),
     });
     logger::info("MCP connector authorized", json!({ "user_id": user.id, "client": request.client.name }));
     let iss = base_url();
@@ -513,10 +523,26 @@ fn invalid_client(basic: bool) -> Response {
     }
 }
 
-/// The account a grant was issued for, while the grant still holds: the
-/// account exists and its credential generation is not newer than the one
-/// the grant was issued against.
-async fn current_user(sub: &str, pv: i64) -> anyhow::Result<Option<SignedUser>> {
+/// Whether a grant obtained `via` a way of signing in still holds under the
+/// server's sign-in mode, as a web session started the same way would
+/// (`sso::session::enforce_sso_session`): a password grant ends once
+/// password sign-in is off, and a single sign-on grant once single sign-on is.
+fn sign_in_still_allowed(via: &str, local_login_allowed: bool, sso_on: bool) -> bool {
+    match via {
+        VIA_PASSWORD => local_login_allowed,
+        VIA_SSO => sso_on,
+        _ => false,
+    }
+}
+
+/// The account a grant was issued for, while the grant still holds: the way
+/// the user signed in is still allowed, the account exists, and its
+/// credential generation is not newer than the one the grant was issued
+/// against.
+async fn current_user(sub: &str, pv: i64, via: &str) -> anyhow::Result<Option<SignedUser>> {
+    if !sign_in_still_allowed(via, is_local_login_allowed(), crate::sso::get_sso().is_some()) {
+        return Ok(None);
+    }
     let Some(row) = find_user_model_by_id(sub).await? else {
         return Ok(None);
     };
@@ -533,22 +559,43 @@ async fn current_user(sub: &str, pv: i64) -> anyhow::Result<Option<SignedUser>> 
     }))
 }
 
-fn issue_tokens(signer: &Signer, sub: &str, pv: i64, cid: &str) -> Response {
-    let grant = |typ: &str, lifetime: i64| Grant {
+/// What a grant's tokens carry from the consent that started it.
+struct Consent<'a> {
+    sub: &'a str,
+    pv: i64,
+    cid: &'a str,
+    auth_time: i64,
+    via: &'a str,
+}
+
+/// When the grant started by a consent at `auth_time` ends, refreshes
+/// included, and when an access token issued `now` expires: an hour later,
+/// or at that end if it comes first.
+fn deadlines(auth_time: i64, now: i64) -> (i64, i64) {
+    let end = auth_time + REFRESH_LIFETIME;
+    (end, (now + ACCESS_LIFETIME).min(end))
+}
+
+fn issue_tokens(signer: &Signer, consent: &Consent) -> Response {
+    let now = now();
+    let (end, access_exp) = deadlines(consent.auth_time, now);
+    let grant = |typ: &str, exp: i64| Grant {
         typ: typ.into(),
-        sub: sub.into(),
-        pv,
-        cid: cid.into(),
+        sub: consent.sub.into(),
+        pv: consent.pv,
+        cid: consent.cid.into(),
         aud: resource(),
         scope: SCOPE.into(),
-        exp: now() + lifetime,
+        exp,
+        auth_time: consent.auth_time,
+        via: consent.via.into(),
     };
     oauth_json(
         &json!({
-            "access_token": signer.seal(&grant(TYP_ACCESS, ACCESS_LIFETIME)),
+            "access_token": signer.seal(&grant(TYP_ACCESS, access_exp)),
             "token_type": "Bearer",
-            "expires_in": ACCESS_LIFETIME,
-            "refresh_token": signer.seal(&grant(TYP_REFRESH, REFRESH_LIFETIME)),
+            "expires_in": access_exp - now,
+            "refresh_token": signer.seal(&grant(TYP_REFRESH, end)),
             "scope": SCOPE,
         }),
         200,
@@ -596,10 +643,11 @@ pub async fn token(req: &mut HttpRequest) -> anyhow::Result<Response> {
             if !redeem(&code) {
                 return Ok(invalid_grant("The code has already been used."));
             }
-            if current_user(&code.sub, code.pv).await?.is_none() {
+            if current_user(&code.sub, code.pv, &code.via).await?.is_none() {
                 return Ok(invalid_grant("The account is no longer available."));
             }
-            Ok(issue_tokens(&signer, &code.sub, code.pv, &cid))
+            let consent = Consent { sub: &code.sub, pv: code.pv, cid: &cid, auth_time: code.auth_time, via: &code.via };
+            Ok(issue_tokens(&signer, &consent))
         }
         Some("refresh_token") => {
             let Some(refresh) = field("refresh_token").and_then(|token| signer.open::<Grant>(&token, TYP_REFRESH)) else {
@@ -608,10 +656,12 @@ pub async fn token(req: &mut HttpRequest) -> anyhow::Result<Response> {
             if refresh.cid != cid {
                 return Ok(invalid_grant("The refresh token was issued to another client."));
             }
-            if refresh.aud != resource() || current_user(&refresh.sub, refresh.pv).await?.is_none() {
+            if refresh.aud != resource() || current_user(&refresh.sub, refresh.pv, &refresh.via).await?.is_none() {
                 return Ok(invalid_grant("The grant has been revoked."));
             }
-            Ok(issue_tokens(&signer, &refresh.sub, refresh.pv, &cid))
+            let consent =
+                Consent { sub: &refresh.sub, pv: refresh.pv, cid: &cid, auth_time: refresh.auth_time, via: &refresh.via };
+            Ok(issue_tokens(&signer, &consent))
         }
         Some(_) => Ok(oauth_error(400, "unsupported_grant_type", "Only authorization_code and refresh_token are supported.")),
         None => Ok(oauth_error(400, "invalid_request", "grant_type is required.")),
@@ -642,7 +692,7 @@ pub async fn authenticate(req: &HttpRequest) -> anyhow::Result<Bearer> {
     if grant.aud != resource() {
         return Ok(Bearer::Invalid);
     }
-    Ok(match current_user(&grant.sub, grant.pv).await? {
+    Ok(match current_user(&grant.sub, grant.pv, &grant.via).await? {
         Some(user) => Bearer::User(user),
         None => Bearer::Invalid,
     })
@@ -784,9 +834,32 @@ mod tests {
             scope: SCOPE.into(),
             exp: now() + 60,
             jti: random_id(),
+            auth_time: now(),
+            via: VIA_PASSWORD.into(),
         };
         assert!(redeem(&code));
         assert!(!redeem(&code));
+    }
+
+    #[test]
+    fn a_grant_ends_a_fixed_time_after_consent_however_often_it_is_refreshed() {
+        let consented = 1_000_000;
+        // Just after consent: an hour of access, the grant's full span.
+        assert_eq!(deadlines(consented, consented), (consented + REFRESH_LIFETIME, consented + ACCESS_LIFETIME));
+        // A refresh late in the grant does not extend it, and the access
+        // token ends with it.
+        let late = consented + REFRESH_LIFETIME - 60;
+        assert_eq!(deadlines(consented, late), (consented + REFRESH_LIFETIME, consented + REFRESH_LIFETIME));
+    }
+
+    #[test]
+    fn a_grant_ends_when_the_way_it_signed_in_is_turned_off() {
+        assert!(sign_in_still_allowed(VIA_PASSWORD, true, false));
+        assert!(sign_in_still_allowed(VIA_PASSWORD, true, true));
+        assert!(!sign_in_still_allowed(VIA_PASSWORD, false, true));
+        assert!(sign_in_still_allowed(VIA_SSO, false, true));
+        assert!(!sign_in_still_allowed(VIA_SSO, true, false));
+        assert!(!sign_in_still_allowed("other", true, true));
     }
 
     #[test]

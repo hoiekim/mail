@@ -24,10 +24,11 @@ const CLIENT_SECRET_INFO: &str = "client-secret:";
 /// How long each kind holds, in seconds.
 pub const CODE_LIFETIME: i64 = 5 * 60;
 pub const ACCESS_LIFETIME: i64 = 60 * 60;
+/// How long a grant lasts from the user's consent, refreshes included.
 pub const REFRESH_LIFETIME: i64 = 30 * 24 * 60 * 60;
 
 /// The longest value [`Signer::open`] reads; anything longer is not ours.
-const MAX_TOKEN_LENGTH: usize = 8 * 1024;
+pub const MAX_TOKEN_LENGTH: usize = 8 * 1024;
 
 fn b64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
@@ -72,6 +73,10 @@ pub struct Code {
     pub exp: i64,
     /// A random id, so a code can be refused the second time it is redeemed.
     pub jti: String,
+    /// When the user consented: the grant ends [`REFRESH_LIFETIME`] after it.
+    pub auth_time: i64,
+    /// How the user proved who they were, [`VIA_PASSWORD`] or [`VIA_SSO`].
+    pub via: String,
 }
 
 /// An access or refresh token.
@@ -85,7 +90,17 @@ pub struct Grant {
     pub aud: String,
     pub scope: String,
     pub exp: i64,
+    /// When the user consented. Copied, never renewed, on every refresh.
+    pub auth_time: i64,
+    /// How the user proved who they were, [`VIA_PASSWORD`] or [`VIA_SSO`].
+    pub via: String,
 }
+
+/// The user signed in with their password, on the consent page or in the
+/// session it found.
+pub const VIA_PASSWORD: &str = "password";
+/// The session the consent page found came from single sign-on.
+pub const VIA_SSO: &str = "sso";
 
 pub const TYP_CLIENT: &str = "client";
 pub const TYP_CODE: &str = "code";
@@ -191,6 +206,8 @@ mod tests {
             aud: "https://mail.test/mcp".into(),
             scope: "mail.read".into(),
             exp,
+            auth_time: now(),
+            via: VIA_PASSWORD.into(),
         }
     }
 

@@ -801,11 +801,18 @@ How it signs in:
 - The URLs those documents name start with `https://<APP_HOSTNAME>`. Set
   `APP_URL` when the web app is served at another origin.
 - Nothing is stored: client ids, codes and tokens are values the server signs
-  with a key derived from `SECRET`. An access token lasts an hour and a
-  refresh token thirty days. Changing your password ends every connector's
-  access along with your sessions, as does the provider removing you under
-  single sign-on; then connect again. Changing `SECRET` ends every
-  connector's access at once.
+  with a key derived from `SECRET`. An access token lasts an hour. A
+  connection lasts thirty days from the moment you press **Allow**, however
+  often the client refreshes it; then connect again.
+- A connection ends early, as a web session would, when you change your
+  password, when the provider removes you under single sign-on, or when the
+  way you signed in on the consent page is turned off: password sign-in (for
+  a connection made with a password) or single sign-on (for one made through
+  it). Changing `SECRET` ends every connection at once.
+- Unlike a web session, a connection made through single sign-on is not
+  re-checked with the provider every ten minutes: a removal the provider does
+  not send as an event takes effect when the connection's thirty days run out.
 - Removing the connector in Claude stops Claude using it. The tokens it held
   are not revoked on their own (nothing is stored to revoke): they stop
-  working when they expire, or at once when you change your password.
+  working when the connection's thirty days run out, or at once when you
+  change your password.

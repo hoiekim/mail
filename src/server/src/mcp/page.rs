@@ -35,14 +35,23 @@ pub fn escape(value: &str) -> String {
     out
 }
 
-const STYLE: &str = "body{font-family:system-ui,sans-serif;background:#f4f4f5;color:#18181b;margin:0;display:flex;\
-min-height:100vh;align-items:center;justify-content:center}main{background:#fff;border-radius:12px;padding:32px;\
-max-width:420px;width:100%;box-shadow:0 1px 3px rgba(0,0,0,.1)}h1{font-size:20px;margin:0 0 16px}\
-p{line-height:1.5}.error{color:#b91c1c}label{display:block;margin:12px 0 4px;font-size:14px}\
-input[type=text],input[type=password]{width:100%;box-sizing:border-box;padding:8px;border:1px solid #d4d4d8;\
-border-radius:6px;font-size:16px}.actions{display:flex;gap:8px;margin-top:20px}button{flex:1;padding:10px;\
-border-radius:6px;border:1px solid #d4d4d8;font-size:16px;cursor:pointer;background:#fff}\
-button[value=allow]{background:#18181b;color:#fff;border-color:#18181b}.muted{color:#71717a;font-size:14px}";
+/// The app's palette (`src/client/variables.css`): dark by default, light
+/// when the system prefers it. The page cannot see a theme picked in the
+/// app's Settings, which lives in the app itself.
+const STYLE: &str = ":root{color-scheme:dark;--bg:#191919;--panel:#222;--divider:#474747;--textDim:#a3a3a3;\
+--text:#d1d1d1;--textStrong:#e8e8e8;--orange:#f86828;--blue:#4a90d9}\
+@media (prefers-color-scheme:light){:root{color-scheme:light;--bg:#f3f3f4;--panel:#fff;--divider:#d3d3d7;\
+--textDim:#5c6066;--text:#24262a;--textStrong:#111214;--orange:#b8430e;--blue:#1b63c4}}\
+body{font-family:system-ui,sans-serif;background:var(--bg);color:var(--text);margin:0;display:flex;\
+min-height:100vh;align-items:center;justify-content:center;padding:16px;box-sizing:border-box}\
+main{background:var(--panel);border-radius:12px;padding:24px;max-width:420px;width:100%;box-sizing:border-box;border:1px solid var(--divider)}h1{font-size:20px;margin:0 0 16px;\
+color:var(--textStrong)}p{line-height:1.5}a{color:var(--blue)}.error{color:var(--orange)}label{display:block;\
+margin:12px 0 4px;font-size:14px}input[type=text],input[type=password]{width:100%;box-sizing:border-box;\
+padding:8px;border:1px solid var(--divider);border-radius:6px;font-size:16px;background:var(--bg);color:var(--text)}\
+.actions{display:flex;flex-direction:row-reverse;gap:8px;margin-top:20px}button{flex:1;padding:10px;\
+border-radius:6px;border:1px solid var(--divider);font-size:16px;cursor:pointer;background:var(--panel);\
+color:var(--text)}button[value=allow]{background:var(--blue);color:#fff;border-color:var(--blue)}\
+.muted{color:var(--textDim);font-size:14px}";
 
 fn document(title: &str, body: &str) -> String {
     format!(
@@ -92,8 +101,11 @@ pub fn render_consent(page: &ConsentPage) -> String {
         None => {}
     }
     body.push_str(
-        "<div class=\"actions\"><button type=\"submit\" name=\"decision\" value=\"deny\">Cancel</button>\
-         <button type=\"submit\" name=\"decision\" value=\"allow\">Allow</button></div></form>",
+        // Allow comes first, so pressing Enter in a field allows (the first
+        // submit button is the form's default); the row is laid out reversed
+        // to show Cancel on the left.
+        "<div class=\"actions\"><button type=\"submit\" name=\"decision\" value=\"allow\">Allow</button>\
+         <button type=\"submit\" name=\"decision\" value=\"deny\">Cancel</button></div></form>",
     );
     if page.signed_in_as.is_none() {
         if let Some(sso_url) = &page.sso_url {
@@ -137,6 +149,21 @@ mod tests {
         assert!(html.contains("a&amp;b"));
         // Signed in: no password fields.
         assert!(!html.contains("type=\"password\""));
+    }
+
+    #[test]
+    fn allow_is_the_default_button() {
+        let html = render_consent(&ConsentPage {
+            params: &[],
+            client_name: "Claude",
+            redirect_host: "claude.ai",
+            signed_in_as: None,
+            password_form: true,
+            sso_url: None,
+            error: None,
+        });
+        let first_submit = html.find("type=\"submit\"").unwrap();
+        assert!(html[first_submit..].starts_with("type=\"submit\" name=\"decision\" value=\"allow\""));
     }
 
     #[test]

@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import crypto from "crypto";
-import { startServer, type TestServer } from "../harness";
+import { addr, startServer, type TestServer } from "../harness";
 import { type ApiClient } from "../harness/client";
-import { createUser } from "../harness/fixtures";
+import { createUser, giveDomains } from "../harness/fixtures";
+import { startIssuer } from "../harness/issuer";
 import { newMailbox, type Mailbox } from "./mails-helpers";
 
 /**
@@ -173,8 +174,31 @@ describe("registration", () => {
 
   test("a confidential client gets a secret", async () => {
     const body = await register(server.client(), { token_endpoint_auth_method: "client_secret_post" });
-    expect(body.client_secret).toEqual(expect.any(String));
-    expect(body.client_secret_expires_at).toBe(0);
+    expect(body).toEqual({
+      client_id: expect.stringMatching(/^mcp1\./),
+      client_id_issued_at: expect.any(Number),
+      client_name: "Claude",
+      redirect_uris: [CALLBACK],
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "client_secret_post",
+      scope: "mail.read",
+      client_secret: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
+      client_secret_expires_at: 0,
+    });
+  });
+
+  test("a registration too large to sign into a client id is refused", async () => {
+    const long = (port: number) => `http://localhost:${port}/${"a".repeat(1900)}`;
+    const { status, body } = await server.client().post("/oauth/register", {
+      client_name: "Claude",
+      redirect_uris: [long(1), long(2), long(3), long(4)],
+    });
+    expect(status).toBe(400);
+    expect(body).toEqual({
+      error: "invalid_client_metadata",
+      error_description: "The registration is too large: register fewer or shorter redirect URIs.",
+    });
   });
 
   test("a redirect URI outside the allowed callbacks is refused", async () => {
@@ -338,6 +362,15 @@ describe("the token endpoint", () => {
       client_id: tokens.clientId,
     });
     expect(status).toBe(200);
+    expect(body).toEqual({
+      access_token: expect.stringMatching(/^mcp1\./),
+      token_type: "Bearer",
+      expires_in: 3600,
+      refresh_token: expect.stringMatching(/^mcp1\./),
+      scope: "mail.read",
+    });
+    // The grant ends a fixed time after consent: a refresh does not push that end out.
+    expect(body.refresh_token).toBe(tokens.refresh_token);
     const { status: pinged } = await rpc(server.client(), body.access_token, "ping");
     expect(pinged).toBe(200);
   });
@@ -388,13 +421,60 @@ describe("the MCP endpoint", () => {
     expect(notified.text).toBe("");
 
     const listed = await rpc(server.client(), token, "tools/list");
-    expect(listed.body.result.tools.map((tool: { name: string }) => tool.name)).toEqual([
-      "search_mail",
-      "list_mail",
-      "read_mail",
-      "get_thread",
-      "list_accounts",
-    ]);
+    const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+    const limit = { type: "integer", minimum: 1, maximum: 50, description: "At most this many messages (default 20)." };
+    const id = { type: "string", description: "The mail's id, from search_mail, list_mail or get_thread." };
+    const tool = (name: string, title: string, inputSchema: unknown) => ({
+      name,
+      title,
+      description: expect.any(String),
+      inputSchema,
+      annotations: readOnly,
+    });
+    expect(listed.body).toEqual({
+      jsonrpc: "2.0",
+      id: expect.any(Number),
+      result: {
+        tools: [
+          tool("search_mail", "Search mail", {
+            type: "object",
+            properties: { query: { type: "string", description: "Words to search for." }, limit },
+            required: ["query"],
+          }),
+          tool("list_mail", "List mail", {
+            type: "object",
+            properties: {
+              folder: {
+                type: "string",
+                enum: ["inbox", "sent", "saved", "spam"],
+                description: "Which folder (default inbox).",
+              },
+              account: {
+                type: "string",
+                description: "One account address, as list_accounts lists them. Omit for all accounts.",
+              },
+              limit,
+              cursor: { type: "string", description: "next_cursor of the previous page." },
+            },
+          }),
+          tool("read_mail", "Read a mail", {
+            type: "object",
+            properties: {
+              id,
+              max_length: {
+                type: "integer",
+                minimum: 1,
+                maximum: 100000,
+                description: "Cut the text after this many characters (default 20000).",
+              },
+            },
+            required: ["id"],
+          }),
+          tool("get_thread", "Get a conversation", { type: "object", properties: { id }, required: ["id"] }),
+          tool("list_accounts", "List accounts", { type: "object", properties: {} }),
+        ],
+      },
+    });
   });
 
   test("search, list, read and thread see the user's mail, and reading leaves it unread", async () => {
@@ -424,12 +504,22 @@ describe("the MCP endpoint", () => {
     });
     expect(JSON.parse(found.content[0]!.text)).toEqual(found.structuredContent);
 
+    const row = {
+      id: mail.mail_id,
+      subject: "Quarterly invoice",
+      date: "2026-01-02T03:04:05.678Z",
+      from: "Remote Sender <sender@remote.example>",
+      to: box.address(),
+      snippet: "Please find the invoice attached.",
+    };
     const listed = await callTool(client, token, "list_mail", { limit: 10 });
-    expect(listed.structuredContent.messages.map((message: { id: string }) => message.id)).toEqual([mail.mail_id]);
-    expect(listed.structuredContent.next_cursor).toBeNull();
+    expect(listed.structuredContent).toEqual({ messages: [row], next_cursor: null });
 
     const forAccount = await callTool(client, token, "list_mail", { account: box.address() });
-    expect(forAccount.structuredContent.messages.map((message: { id: string }) => message.id)).toEqual([mail.mail_id]);
+    expect(forAccount.structuredContent).toEqual({ messages: [row], next_cursor: null });
+
+    const sent = await callTool(client, token, "list_mail", { folder: "sent" });
+    expect(sent.structuredContent).toEqual({ messages: [], next_cursor: null });
 
     const read = await callTool(client, token, "read_mail", { id: mail.mail_id });
     expect(read.structuredContent).toEqual({
@@ -445,12 +535,15 @@ describe("the MCP endpoint", () => {
     expect(stored!.read).toBe(false);
 
     const thread = await callTool(client, token, "get_thread", { id: mail.mail_id });
-    expect(thread.structuredContent.messages.map((message: { id: string }) => message.id)).toEqual([mail.mail_id]);
+    expect(thread.structuredContent).toEqual({ messages: [row] });
 
     const accounts = await callTool(client, token, "list_accounts");
-    expect(accounts.structuredContent.received).toEqual([
-      { address: box.address(), messages: 1, unread: 1, latest: expect.any(String) },
-    ]);
+    expect(accounts.structuredContent).toEqual({
+      received: [{ address: box.address(), messages: 1, unread: 1, latest: expect.any(String) }],
+      sent: [],
+      spam: [],
+      shared: [],
+    });
   });
 
   test("another user's mail is not found", async () => {
@@ -463,4 +556,105 @@ describe("the MCP endpoint", () => {
     const found = await callTool(server.client(), token, "search_mail", { query: "Private" });
     expect(found.structuredContent).toEqual({ total: 0, messages: [] });
   });
+});
+
+describe("a domain viewer", () => {
+  test("reads the shared domain's mail as the app shows it, and nothing of the owner's beyond it", async () => {
+    const shared = "mcp-shared.example";
+    const owner = await newMailbox(server, "mcpowner");
+    const viewer = await newMailbox(server, "mcpviewer");
+    await giveDomains(server, owner.id, [shared]);
+    const share = await owner.client.post("/api/domains/viewers", { name: shared, username: viewer.username });
+    expect(share.body.status).toBe("success");
+    const mail = await owner.mail({
+      to: [addr(`info@${shared}`)],
+      bcc: [addr("hidden@elsewhere.example")],
+      envelope_to: [{ address: `info@${shared}` }],
+      subject: "Shared kiwi report",
+      text: "For the shared domain.",
+      message_id: "<kiwi@remote.example>",
+      date: "2026-01-02T00:00:00.000Z",
+    });
+    // The owner's own mail on another of their domains.
+    await owner.mail({ subject: "Private kiwi note", text: "Owner only.", date: "2026-01-03T00:00:00.000Z" });
+
+    const { access_token: token } = await connect(viewer);
+    const client = server.client();
+    const row = {
+      id: mail.mail_id,
+      subject: "Shared kiwi report",
+      date: "2026-01-02T00:00:00.000Z",
+      from: "Remote Sender <sender@remote.example>",
+      to: `info@${shared}`,
+      bcc: "hidden@elsewhere.example",
+      snippet: "For the shared domain.",
+    };
+
+    // The app's list for the viewed account shows the same row, Bcc included.
+    const inApp = await viewer.client.get(`/api/mails/headers/${encodeURIComponent(`info@${shared}`)}`);
+    expect(inApp.body.body.map((header: { bcc?: { text: string } }) => header.bcc?.text)).toEqual(["hidden@elsewhere.example"]);
+
+    const listed = await callTool(client, token, "list_mail", { account: `info@${shared}` });
+    expect(listed.structuredContent).toEqual({ messages: [row], next_cursor: null });
+
+    const read = await callTool(client, token, "read_mail", { id: mail.mail_id });
+    expect(read.structuredContent).toEqual({
+      id: mail.mail_id,
+      subject: "Shared kiwi report",
+      date: "2026-01-02T00:00:00.000Z",
+      from: "Remote Sender <sender@remote.example>",
+      to: `info@${shared}`,
+      bcc: "hidden@elsewhere.example",
+      messageId: "<kiwi@remote.example>",
+      text: "For the shared domain.",
+    });
+
+    const thread = await callTool(client, token, "get_thread", { id: mail.mail_id });
+    expect(thread.structuredContent).toEqual({ messages: [row] });
+
+    const found = await callTool(client, token, "search_mail", { query: "kiwi" });
+    expect(found.structuredContent).toEqual({ total: 0, messages: [] });
+  });
+});
+
+describe("the sign-in mode", () => {
+  test("a grant made with a password ends when password sign-in is turned off", async () => {
+    const issuer = await startIssuer();
+    const sso = await startServer({ env: issuer.env({ AUTH_LOCAL_LOGIN: "true" }) });
+    try {
+      const user = await createUser(sso, "mcpmode");
+      const client = sso.client();
+      const registration = await register(client);
+      const { verifier, challenge } = pkce();
+      const params = authorizeParams(registration.client_id, challenge);
+      const page = await client.get(`/oauth/authorize?${form(params)}`);
+      expect(page.text).toContain("Sign in with single sign-on");
+      const consent = await decide(client, params, { username: user.username, password: user.password });
+      expect(consent.status).toBe(302);
+      const tokens = await redeem(client, {
+        grant_type: "authorization_code",
+        code: codeOf(consent.headers.get("location")!),
+        client_id: registration.client_id,
+        code_verifier: verifier,
+      });
+      expect(tokens.status).toBe(200);
+      expect((await rpc(sso.client(), tokens.body.access_token, "ping")).status).toBe(200);
+
+      await sso.restart({ AUTH_LOCAL_LOGIN: "false" });
+
+      const { status, headers } = await rpc(sso.client(), tokens.body.access_token, "ping");
+      expect(status).toBe(401);
+      expect(headers.get("www-authenticate")).toEndWith(', error="invalid_token"');
+      const refresh = await redeem(sso.client(), {
+        grant_type: "refresh_token",
+        refresh_token: tokens.body.refresh_token,
+        client_id: registration.client_id,
+      });
+      expect(refresh.status).toBe(400);
+      expect(refresh.body).toEqual({ error: "invalid_grant", error_description: "The grant has been revoked." });
+    } finally {
+      await sso.stop();
+      await issuer.stop();
+    }
+  }, 90_000);
 });

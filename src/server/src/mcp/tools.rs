@@ -295,11 +295,11 @@ async fn read(user: &SignedUser, arguments: &Map<String, Value>) -> ToolResult {
     }
     // The user's own mail, or else a mail of a domain they view, from its
     // owner's rows: the reads the app's body route makes.
-    let (mail, own) = match get_mail_by_id(&user.id, &id).await?.filter(|mail| !mail.expunged) {
-        Some(mail) => (Some(mail), true),
+    let mail = match get_mail_by_id(&user.id, &id).await?.filter(|mail| !mail.expunged) {
+        Some(mail) => Some(mail),
         None => match find_viewable_mail(&user.id, &id).await? {
-            Some(viewable) => (get_mail_by_id(&viewable.owner_id, &id).await?.filter(|mail| !mail.expunged), false),
-            None => (None, false),
+            Some(viewable) => get_mail_by_id(&viewable.owner_id, &id).await?.filter(|mail| !mail.expunged),
+            None => None,
         },
     };
     let Some(mail) = mail else {
@@ -329,10 +329,8 @@ async fn read(user: &SignedUser, arguments: &Map<String, Value>) -> ToolResult {
     address("from", &mail.from_text, &mail.from_address);
     address("to", &mail.to_text, &mail.to_address);
     address("cc", &mail.cc_text, &mail.cc_address);
-    // Bcc is the sender's own record: shown on the user's own mail only.
-    if own {
-        address("bcc", &mail.bcc_text, &mail.bcc_address);
-    }
+    // As the app's list rows show it, to a domain's viewers too.
+    address("bcc", &mail.bcc_text, &mail.bcc_address);
     address("replyTo", &mail.reply_to_text, &mail.reply_to_address);
     for (key, flag) in [("read", mail.read), ("saved", mail.saved), ("sent", mail.sent), ("spam", mail.is_spam)] {
         if flag {
