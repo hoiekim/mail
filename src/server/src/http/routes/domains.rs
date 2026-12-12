@@ -14,6 +14,7 @@ use crate::domains::{
 use crate::http::request::HttpRequest;
 use crate::http::respond::Response;
 use crate::logger;
+use crate::mails::mailgun_domains::{add_verified_domain, DomainApiError, MailgunApi, SendingStatus};
 use crate::models::SignedUser;
 use crate::postgres::repositories::domains::{
     add_claim, delete_claim, delete_owned_domain, find_domain, get_claim, get_domain_access, grant_viewer,
@@ -21,6 +22,9 @@ use crate::postgres::repositories::domains::{
     DomainClaim, DomainRole, GrantViewerResult, PromoteClaimResult, DOMAIN_COUNT_MAX, DOMAIN_VIEWER_COUNT_MAX,
 };
 use crate::postgres::repositories::users::find_user_by_username;
+
+/// How long Verify waits for the new domain to be added to Mailgun.
+const MAILGUN_ADD_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// A domain as the user sees it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -165,6 +169,14 @@ async fn post_verify(req: &mut HttpRequest) -> anyhow::Result<Reply> {
         }
         PromoteClaimResult::Verified { previous_owner_id: None } => {}
     }
+    // Mailgun usually answers in a second or two: wait that long, so the
+    // page lists the sending records at once, and let a slow add finish on
+    // its own rather than hold the verification.
+    let adding = tokio::spawn({
+        let name = name.clone();
+        async move { add_verified_domain(&MailgunApi::from_env(), &name).await }
+    });
+    let _ = tokio::time::timeout(MAILGUN_ADD_WAIT, adding).await;
     let Some(access) = get_domain_access(&user.id, &name).await? else {
         return Ok(ApiResponse::failed("This domain could not be read back.").into());
     };
@@ -192,6 +204,82 @@ async fn delete_domain(req: &mut HttpRequest) -> anyhow::Result<Reply> {
 async fn owned_domain(user_id: &str, raw_name: Option<&str>) -> anyhow::Result<Option<DomainAccess>> {
     let Some(name) = raw_name.and_then(normalize_domain_name) else { return Ok(None) };
     Ok(get_domain_access(user_id, &name).await?.filter(|access| access.role == DomainRole::Owner))
+}
+
+/// The domain named, when the user owns it and it sends through a Mailgun
+/// domain of its own: one outside the served zone, whose names send through
+/// the zone's own Mailgun domain. Otherwise the answer that says why.
+async fn sending_domain(user_id: &str, raw_name: Option<&str>) -> anyhow::Result<Result<String, ApiResponse>> {
+    let Some(domain) = owned_domain(user_id, raw_name).await? else {
+        return Ok(Err(ApiResponse::failed("You can only set up sending for a domain you own.")));
+    };
+    if is_in_served_zone(&domain.name) {
+        let zone = served_zone();
+        return Ok(Err(ApiResponse::failed(format!(
+            "{} sends through {zone}, which this server sets up itself.",
+            domain.name
+        ))));
+    }
+    Ok(Ok(domain.name))
+}
+
+/// The page's words for a Mailgun request that failed.
+fn mailgun_failure(name: &str, error: &DomainApiError) -> ApiResponse {
+    logger::warn_with("A Mailgun domain request failed", json!({ "domain": name }), error);
+    if error.is_key_refused() {
+        return ApiResponse::failed(
+            "This server's Mailgun key can only send mail, so it can't set up sending for your domain. \
+             Ask whoever runs this server to use the Mailgun account's primary API key.",
+        );
+    }
+    match error {
+        DomainApiError::Refused { status, message } if *status < 500 && *status != 429 => {
+            ApiResponse::failed(format!("Mailgun refused {name}: {message}"))
+        }
+        _ => ApiResponse::failed("Mailgun could not be reached. Try again in a minute."),
+    }
+}
+
+fn sending_response(name: &str, answer: Result<SendingStatus, DomainApiError>) -> ApiResponse {
+    match answer {
+        Ok(status) => ApiResponse::success_with(status),
+        Err(error) => mailgun_failure(name, &error),
+    }
+}
+
+/// The domain's sending setup as Mailgun has it. Changes nothing.
+async fn get_sending(req: &mut HttpRequest) -> anyhow::Result<Reply> {
+    let user = session_user(req)?;
+    let name = match sending_domain(&user.id, Some(req.param("name"))).await? {
+        Ok(name) => name,
+        Err(refusal) => return Ok(refusal.into()),
+    };
+    Ok(sending_response(&name, MailgunApi::from_env().sending_status(&name).await).into())
+}
+
+/// Adds the domain to Mailgun, for one verified before it was added on its
+/// own or whose add failed.
+async fn post_sending(req: &mut HttpRequest) -> anyhow::Result<Reply> {
+    let user = session_user(req)?;
+    let name = match sending_domain(&user.id, name_field(req).as_deref()).await? {
+        Ok(name) => name,
+        Err(refusal) => return Ok(refusal.into()),
+    };
+    let answer = MailgunApi::from_env().add_domain(&name).await;
+    if let Ok(status) = &answer {
+        logger::info("Added a domain to Mailgun", json!({ "domain": name, "state": status.state, "by": user.username }));
+    }
+    Ok(sending_response(&name, answer).into())
+}
+
+/// Asks Mailgun to check the domain's sending records now.
+async fn post_sending_verify(req: &mut HttpRequest) -> anyhow::Result<Reply> {
+    let user = session_user(req)?;
+    let name = match sending_domain(&user.id, name_field(req).as_deref()).await? {
+        Ok(name) => name,
+        Err(refusal) => return Ok(refusal.into()),
+    };
+    Ok(sending_response(&name, MailgunApi::from_env().verify_domain(&name).await).into())
 }
 
 async fn post_viewer(req: &mut HttpRequest) -> anyhow::Result<Reply> {
@@ -248,6 +336,9 @@ fn routes() -> &'static [Route] {
             Route::new("GET", "/mail-servers", |req| Box::pin(get_mail_servers(req))),
             Route::new("POST", "/", |req| Box::pin(post_domain(req))),
             Route::new("POST", "/verify", |req| Box::pin(post_verify(req))),
+            Route::new("GET", "/:name/sending", |req| Box::pin(get_sending(req))),
+            Route::new("POST", "/sending", |req| Box::pin(post_sending(req))),
+            Route::new("POST", "/sending/verify", |req| Box::pin(post_sending_verify(req))),
             Route::new("POST", "/viewers", |req| Box::pin(post_viewer(req))),
             Route::new("DELETE", "/viewers/:name/:username", |req| Box::pin(delete_viewer(req))),
             Route::new("DELETE", "/:name", |req| Box::pin(delete_domain(req))),
@@ -272,6 +363,37 @@ mod tests {
     fn mail_servers_are_routed() {
         let routed = routes().iter().filter(|route| route.matches("GET", "/mail-servers").unwrap().is_some()).count();
         assert_eq!(routed, 1);
+    }
+
+    #[test]
+    fn each_sending_request_reaches_its_own_route() {
+        let routed = |method: &str, path: &str| {
+            routes().iter().filter_map(|route| route.matches(method, path).unwrap().map(|_| route.path)).collect::<Vec<_>>()
+        };
+        assert_eq!(routed("GET", "/example.org/sending"), ["/:name/sending"]);
+        assert_eq!(routed("POST", "/sending"), ["/sending"]);
+        assert_eq!(routed("POST", "/sending/verify"), ["/sending/verify"]);
+        assert_eq!(routed("POST", "/verify"), ["/verify"]);
+    }
+
+    #[test]
+    fn a_failed_mailgun_request_is_worded_for_the_domains_owner() {
+        let message = |error: DomainApiError| {
+            serde_json::to_value(mailgun_failure("example.org", &error)).unwrap()["message"].as_str().unwrap().to_string()
+        };
+        let refused = |status: u16, text: &str| DomainApiError::Refused { status, message: text.into() };
+        let key_refused = "This server's Mailgun key can only send mail, so it can't set up sending for your domain. \
+                           Ask whoever runs this server to use the Mailgun account's primary API key.";
+        assert_eq!(message(refused(401, "Invalid private key")), key_refused);
+        assert_eq!(message(refused(403, "Forbidden")), key_refused);
+        assert_eq!(
+            message(refused(400, "You have reached the domain limit of your plan")),
+            "Mailgun refused example.org: You have reached the domain limit of your plan"
+        );
+        let unreachable = "Mailgun could not be reached. Try again in a minute.";
+        assert_eq!(message(refused(429, "Too many requests")), unreachable);
+        assert_eq!(message(refused(502, "Bad Gateway")), unreachable);
+        assert_eq!(message(DomainApiError::Unreachable("connection refused".into())), unreachable);
     }
 
     #[test]

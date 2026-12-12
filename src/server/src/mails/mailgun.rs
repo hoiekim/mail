@@ -247,13 +247,26 @@ fn parse_body(text: &str) -> Value {
     js::json_parse(text).unwrap_or_else(|| Value::String(text.to_string()))
 }
 
-/// Sends one message through Mailgun's HTTP API, failing after 30 seconds or
-/// without a request when the body would pass 50 MiB. The API root is
-/// `MAILGUN_URL` when set and non-empty; it and `MAILGUN_KEY` are read per call.
-pub async fn create_mailgun_message(domain: &str, message: &MailgunMessage) -> anyhow::Result<MailgunResponse> {
+/// The API root without a trailing slash, and the key: `MAILGUN_URL` when
+/// set and non-empty, and `MAILGUN_KEY`. Read per call.
+pub(crate) fn api_root() -> (String, String) {
     let key = env::var("MAILGUN_KEY").unwrap_or_else(|| "mailgun_key".to_string());
-    let api_root = env::non_empty("MAILGUN_URL").unwrap_or_else(|| DEFAULT_MAILGUN_URL.to_string());
-    let url = format!("{}/v3/{domain}/messages", api_root.trim_end_matches('/'));
+    let root = env::non_empty("MAILGUN_URL").unwrap_or_else(|| DEFAULT_MAILGUN_URL.to_string());
+    (root.trim_end_matches('/').to_string(), key)
+}
+
+/// HTTP Basic as Mailgun takes it: user `api`, the key as the password.
+pub(crate) fn authorization(key: &str) -> String {
+    use base64::Engine;
+    format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("api:{key}")))
+}
+
+/// Sends one message through Mailgun's HTTP API, failing after 30 seconds or
+/// without a request when the body would pass 50 MiB. See [`api_root`] for
+/// where it goes and the key it uses.
+pub async fn create_mailgun_message(domain: &str, message: &MailgunMessage) -> anyhow::Result<MailgunResponse> {
+    let (api_root, key) = api_root();
+    let url = format!("{api_root}/v3/{domain}/messages");
     let encoded = encode_mailgun_message(message)?;
     if encoded.length > MAX_BODY_BYTES {
         return Err(MailgunApiError::new(
@@ -264,10 +277,7 @@ pub async fn create_mailgun_message(domain: &str, message: &MailgunMessage) -> a
         .into());
     }
 
-    let authorization = {
-        use base64::Engine;
-        format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("api:{key}")))
-    };
+    let authorization = authorization(&key);
     let exchange = async {
         let response = http_client()
             .post(&url)

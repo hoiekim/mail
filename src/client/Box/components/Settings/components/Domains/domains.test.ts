@@ -1,7 +1,12 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { call } from "client";
-import type { DomainsGetResponse, MailServersGetResponse } from "client/common";
+import type {
+  ApiResponse,
+  DomainsGetResponse,
+  MailServersGetResponse,
+  SendingStatus
+} from "client/common";
 
 beforeAll(() => {
   GlobalRegistrator.register();
@@ -29,10 +34,41 @@ const ownName = {
   viewers: []
 };
 
+const ownDomain = {
+  ...ownName,
+  name: "example.org",
+  managedByServer: false,
+  verifiedAt: "2026-01-02"
+};
+
+const spf = { type: "TXT", name: "example.org", value: "v=spf1 include:mailgun.org ~all" };
+const dkim = { type: "TXT", name: "pic._domainkey.example.org", value: "k=rsa; p=MIIB" };
+
+const unverified: SendingStatus = {
+  name: "example.org",
+  state: "unverified",
+  records: [
+    { ...spf, valid: "valid" },
+    { ...dkim, valid: "invalid" }
+  ]
+};
+
+const active: SendingStatus = {
+  ...unverified,
+  state: "active",
+  records: unverified.records.map((record) => ({ ...record, valid: "valid" }))
+};
+
 let originalGet: typeof call.get;
+let originalPost: typeof call.post;
 let requested: string[];
+let posted: { path: string; body: unknown }[];
 let domains: DomainsGetResponse;
 let mailServers: MailServersGetResponse;
+/** What `GET /api/domains/example.org/sending` answers. */
+let sending: ApiResponse<SendingStatus>;
+/** What each `POST` answers, in turn. */
+let postAnswers: ApiResponse<SendingStatus>[];
 
 beforeEach(() => {
   originalGet = call.get;
@@ -43,12 +79,22 @@ beforeEach(() => {
     requested.push(path);
     if (path === "/api/domains") return { status: "success", body: domains };
     if (path === "/api/domains/mail-servers") return { status: "success", body: mailServers };
+    if (path === "/api/domains/example.org/sending") return sending;
     return { status: "failed", message: `unexpected ${path}` };
   }) as typeof call.get;
+  originalPost = call.post;
+  posted = [];
+  sending = { status: "success", body: unverified };
+  postAnswers = [];
+  call.post = (async (path: string, body: unknown) => {
+    posted.push({ path, body });
+    return postAnswers.shift() ?? { status: "failed", message: `unexpected ${path}` };
+  }) as typeof call.post;
 });
 
 afterEach(() => {
   call.get = originalGet;
+  call.post = originalPost;
 });
 
 const mountDomains = async () => {
@@ -93,9 +139,45 @@ const mountDomains = async () => {
       )
     );
 
+  /** Lets the page settle after something changed. */
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+    }
+  };
+
+  /** Presses the button in `scope` that reads `label`. */
+  const press = async (scope: ParentNode, label: string) => {
+    const button = Array.from(scope.querySelectorAll("button")).find(
+      (candidate) => candidate.textContent === label
+    );
+    if (!button) throw new Error(`no ${label} button`);
+    await act(async () => button.click());
+    await settle();
+  };
+
+  /** The sending section, with each record's fields and what was found for it. */
+  const sendingSection = () => {
+    const section = container.querySelector(".domain-sending") as HTMLDetailsElement | null;
+    const rows = Array.from(section?.querySelectorAll(".dns-record") ?? []).map((record) =>
+      Array.from(record.querySelectorAll(":scope > div")).map((row) => {
+        const value = row.querySelector("code")?.textContent ?? row.querySelector("dd")?.textContent;
+        return `${row.querySelector("dt")?.textContent}: ${value}`;
+      })
+    );
+    const buttons = Array.from(section?.querySelectorAll("button") ?? [])
+      .map((button) => button.textContent)
+      .filter((label) => label !== "Copy");
+    return { section, rows, buttons, text: section?.textContent ?? "" };
+  };
+
   return {
     container,
     records,
+    press,
+    sendingSection,
     teardown: async () => {
       await act(async () => root.unmount());
       container.remove();
@@ -159,6 +241,7 @@ describe("Settings › Domains", () => {
     const { container, records, teardown } = await mountDomains();
     try {
       const details = container.querySelectorAll(".domain-dns");
+      expect(details[0].querySelector("summary")?.textContent).toBe("Receiving");
       // The server's own name for the account has no record to set up.
       expect(details.length).toBe(1);
       expect(records(details[0])).toEqual([
@@ -181,6 +264,100 @@ describe("Settings › Domains", () => {
     const { teardown } = await mountDomains();
     try {
       expect(requested).toEqual(["/api/domains"]);
+    } finally {
+      await teardown();
+    }
+  });
+
+  it("asks nothing about sending for the server's own name for the account", async () => {
+    const { sendingSection, teardown } = await mountDomains();
+    try {
+      expect(sendingSection().section).toBeNull();
+      expect(requested.filter((path) => path.endsWith("/sending"))).toEqual([]);
+    } finally {
+      await teardown();
+    }
+  });
+
+  it("lists the records a domain needs to send, what Mailgun found, and the SPF tip", async () => {
+    domains = { ...domains, domains: [ownName, ownDomain] };
+    const { sendingSection, teardown } = await mountDomains();
+    try {
+      const { section, rows, buttons, text } = sendingSection();
+      expect(requested).toContain("/api/domains/example.org/sending");
+      expect(section?.open).toBe(true);
+      expect(section?.querySelector("summary")?.textContent).toBe("Sending");
+      expect(rows).toEqual([
+        ["Type: TXT", "Name: @", `Value: ${spf.value}`, "Status: Found"],
+        ["Type: TXT", "Name: pic._domainkey", `Value: ${dkim.value}`, "Status: Not found yet"]
+      ]);
+      expect(text).toContain("If example.org has one already, add include:mailgun.org to it");
+      expect(buttons).toEqual(["Check now"]);
+    } finally {
+      await teardown();
+    }
+  });
+
+  it("asks Mailgun to check now, and shows a domain that can send folded away", async () => {
+    domains = { ...domains, domains: [ownName, ownDomain] };
+    postAnswers = [{ status: "success", body: active }];
+    const { press, sendingSection, teardown } = await mountDomains();
+    try {
+      await press(sendingSection().section!, "Check now");
+      expect(posted).toEqual([{ path: "/api/domains/sending/verify", body: { name: "example.org" } }]);
+      const { section, rows, buttons, text } = sendingSection();
+      expect(text).toContain("Mail from example.org goes out.");
+      expect(rows.map((row) => row[3])).toEqual(["Status: Found", "Status: Found"]);
+      expect(buttons).toEqual([]);
+      expect(section?.open).toBe(false);
+    } finally {
+      await teardown();
+    }
+  });
+
+  it("sets up sending for a domain Mailgun doesn't have yet", async () => {
+    domains = { ...domains, domains: [ownName, ownDomain] };
+    sending = { status: "success", body: { name: "example.org", state: "notAdded", records: [] } };
+    postAnswers = [{ status: "success", body: unverified }];
+    const { press, sendingSection, teardown } = await mountDomains();
+    try {
+      expect(sendingSection().text).toContain("Sending from example.org isn't set up yet.");
+      expect(sendingSection().rows).toEqual([]);
+      await press(sendingSection().section!, "Set up sending");
+      expect(posted).toEqual([{ path: "/api/domains/sending", body: { name: "example.org" } }]);
+      expect(sendingSection().rows.length).toBe(2);
+      expect(sendingSection().buttons).toEqual(["Check now"]);
+    } finally {
+      await teardown();
+    }
+  });
+
+  it("keeps what it showed and says why when Mailgun refuses", async () => {
+    domains = { ...domains, domains: [ownName, ownDomain] };
+    const refusal = "Mailgun could not be reached. Try again in a minute.";
+    postAnswers = [{ status: "failed", message: refusal }];
+    const { press, sendingSection, teardown } = await mountDomains();
+    try {
+      await press(sendingSection().section!, "Check now");
+      const { section, rows } = sendingSection();
+      expect(section?.querySelector("[role=alert]")?.textContent).toBe(refusal);
+      expect(rows.length).toBe(2);
+    } finally {
+      await teardown();
+    }
+  });
+
+  it("says why sending can't be read, and offers to try again", async () => {
+    domains = { ...domains, domains: [ownName, ownDomain] };
+    const keyRefused = "This server's Mailgun key can only send mail, so it can't set up sending for your domain.";
+    sending = { status: "failed", message: keyRefused };
+    const { press, sendingSection, teardown } = await mountDomains();
+    try {
+      expect(sendingSection().text).toContain(keyRefused);
+      expect(sendingSection().buttons).toEqual(["Try again"]);
+      sending = { status: "success", body: unverified };
+      await press(sendingSection().section!, "Try again");
+      expect(sendingSection().rows.length).toBe(2);
     } finally {
       await teardown();
     }

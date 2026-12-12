@@ -30,9 +30,10 @@ For detailed instruction, please keep reading this document.
                             // this repository publishes, because either one lets anyone
                             // forge a signed cookie. Generate one with
                             // `openssl rand -base64 32`.
-   MAILGUN_KEY              // (optional) API key issued by Mailgun. Used to send emails.
-                            // A domain sending key sends for its own domain only; to
-                            // send from domains users add, use the account's API key.
+   MAILGUN_KEY              // (optional) API key issued by Mailgun. Used to send emails,
+                            // and to add the domains users verify to the Mailgun account.
+                            // Use the account's primary API key: a domain sending key
+                            // sends for its own domain only and can't add domains.
 
    OPENAI_KEY               // (optional) API key issued by OpenAI. Used to get insight of emails.
 
@@ -419,11 +420,43 @@ Whoever controls a domain's DNS decides who receives its mail, so verifying a
 domain that another account owns moves it to you. Its viewers are dropped with
 the move, and the mail already stored stays with the previous owner.
 
-To send from a domain outside the served zone, the Mailgun account has to have
-that domain too, verified, and `MAILGUN_KEY` has to be able to send for it: Mail
-sends through the Mailgun domain of the same name. Until then, a send from that
-domain is refused with a message asking the sender to have the operator set it
-up. Neither case is an outage, so neither alarms as one:
+Removing a domain stops new mail to it. The mail already received stays with
+you, and its addresses stay in your accounts list. The same holds when someone
+else verifies a domain you owned: new mail goes to them, and the mail you have
+stays yours.
+
+### Sending from an added domain
+
+Mail sends from a domain outside the served zone through a Mailgun domain of
+the same name, so the Mailgun account needs that domain too, verified there.
+Mail adds it: when a domain passes **Verify**, the server creates it in
+Mailgun (`POST /v4/domains`). That needs `MAILGUN_KEY` to be the account's
+primary API key. Under the domain, Settings › Domains then shows a **Sending**
+section with the records Mailgun asks for, read from Mailgun
+(`GET /api/domains/:name/sending`):
+
+| Type | Name | Value |
+|---|---|---|
+| TXT | `example.org` | SPF: `v=spf1 include:mailgun.org ~all` |
+| TXT | `<selector>._domainkey.example.org` | the DKIM key Mailgun made for the domain |
+
+Mailgun may list more, such as a CNAME for its click tracking; the page shows
+whatever Mailgun lists, never its MX records, which would take the domain's
+mail away from this server. A domain may have only one SPF record, so one
+that has an SPF record already adds `include:mailgun.org` to it instead; the
+page says so. Mailgun checks the records on its own every so often, and
+**Check now** asks it at once (`POST /api/domains/sending/verify`). Once it
+has found them, the section says the domain sends.
+
+A domain verified before Mail added domains to Mailgun, or one whose add
+failed, shows **Set up sending**, which adds it (`POST /api/domains/sending`).
+When Mailgun refuses the key, as it does a domain sending key, the page tells
+the owner to ask the operator for the account's primary API key. Removing a
+domain here leaves it in the Mailgun account.
+
+Until Mailgun sends for the domain, a send from it is refused with a message
+pointing the sender to its sending setup. Neither case is an outage, so
+neither alarms as one:
 
 | Mailgun answers | Logged | Alarm |
 | --------------- | ------ | ----- |
@@ -433,11 +466,6 @@ up. Neither case is an outage, so neither alarms as one:
 A refusal for the served zone or a name under it still alarms as "Mail Send
 Failed": that is the operator's own setup. Every failed send is logged with its
 domain and Mailgun's status and answer.
-
-Removing a domain stops new mail to it. The mail already received stays with
-you, and its addresses stay in your accounts list. The same holds when someone
-else verifies a domain you owned: new mail goes to them, and the mail you have
-stays yours.
 
 ### Roles: owner and viewer
 

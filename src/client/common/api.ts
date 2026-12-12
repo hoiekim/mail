@@ -177,6 +177,42 @@ export interface MailServer {
   host: string;
 }
 
+// /api/domains/:name/sending (GET), /api/domains/sending and
+// /api/domains/sending/verify (POST)
+
+/**
+ * How far Mailgun is with a domain: "active" sends, "unverified" waits for
+ * its DNS records, "disabled" was stopped by Mailgun, and "notAdded" is not
+ * in the Mailgun account yet.
+ */
+export type SendingState = "active" | "unverified" | "disabled" | "notAdded";
+
+/** What Mailgun's last look at a record found: "unknown" before it looked. */
+export type SendingRecordCheck = "valid" | "invalid" | "unknown";
+
+/** A DNS record Mailgun needs before it sends for a domain. */
+export interface SendingRecord {
+  type: string;
+  /** The whole name, such as `mx._domainkey.example.com`. */
+  name: string;
+  value: string;
+  valid: SendingRecordCheck;
+}
+
+export interface SendingStatus {
+  name: string;
+  state: SendingState;
+  records: SendingRecord[];
+}
+
+export type SendingGetResponse = SendingStatus;
+
+export interface SendingPostBody {
+  name: string;
+}
+
+export type SendingPostResponse = SendingStatus;
+
 // /api/domains/mail-servers
 
 export interface MailServersGetResponse {

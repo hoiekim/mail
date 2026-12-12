@@ -5,6 +5,7 @@ pub mod body;
 pub mod entities;
 pub mod headers;
 pub mod mailgun;
+pub mod mailgun_domains;
 pub mod notifications;
 pub mod plain_text;
 pub mod receive;

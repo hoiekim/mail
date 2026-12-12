@@ -146,7 +146,8 @@
     }
   }
 
-  .domain-dns {
+  .domain-dns,
+  .domain-sending {
     margin-top: 0.4rem;
     font-size: 0.85rem;
     color: var(--textDim);
@@ -184,5 +185,28 @@
   .domain-viewer-add {
     flex: 1;
     min-width: 12rem;
+  }
+
+  .domain-sending {
+    > .text-button {
+      margin-top: 0.4rem;
+    }
+
+    .allowlist-error {
+      margin-top: 0.4rem;
+    }
+  }
+
+  // What Mailgun's last look at a sending record found.
+  .record-check {
+    color: var(--textDim);
+
+    &.valid {
+      color: var(--blue);
+    }
+
+    &.invalid {
+      color: var(--orange);
+    }
   }
 }

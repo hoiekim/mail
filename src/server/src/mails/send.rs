@@ -376,7 +376,7 @@ fn sending_failure(error: &anyhow::Error, domain: &str) -> MailSendingError {
 
 /// What the sender sees when their domain isn't set up in Mailgun yet.
 fn domain_not_ready_message(domain: &str) -> String {
-    format!("This server can't send from {domain} yet. Ask its operator to set the domain up in Mailgun.")
+    format!("This server can't send from {domain} yet. Finish its sending setup in Settings › Domains.")
 }
 
 /// Sends mail from this server itself rather than from a user: the sign-up
@@ -834,7 +834,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_custom_domain_mailgun_refuses_is_worded_as_not_set_up_and_only_401_and_403_alarm() {
-        let not_ready = |domain: &str| format!("This server can't send from {domain} yet. Ask its operator to set the domain up in Mailgun.");
+        let not_ready = |domain: &str| format!("This server can't send from {domain} yet. Finish its sending setup in Settings › Domains.");
         for (status, domain) in [(401, "unauthorized.custom-domain.example"), (403, "forbidden.custom-domain.example"), (404, "absent.custom-domain.example")] {
             let failure = sending_failure(&api_error(status, "refused", ""), domain);
             assert_eq!(failure.0, not_ready(domain), "{status}");
