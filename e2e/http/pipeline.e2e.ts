@@ -19,13 +19,14 @@ import {
   SECURITY_HEADERS,
   rawRequest,
   securityHeadersOf,
+  withDatabaseOffline,
 } from "./core-helpers";
 
 const UNSUPPORTED = { status: "error", message: "Unsupported Media Type" };
 const TOO_LARGE = { status: "error", message: "Payload Too Large" };
 const TEN_MIB = 10 * 1024 * 1024;
 
-/** A route with no rate limit that reports whether it saw the body it was sent. */
+/** A public route that reports whether it saw the body it was sent. */
 const PROBE = "/api/users/set-info";
 const PROBE_BODY = '{"email":"someone@elsewhere.example"}';
 /** The body was parsed as JSON and its `email` read. */
@@ -43,8 +44,13 @@ afterAll(async () => {
   await server?.stop();
 });
 
-const raw = (method: string, target: string, headers: Record<string, string> = {}, body?: string | Uint8Array) =>
-  rawHttp(server.ports.http, rawRequest(method, target, headers, body));
+const raw = (method: string, target: string, headers: Record<string, string> = {}, body?: string | Uint8Array) => {
+  const routed =
+    method === "POST" && target === PROBE && !Object.keys(headers).some((name) => name.toLowerCase() === "x-forwarded-for")
+      ? { "X-Forwarded-For": server.client().ip, ...headers }
+      : headers;
+  return rawHttp(server.ports.http, rawRequest(method, target, routed, body));
+};
 
 const post = (
   body: string | Uint8Array,
@@ -94,8 +100,9 @@ describe("security headers", () => {
     await add("a body that is not JSON outside the API", 400, client.request("POST", "/x", { body: "{", headers: { "Content-Type": "application/json" } }));
     for (let i = 0; i < 5; i++) await client.post("/api/client-error", {});
     await add("a rate-limit refusal", 429, client.post("/api/client-error", {}));
-    // set-info for an address that never asked for a token throws inside the route.
-    await add("a server error", 500, server.client().post("/api/users/set-info", { email: "headers@elsewhere.example", username: "x", password: "x", token: "t" }));
+    await withDatabaseOffline(server, () =>
+      add("a server error", 500, server.client().post("/api/users/login", { username: "admin", password: "x" }))
+    );
     return responses;
   };
 
@@ -107,7 +114,7 @@ describe("security headers", () => {
         headers: SECURITY_HEADERS,
       });
     }
-  });
+  }, 30_000);
 
   test("HSTS is sent however the request arrived", async () => {
     const plain = await server.client({ forwarded: false }).get("/api/ping");
@@ -380,7 +387,7 @@ describe("which requests are read as JSON", () => {
       ["application/json", "application/json"],
     ]) {
       const head =
-        `POST ${PROBE} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 1\r\n` +
+        `POST ${PROBE} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nX-Forwarded-For: ${server.client().ip}\r\nContent-Length: 1\r\n` +
         types.map((type) => `Content-Type: ${type}\r\n`).join("") +
         "\r\n{";
       const response = await rawHttp(server.ports.http, head);
@@ -450,7 +457,7 @@ describe("which requests are read as JSON", () => {
     const chunked = chunks.map((chunk) => `${chunk.length.toString(16)}\r\n${chunk}\r\n`).join("") + "0\r\n\r\n";
     const response = await rawHttp(
       server.ports.http,
-      `POST ${PROBE} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n${chunked}`
+      `POST ${PROBE} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nX-Forwarded-For: ${server.client().ip}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n${chunked}`
     );
     expect(response.status).toBe(200);
     expect(JSON.parse(response.body)).toEqual(READ);
@@ -462,7 +469,7 @@ describe("which requests are read as JSON", () => {
     expect(malformed.status).toBe(400);
     const empty = await rawHttp(
       server.ports.http,
-      `POST ${PROBE} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n`
+      `POST ${PROBE} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nX-Forwarded-For: ${server.client().ip}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n`
     );
     expect(empty.status).toBe(200);
     expect(JSON.parse(empty.body)).toEqual(NOT_READ);
@@ -894,7 +901,7 @@ describe("HTTP details", () => {
       server.ports.http,
       "GET /api/ping HTTP/1.1\r\nHost: localhost\r\n\r\n" +
         "GET /api/nothing HTTP/1.1\r\nHost: localhost\r\n\r\n" +
-        "POST /api/users/set-info HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}" +
+        `POST /api/users/set-info HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: ${server.client().ip}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}` +
         "GET /api/ping HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
     );
     const statuses = [...response.raw.matchAll(/HTTP\/1\.1 (\d{3})/g)].map((match) => Number(match[1]));

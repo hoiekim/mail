@@ -25,7 +25,7 @@ use common::database::{TestDatabase, SKIPPED};
 use hoie_database_client::{col, Delete, KeyRange, Query, Update};
 use mail_server::postgres::schema::{self, INDEX_USERS_EMAIL_LOWER, INDEX_USERS_USERNAME};
 use mail_server::postgres::{pool, Executor};
-use mail_server::users::{create_token, set_user_info};
+use mail_server::users::{create_token, set_user_info, SetUserInfoOutcome, SetUserInfoRejection};
 
 /// One runtime for every test: the process-wide pool keeps connections that
 /// belong to the runtime they were opened on.
@@ -133,6 +133,20 @@ fn a_registered_address_is_named_in_its_reset_link() {
     });
 }
 
+fn unwrap_updated(outcome: SetUserInfoOutcome) -> mail_server::models::SignedUser {
+    match outcome {
+        SetUserInfoOutcome::Updated(user) => user,
+        SetUserInfoOutcome::Rejected(reason) => panic!("expected Updated, got Rejected({reason:?})"),
+    }
+}
+
+fn unwrap_rejected(outcome: SetUserInfoOutcome) -> SetUserInfoRejection {
+    match outcome {
+        SetUserInfoOutcome::Rejected(reason) => reason,
+        SetUserInfoOutcome::Updated(user) => panic!("expected Rejected, got Updated({user:?})"),
+    }
+}
+
 #[test]
 fn completing_a_sign_up_takes_the_chosen_username() {
     with_database(|| async {
@@ -140,7 +154,7 @@ fn completing_a_sign_up_takes_the_chosen_username() {
         let (id, token) = sign_up(&email).await;
         let chosen = unique("chosen");
 
-        let signed = set_user_info(&email, &chosen, "a-first-password", Some(&token)).await.unwrap();
+        let signed = unwrap_updated(set_user_info(&email, &chosen, "a-first-password", Some(&token)).await.unwrap());
 
         assert_eq!(signed.id, id);
         assert_eq!(signed.username, chosen);
@@ -156,7 +170,7 @@ fn a_sign_up_may_keep_its_placeholder_name_if_that_is_the_one_asked_for() {
         let email = format!("{}@elsewhere.example", unique("keeper"));
         let (id, token) = sign_up(&email).await;
         let placeholder = format!("user_{}", &id[..8]);
-        let signed = set_user_info(&email, &placeholder, "a-first-password", Some(&token)).await.unwrap();
+        let signed = unwrap_updated(set_user_info(&email, &placeholder, "a-first-password", Some(&token)).await.unwrap());
         assert_eq!(signed.username, placeholder);
     });
 }
@@ -169,11 +183,84 @@ fn a_name_another_account_has_is_refused_and_the_sign_up_stays_pending() {
         let email = format!("{}@elsewhere.example", unique("late"));
         let (id, token) = sign_up(&email).await;
 
-        let refused = set_user_info(&email, &taken, "a-first-password", Some(&token)).await;
+        let refused = set_user_info(&email, &taken, "a-first-password", Some(&token)).await.unwrap();
 
-        assert!(refused.unwrap_err().to_string().contains("username already exists"));
+        assert_eq!(unwrap_rejected(refused), SetUserInfoRejection::UsernameTaken);
         let row = row_by_email(&email).await.unwrap();
         assert_eq!(row, (format!("user_{}", &id[..8]), true, Some(token)));
+    });
+}
+
+#[test]
+fn set_user_info_rejects_invalid_input_unknown_user_wrong_token_and_expired_token() {
+    with_database(|| async {
+        assert_eq!(
+            unwrap_rejected(set_user_info("", "u", "p", Some("t")).await.unwrap()),
+            SetUserInfoRejection::InvalidInput,
+        );
+        assert_eq!(
+            unwrap_rejected(set_user_info("a@b.co", "", "p", Some("t")).await.unwrap()),
+            SetUserInfoRejection::InvalidInput,
+        );
+        assert_eq!(
+            unwrap_rejected(set_user_info("a@b.co", "u", "", Some("t")).await.unwrap()),
+            SetUserInfoRejection::InvalidInput,
+        );
+
+        let missing = format!("{}@elsewhere.example", unique("nobody"));
+        assert_eq!(
+            unwrap_rejected(set_user_info(&missing, "u", "p", Some("t")).await.unwrap()),
+            SetUserInfoRejection::UnknownUser,
+        );
+
+        let name = unique("mismatch");
+        let email = format!("{name}@elsewhere.example");
+        registered(&name, &email, "real-token").await;
+        assert_eq!(
+            unwrap_rejected(set_user_info(&email, &name, "p", Some("wrong-token")).await.unwrap()),
+            SetUserInfoRejection::TokenMismatch,
+        );
+        assert_eq!(
+            unwrap_rejected(set_user_info(&email, &name, "p", None).await.unwrap()),
+            SetUserInfoRejection::TokenMismatch,
+        );
+
+        let users = schema::table("users");
+        let expired = mail_server::js::iso_from_ms(mail_server::js::now_ms() - 1000);
+
+        let exp_name = unique("expired");
+        let exp_email = format!("{exp_name}@elsewhere.example");
+        registered(&exp_name, &exp_email, "old-token").await;
+        pool()
+            .update(
+                Update::table("users")
+                    .index(INDEX_USERS_EMAIL_LOWER, KeyRange::eq([exp_email.to_lowercase()]))
+                    .filter(users.eq("email", exp_email.as_str()))
+                    .set("expiry", users.val("expiry", expired.as_str())),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            unwrap_rejected(set_user_info(&exp_email, &exp_name, "p", Some("old-token")).await.unwrap()),
+            SetUserInfoRejection::TokenExpired,
+        );
+        assert_eq!(row_by_email(&exp_email).await.unwrap(), (exp_name, false, None));
+
+        let pending_email = format!("{}@elsewhere.example", unique("expired-pending"));
+        let (pending_id, pending_token) = sign_up(&pending_email).await;
+        pool()
+            .update(
+                Update::table("users")
+                    .key(users.key([pending_id.as_str()]))
+                    .set("expiry", users.val("expiry", expired.as_str())),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            unwrap_rejected(set_user_info(&pending_email, "late", "p", Some(&pending_token)).await.unwrap()),
+            SetUserInfoRejection::TokenExpired,
+        );
+        assert_eq!(row_by_email(&pending_email).await, None);
     });
 }
 
@@ -183,7 +270,7 @@ fn a_completed_sign_up_owns_its_own_name_under_the_served_zone() {
         let email = format!("{}@elsewhere.example", unique("owner"));
         let (id, token) = sign_up(&email).await;
         let chosen = unique("owner");
-        set_user_info(&email, &chosen, "a-first-password", Some(&token)).await.unwrap();
+        unwrap_updated(set_user_info(&email, &chosen, "a-first-password", Some(&token)).await.unwrap());
         let owned = mail_server::domains::owned_domain_names(&id).await.unwrap();
         assert_eq!(owned, vec![mail_server::domains::account_domain(&chosen)]);
     });
@@ -211,7 +298,7 @@ fn no_name_is_reserved_any_more() {
         // its own beyond `admin.<zone>`.
         let email = format!("{}@elsewhere.example", unique("grabber"));
         let (_, token) = sign_up(&email).await;
-        let signed = set_user_info(&email, "admin", "a-first-password", Some(&token)).await.unwrap();
+        let signed = unwrap_updated(set_user_info(&email, "admin", "a-first-password", Some(&token)).await.unwrap());
         assert_eq!(signed.username, "admin");
         assert!(!row_by_email(&email).await.unwrap().1);
     });
@@ -223,7 +310,7 @@ fn a_password_reset_keeps_the_stored_username() {
         let name = unique("kept");
         let email = format!("{name}@elsewhere.example");
         registered(&name, &email, "reset-token").await;
-        let signed = set_user_info(&email, "a-new-name", "a-new-password", Some("reset-token")).await.unwrap();
+        let signed = unwrap_updated(set_user_info(&email, "a-new-name", "a-new-password", Some("reset-token")).await.unwrap());
         assert_eq!(signed.username, name);
         assert_eq!(row_by_email(&email).await.unwrap().0, name);
     });

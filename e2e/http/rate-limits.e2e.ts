@@ -2,6 +2,9 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   ADMIN_PASSWORD,
   createUser,
+  giveViewerRole,
+  hours,
+  now,
   rawHttp,
   type ApiClient,
   type ApiResult,
@@ -23,9 +26,11 @@ import {
 
 const LOGIN_LIMITED = { status: "failed", message: "Too many login attempts, try again later" };
 const TOKEN_LIMITED = { status: "failed", message: "Too many token requests, try again later" };
+const SET_INFO_LIMITED = { status: "failed", message: "Too many attempts, try again later" };
 const CLIENT_ERROR_LIMITED = { status: "failed", message: "Too many client error reports, try again later" };
 const MAILGUN_LIMITED = { status: "failed", message: "Too many Mailgun webhook requests, try again later" };
 const INVALID_EMAIL = { status: "failed", message: "Signup failed because email is invalid." };
+const INVALID_LINK = { status: "failed", message: "This link is invalid or has already been used. Request a new one." };
 const SUCCESS = { status: "success" };
 
 /** A client names its own address with X-Forwarded-For. */
@@ -235,7 +240,7 @@ describe("login: five failures per address in fifteen minutes", () => {
     expect((await client.head("/api/users/login")).status).toBe(200);
     expect((await client.delete("/api/users/login")).body).toEqual(SUCCESS);
     expect((await client.request("PUT", "/api/users/login")).status).toBe(404);
-    // The other user routes have their own limits, or none.
+    // The other user routes have their own limits.
     expect((await client.post("/api/users/token", { email: 1 })).body).toEqual(INVALID_EMAIL);
     expect((await client.post("/api/users/set-info", {})).body.message).toBe("email is required and must be a string.");
     expect((await client.post("/api/client-error", {})).body).toEqual(SUCCESS);
@@ -368,6 +373,158 @@ describe("token: three requests per address in fifteen minutes", () => {
     for (let i = 0; i < 3; i++) await token(noisy, i);
     expectLimited(await token(noisy, 4), TOKEN_LIMITED);
     expect((await token(server.client(), 4)).body).toEqual(INVALID_EMAIL);
+  });
+});
+
+describe("set-info: five failures per address in fifteen minutes", () => {
+  const unknown = { email: "nobody-rl@elsewhere.example", username: "x", password: "x", token: "x" };
+  const setInfo = (client: ApiClient, body: unknown) => client.post("/api/users/set-info", body);
+
+  test("the sixth attempt is refused, even with a valid token, and business rejections never alarm", async () => {
+    const victim = await createUser(server, "setinfo-rl-victim");
+    await server.db.update("users", { user_id: victim.id }, { token: "valid-rl-token", expiry: now().add(hours(1)) });
+    const alarmsBefore = server.alarms.alarms.length;
+    const client = server.client();
+    for (let i = 0; i < 5; i++) {
+      const result = await setInfo(client, unknown);
+      expect({ i, status: result.status, body: result.body }).toEqual({ i, status: 200, body: INVALID_LINK });
+    }
+    const refused = await setInfo(client, {
+      email: victim.email,
+      username: victim.username,
+      password: "new-password",
+      token: "valid-rl-token",
+    });
+    expectLimited(refused, SET_INFO_LIMITED);
+    expect(refused.text).toBe('{"status":"failed","message":"Too many attempts, try again later"}');
+    expect(server.alarms.alarms.length).toBe(alarmsBefore);
+    // The valid token was not touched and another address can still use it.
+    const fromOther = await setInfo(server.client(), {
+      email: victim.email,
+      username: victim.username,
+      password: "new-password",
+      token: "valid-rl-token",
+    });
+    expect(fromOther.status).toBe(200);
+    expect(fromOther.body.status).toBe("success");
+  });
+
+  test("shape and domain-readability refusals count against the quota", async () => {
+    const viewer = await createUser(server, "setinfo-rl-viewer");
+    await giveViewerRole(server, viewer.id, "mail.test");
+    try {
+      const client = server.client();
+      expect((await setInfo(client, [])).body).toEqual(INVALID_BODY);
+      expect((await setInfo(client, {})).body.message).toBe("email is required and must be a string.");
+      expect((await setInfo(client, { email: "a@b.co" })).body.message).toBe("username is required and must be a string.");
+      expect((await setInfo(client, { email: "a@b.co", username: "a", password: "p", token: 1 })).body.message).toBe(
+        "token must be a string."
+      );
+      expect(
+        (await setInfo(client, { email: "admin@mail.test", username: "admin", password: "p", token: "t" })).body
+      ).toEqual(INVALID_CREDENTIALS);
+      expectLimited(await setInfo(client, unknown), SET_INFO_LIMITED);
+    } finally {
+      await server.db.remove("domain_roles", { user_id: viewer.id });
+    }
+  });
+
+  test("unexpected 500 faults also count so a caller cannot loop alarms", async () => {
+    const client = server.client();
+    await withDatabaseOffline(server, async () => {
+      for (let i = 0; i < 5; i++) {
+        const result = await setInfo(client, unknown);
+        expect({ i, status: result.status, body: result.body }).toEqual({ i, status: 500, body: INTERNAL_ERROR });
+      }
+      expectLimited(await setInfo(client, unknown), SET_INFO_LIMITED);
+    });
+    expectLimited(await setInfo(client, unknown), SET_INFO_LIMITED);
+  }, 60_000);
+
+  test("a database fault counts against the quota too", async () => {
+    const client = server.client();
+    for (let i = 0; i < 4; i++) await setInfo(client, unknown);
+    await withDatabaseOffline(server, async () => {
+      const fault = await setInfo(client, unknown);
+      expect(fault.status).toBe(500);
+      expect(fault.body).toEqual(INTERNAL_ERROR);
+    });
+    expectLimited(await setInfo(client, unknown), SET_INFO_LIMITED);
+  });
+
+  test("a malformed body does not count", async () => {
+    const client = server.client();
+    for (let i = 0; i < 5; i++) {
+      const result = await client.request("POST", "/api/users/set-info", {
+        body: "[1,",
+        headers: { "Content-Type": "application/json" },
+      });
+      expect(result.status).toBe(400);
+    }
+    expect((await setInfo(client, unknown)).body).toEqual(INVALID_LINK);
+  });
+
+  test("four failures leave room for a success, and a success does not forgive prior failures", async () => {
+    const user = await createUser(server, "setinfo-rl-ok");
+    await server.db.update("users", { user_id: user.id }, { token: "ok-rl-token", expiry: now().add(hours(1)) });
+    const client = server.client();
+    for (let i = 0; i < 4; i++) expect((await setInfo(client, unknown)).body).toEqual(INVALID_LINK);
+
+    const ok = await setInfo(client, {
+      email: user.email,
+      username: user.username,
+      password: "updated-password",
+      token: "ok-rl-token",
+    });
+    expect(ok.status).toBe(200);
+    expect(ok.body.status).toBe("success");
+
+    // One more failure is the fifth at this address; the next is refused.
+    expect((await setInfo(client, unknown)).body).toEqual(INVALID_LINK);
+    expectLimited(await setInfo(client, unknown), SET_INFO_LIMITED, { signedIn: true });
+  });
+
+  test("once limited, the refusal comes before the body is looked at", async () => {
+    const client = server.client();
+    for (let i = 0; i < 5; i++) await setInfo(client, unknown);
+    for (const body of [[], {}, { email: 5 }]) {
+      expectLimited(await setInfo(client, body), SET_INFO_LIMITED);
+    }
+    expectLimited(await client.request("POST", "/api/users/set-info"), SET_INFO_LIMITED);
+    const malformed = await client.request("POST", "/api/users/set-info", {
+      body: "{",
+      headers: { "Content-Type": "application/json" },
+    });
+    expect(malformed.status).toBe(400);
+  });
+
+  test("the limit covers POST below /set-info in any spelling, and nothing else", async () => {
+    const client = server.client();
+    expect((await client.post("/api/users/set-info/extra", {})).status).toBe(404);
+    for (let i = 0; i < 5; i++) await setInfo(client, unknown);
+    for (const path of ["/api/users/set-info/", "/API/Users/Set-Info", "/api/users/set-info/extra"]) {
+      expectLimited(await client.post(path, unknown), SET_INFO_LIMITED);
+    }
+    expect((await client.get("/api/users/set-info")).status).toBe(404);
+    expect((await client.post("/api/users/set-infox", {})).status).toBe(404);
+    // Other routes keep their own limits.
+    expect((await login(client, "alice", alice.password)).body.status).toBe("success");
+    expect((await client.post("/api/users/token", { email: 1 })).body).toEqual(INVALID_EMAIL);
+  });
+
+  test("every address has its own count", async () => {
+    const noisy = server.client();
+    for (let i = 0; i < 5; i++) await setInfo(noisy, unknown);
+    expectLimited(await setInfo(noisy, unknown), SET_INFO_LIMITED);
+    expect((await setInfo(server.client(), unknown)).body).toEqual(INVALID_LINK);
+  });
+
+  test("a signed-in client that gets limited keeps its session", async () => {
+    const client = server.client();
+    expect((await login(client, "alice", alice.password)).body.status).toBe("success");
+    for (let i = 0; i < 5; i++) await setInfo(client, unknown);
+    expectLimited(await setInfo(client, unknown), SET_INFO_LIMITED, { signedIn: true });
+    expect((await client.get("/api/users/login")).body.body.user.username).toBe("alice");
   });
 });
 
