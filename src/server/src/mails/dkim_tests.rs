@@ -170,7 +170,10 @@ fn an_unusable_key_or_selector_is_refused() {
     let short = String::from_utf8(short.private_key_to_pem_pkcs8().unwrap()).unwrap();
     assert_eq!(DkimKey::parse("mail", &short).unwrap_err(), "DKIM_PRIVATE_KEY has 512 bits; mail servers want at least 1024");
     assert!(DkimKey::parse("mail", "not a key").is_err());
-    assert!(DkimKey::parse("mail", "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----").is_err());
+    // PEM armor around a body that is no key at all.
+    let armored = |label: &str| format!("-----BEGIN {label}-----\nAAAA\n-----END {label}-----");
+    assert!(DkimKey::parse("mail", &armored("PRIVATE KEY")).is_err());
+    assert!(DkimKey::parse("mail", &armored("RSA PRIVATE KEY")).is_err());
     for selector in ["", "a b", "-a", "a.", "a..b", "a;b=c"] {
         assert!(DkimKey::parse(selector, key_pem()).is_err(), "{selector:?}");
     }
