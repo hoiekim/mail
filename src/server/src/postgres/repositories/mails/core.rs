@@ -8,8 +8,9 @@
 //! A mail its owner sent to one of their own addresses is one row, on both
 //! sides: sent, in Sent under its `uid_domain`, and filed into INBOX and the
 //! account box of the address under a received-side UID, its `uid_inbox`
-//! ([`InboxFiling`]). A received delivery that merges into a sent row files
-//! it the same way.
+//! ([`InboxFiling`]). Only a send files it: a received delivery that merges
+//! into a sent row never does, since the delivery's sender chose the
+//! Message-ID.
 //!
 //! ```ignore
 //! let saved = save_mail(&SaveMailInput {

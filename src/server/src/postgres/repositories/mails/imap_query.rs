@@ -1179,8 +1179,9 @@ fn mappings_of_mail_where(condition: Expr) -> Query {
 }
 
 /// The rows an EXPUNGE addresses on INBOX or a utility view of the received
-/// lane, with the `uid_domain` the view numbers them by: its `\Deleted`
-/// mails, less those filed somewhere else.
+/// lane, with the UID the view numbers them by (a received mail's
+/// `uid_domain`, a filed sent mail's `uid_inbox`): its `\Deleted` mails,
+/// less those filed somewhere else.
 ///
 /// INBOX shows every received mail, so a copy filed into Trash (`\Deleted` by
 /// being there) or into a user mailbox is listed in INBOX too, and the view's
