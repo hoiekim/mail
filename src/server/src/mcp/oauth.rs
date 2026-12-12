@@ -1,0 +1,799 @@
+//! The connector's OAuth 2.1 authorization server: discovery, dynamic client
+//! registration, the consent page, the token endpoint, and the check of the
+//! bearer token every MCP request carries.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
+use base64::Engine;
+use serde_json::{json, Map, Value};
+
+use super::config::{base_url, is_allowed_redirect_uri, resource};
+use super::page::{render_consent, render_error, ConsentPage};
+use super::token::{
+    client_digest, is_valid_verifier, now, random_id, s256_challenge, Client, Code, Grant, Signer, ACCESS_LIFETIME,
+    CODE_LIFETIME, REFRESH_LIFETIME, TYP_ACCESS, TYP_CLIENT, TYP_CODE, TYP_REFRESH,
+};
+use crate::http::rate_limit::{get_client_ip, login_limiter};
+use crate::http::request::{read_text_body, HttpRequest, Query};
+use crate::http::respond::{json as json_response, redirect, send, Response};
+use crate::http::sso_hooks::is_local_login_allowed;
+use crate::models::SignedUser;
+use crate::postgres::repositories::users::find_user_model_by_id;
+use crate::users::{get_user, UserQuery};
+use crate::verify_password::verify_password;
+use crate::{js, logger};
+
+/// The one scope: reading mail.
+pub const SCOPE: &str = "mail.read";
+
+const NAME: &str = "Mail";
+const DEFAULT_CLIENT_NAME: &str = "An MCP client";
+const MAX_CLIENT_NAME_CHARS: usize = 100;
+const MAX_REDIRECT_URIS: usize = 10;
+const MAX_STATE_LENGTH: usize = 2048;
+/// The largest form the consent page or the token endpoint reads.
+const FORM_LIMIT: usize = 64 * 1024;
+
+const AUTH_METHOD_NONE: &str = "none";
+const AUTH_METHOD_POST: &str = "client_secret_post";
+const AUTH_METHOD_BASIC: &str = "client_secret_basic";
+
+/// A JSON answer no cache may keep: every OAuth response.
+fn oauth_json(body: &Value, status: u16) -> Response {
+    json_response(body, status).with_header("Cache-Control", "no-store")
+}
+
+fn oauth_error(status: u16, error: &str, description: &str) -> Response {
+    oauth_json(&json!({ "error": error, "error_description": description }), status)
+}
+
+pub fn method_not_allowed(allow: &str) -> Response {
+    oauth_error(405, "invalid_request", "Method not allowed.").with_header("Allow", allow)
+}
+
+/// RFC 9728: where the MCP endpoint's tokens come from.
+pub fn protected_resource_metadata() -> Response {
+    let base = base_url();
+    json_response(
+        &json!({
+            "resource": resource(),
+            "authorization_servers": [base],
+            "scopes_supported": [SCOPE],
+            "bearer_methods_supported": ["header"],
+            "resource_name": NAME,
+        }),
+        200,
+    )
+}
+
+/// RFC 8414: the authorization server's endpoints and what they support.
+pub fn authorization_server_metadata() -> Response {
+    let base = base_url();
+    json_response(
+        &json!({
+            "issuer": base,
+            "authorization_endpoint": format!("{base}/oauth/authorize"),
+            "token_endpoint": format!("{base}/oauth/token"),
+            "registration_endpoint": format!("{base}/oauth/register"),
+            "scopes_supported": [SCOPE],
+            "response_types_supported": ["code"],
+            "response_modes_supported": ["query"],
+            "grant_types_supported": ["authorization_code", "refresh_token"],
+            "token_endpoint_auth_methods_supported": [AUTH_METHOD_NONE, AUTH_METHOD_POST, AUTH_METHOD_BASIC],
+            "code_challenge_methods_supported": ["S256"],
+            "authorization_response_iss_parameter_supported": true,
+        }),
+        200,
+    )
+}
+
+/// The strings of a JSON array field, or `Err` when it is present and not one.
+fn string_list(body: &Map<String, Value>, key: &str) -> Result<Option<Vec<String>>, ()> {
+    match body.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(items)) => items.iter().map(|item| item.as_str().map(str::to_string).ok_or(())).collect::<Result<_, _>>().map(Some),
+        Some(_) => Err(()),
+    }
+}
+
+/// A client name fit to show: control characters dropped, trimmed, at most
+/// [`MAX_CLIENT_NAME_CHARS`].
+fn clean_client_name(name: Option<&str>) -> String {
+    let cleaned: String = name.unwrap_or("").chars().filter(|c| !c.is_control()).take(MAX_CLIENT_NAME_CHARS).collect();
+    let cleaned = js::trim(&cleaned);
+    if cleaned.is_empty() {
+        DEFAULT_CLIENT_NAME.to_string()
+    } else {
+        cleaned.to_string()
+    }
+}
+
+/// RFC 7591 dynamic client registration. Nothing is stored: the client id is
+/// the registration, signed.
+pub fn register(req: &HttpRequest) -> Response {
+    let invalid = |description: &str| oauth_error(400, "invalid_client_metadata", description);
+    let Some(body) = req.body_object() else {
+        return invalid("The registration must be a JSON object.");
+    };
+    let Ok(Some(redirect_uris)) = string_list(body, "redirect_uris") else {
+        return oauth_error(400, "invalid_redirect_uri", "redirect_uris must list at least one URI.");
+    };
+    if redirect_uris.is_empty() || redirect_uris.len() > MAX_REDIRECT_URIS {
+        return oauth_error(400, "invalid_redirect_uri", "redirect_uris must list one to ten URIs.");
+    }
+    if let Some(refused) = redirect_uris.iter().find(|uri| !is_allowed_redirect_uri(uri)) {
+        logger::info("MCP client registration refused a redirect URI", json!({ "redirect_uri": js::utf16_truncate(refused, 200) }));
+        return oauth_error(400, "invalid_redirect_uri", "This server does not send authorization codes to that redirect URI.");
+    }
+    let auth = match body.get("token_endpoint_auth_method") {
+        None | Some(Value::Null) => AUTH_METHOD_NONE,
+        Some(Value::String(method)) if [AUTH_METHOD_NONE, AUTH_METHOD_POST, AUTH_METHOD_BASIC].contains(&method.as_str()) => {
+            method.as_str()
+        }
+        Some(_) => return invalid("Unsupported token_endpoint_auth_method."),
+    };
+    match string_list(body, "grant_types") {
+        Ok(None) => {}
+        Ok(Some(grants)) if grants.iter().all(|grant| grant == "authorization_code" || grant == "refresh_token") => {}
+        _ => return invalid("Only the authorization_code and refresh_token grants are supported."),
+    }
+    match string_list(body, "response_types") {
+        Ok(None) => {}
+        Ok(Some(types)) if types.iter().all(|kind| kind == "code") => {}
+        _ => return invalid("Only the code response type is supported."),
+    }
+    let name = match body.get("client_name") {
+        None | Some(Value::Null) => clean_client_name(None),
+        Some(Value::String(name)) => clean_client_name(Some(name)),
+        Some(_) => return invalid("client_name must be a string."),
+    };
+
+    let issued_at = now();
+    let client = Client { typ: TYP_CLIENT.into(), name: name.clone(), redirect_uris: redirect_uris.clone(), auth: auth.into(), iat: issued_at, jti: random_id() };
+    let signer = Signer::current();
+    let client_id = signer.seal(&client);
+    let mut answer = json!({
+        "client_id": client_id,
+        "client_id_issued_at": issued_at,
+        "client_name": name,
+        "redirect_uris": redirect_uris,
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+        "token_endpoint_auth_method": auth,
+        "scope": SCOPE,
+    });
+    if auth != AUTH_METHOD_NONE {
+        answer["client_secret"] = Value::String(signer.client_secret(&client_id));
+        answer["client_secret_expires_at"] = json!(0);
+    }
+    oauth_json(&answer, 201)
+}
+
+/// A validated authorization request.
+#[derive(Debug, Clone, PartialEq)]
+struct AuthorizeRequest {
+    client_id: String,
+    client: Client,
+    redirect_uri: String,
+    state: Option<String>,
+    code_challenge: String,
+}
+
+/// Why an authorization request is refused.
+#[derive(Debug, Clone, PartialEq)]
+enum Refusal {
+    /// The client or its redirect URI is not one to send the browser back
+    /// to: shown on a page of our own.
+    Page(String),
+    /// Sent back to the client (RFC 6749 §4.1.2.1).
+    Redirect { redirect_uri: String, state: Option<String>, error: &'static str, description: &'static str },
+}
+
+/// The parameters an authorization request carries, and the consent form posts back.
+const AUTHORIZE_PARAMS: [&str; 8] =
+    ["response_type", "client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "scope", "resource"];
+
+fn without_trailing_slash(value: &str) -> &str {
+    value.strip_suffix('/').unwrap_or(value)
+}
+
+fn parse_authorize(get: &dyn Fn(&str) -> Option<String>, signer: &Signer) -> Result<AuthorizeRequest, Refusal> {
+    let Some(client_id) = get("client_id").filter(|id| !id.is_empty()) else {
+        return Err(Refusal::Page("The request names no client.".into()));
+    };
+    let Some(client) = signer.open::<Client>(&client_id, TYP_CLIENT) else {
+        return Err(Refusal::Page("This client is not registered here. Remove the connector and add it again.".into()));
+    };
+    let redirect_uri = match get("redirect_uri").filter(|uri| !uri.is_empty()) {
+        Some(uri) => uri,
+        None if client.redirect_uris.len() == 1 => client.redirect_uris[0].clone(),
+        None => return Err(Refusal::Page("The request names no redirect URI.".into())),
+    };
+    if !client.redirect_uris.contains(&redirect_uri) || !is_allowed_redirect_uri(&redirect_uri) {
+        return Err(Refusal::Page("The redirect URI is not one this client registered.".into()));
+    }
+
+    let state = get("state");
+    let refuse = |error, description| {
+        Err(Refusal::Redirect { redirect_uri: redirect_uri.clone(), state: state.clone(), error, description })
+    };
+    if state.as_ref().is_some_and(|state| state.len() > MAX_STATE_LENGTH) {
+        return refuse("invalid_request", "state is too long.");
+    }
+    if get("response_type").as_deref() != Some("code") {
+        return refuse("unsupported_response_type", "Only the code response type is supported.");
+    }
+    let challenge = get("code_challenge").unwrap_or_default();
+    if get("code_challenge_method").as_deref() != Some("S256") || !is_valid_verifier(&challenge) {
+        return refuse("invalid_request", "PKCE with the S256 method is required.");
+    }
+    if let Some(scope) = get("scope") {
+        if !scope.split(' ').all(|requested| requested.is_empty() || requested == SCOPE) {
+            return refuse("invalid_scope", "The only scope is mail.read.");
+        }
+    }
+    if let Some(requested) = get("resource").filter(|resource| !resource.is_empty()) {
+        let ours = resource();
+        if without_trailing_slash(&requested) != ours && without_trailing_slash(&requested) != base_url() {
+            return refuse("invalid_target", "This server issues tokens for its own MCP endpoint only.");
+        }
+    }
+    Ok(AuthorizeRequest { client_id, client, redirect_uri, state, code_challenge: challenge })
+}
+
+/// `redirect_uri` with `pairs` added to its query.
+fn with_query(redirect_uri: &str, pairs: &[(&str, &str)]) -> String {
+    match url::Url::parse(redirect_uri) {
+        Ok(mut url) => {
+            {
+                let mut query = url.query_pairs_mut();
+                for (key, value) in pairs {
+                    query.append_pair(key, value);
+                }
+            }
+            url.to_string()
+        }
+        // Registered URIs were parsed when they were checked; unreachable.
+        Err(_) => redirect_uri.to_string(),
+    }
+}
+
+fn redirect_to(location: &str) -> Response {
+    redirect(location, &[])
+}
+
+fn refusal_response(refusal: Refusal) -> Response {
+    match refusal {
+        Refusal::Page(message) => html(render_error(&message), 400, None),
+        Refusal::Redirect { redirect_uri, state, error, description } => {
+            let iss = base_url();
+            let mut pairs = vec![("error", error), ("error_description", description)];
+            if let Some(state) = &state {
+                pairs.push(("state", state));
+            }
+            pairs.push(("iss", &iss));
+            redirect_to(&with_query(&redirect_uri, &pairs))
+        }
+    }
+}
+
+/// The origin of a redirect URI, which the consent page's form may navigate to.
+fn origin_of(uri: &str) -> Option<String> {
+    let origin = url::Url::parse(uri).ok()?.origin();
+    origin.is_tuple().then(|| origin.ascii_serialization())
+}
+
+/// An HTML page. With `redirect_uri`, its policy lets the form's answer
+/// redirect there: `form-action` governs where a submitted form may end up,
+/// redirects included, and the app's own policy allows only itself.
+fn html(body: String, status: u16, redirect_uri: Option<&str>) -> Response {
+    let mut response = send(body, status, "text/html; charset=utf-8");
+    response.set_header("Cache-Control", "no-store");
+    let form_action = match redirect_uri.and_then(origin_of) {
+        Some(origin) => format!("'self' {origin}"),
+        None => "'self'".to_string(),
+    };
+    response.set_header("Content-Security-Policy", crate::http::content_security_policy(&form_action));
+    response
+}
+
+fn consent_response(req: &HttpRequest, request: &AuthorizeRequest, params: &[(&str, String)], error: Option<&str>, status: u16) -> Response {
+    let signed_in_as = req.session.user.as_ref().map(|user| user.username.clone());
+    let redirect_host = url::Url::parse(&request.redirect_uri)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_string))
+        .unwrap_or_default();
+    // Single sign-on comes back to this same request.
+    let sso_url = crate::sso::get_sso().map(|_| {
+        let query: Vec<String> = params.iter().map(|(k, v)| format!("{k}={}", js::encode_uri_component(v))).collect();
+        let return_to = format!("/oauth/authorize?{}", query.join("&"));
+        format!("/api/auth/login?returnTo={}", js::encode_uri_component(&return_to))
+    });
+    let page = ConsentPage {
+        params,
+        client_name: &request.client.name,
+        redirect_host: &redirect_host,
+        signed_in_as: signed_in_as.as_deref(),
+        password_form: is_local_login_allowed(),
+        sso_url,
+        error,
+    };
+    html(render_consent(&page), status, Some(&request.redirect_uri))
+}
+
+fn carried_params(get: &dyn Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
+    AUTHORIZE_PARAMS.iter().filter_map(|name| get(name).map(|value| (*name, value))).collect()
+}
+
+/// `GET /oauth/authorize`: the consent page.
+///
+/// The session cookie is `SameSite=Strict`, so when the client opens this
+/// page from another site the browser leaves the cookie off and the page
+/// cannot tell who is signed in. Its form posts back to this origin, and that
+/// request does carry the cookie.
+pub async fn authorize_page(req: &mut HttpRequest) -> anyhow::Result<Response> {
+    let query = req.query.clone();
+    let get = |name: &str| query.get(name).and_then(|value| value.as_str()).map(str::to_string);
+    let request = match parse_authorize(&get, &Signer::current()) {
+        Ok(request) => request,
+        Err(refusal) => return Ok(refusal_response(refusal)),
+    };
+    let params = carried_params(&get);
+    Ok(consent_response(req, &request, &params, None, 200))
+}
+
+fn is_form(req: &HttpRequest) -> bool {
+    req.header("content-type")
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/x-www-form-urlencoded"))
+}
+
+async fn read_form(req: &mut HttpRequest) -> Result<Query, Response> {
+    if !is_form(req) {
+        return Err(oauth_error(415, "invalid_request", "Expected a form body."));
+    }
+    match read_text_body(req, FORM_LIMIT).await {
+        Ok(text) => Ok(Query::parse(&text)),
+        Err(error) => Err(oauth_error(error.status, "invalid_request", &error.message)),
+    }
+}
+
+/// The account a consent form's username and password sign in, counted
+/// against the same limits as the app's password sign-in.
+enum PasswordSignIn {
+    User(SignedUser),
+    Refused(&'static str),
+    Limited,
+}
+
+async fn sign_in_with_password(req: &mut HttpRequest, username: &str, password: &str) -> anyhow::Result<PasswordSignIn> {
+    let account = js::trim(username).to_lowercase();
+    // The limiter reads the attempted identity from the body.
+    req.body = json!({ "username": username });
+    if login_limiter().check(req).is_some() {
+        return Ok(PasswordSignIn::Limited);
+    }
+    let ip = get_client_ip(req);
+    let user = get_user(&UserQuery::username(username)).await?;
+    let signed = user.as_ref().and_then(|user| user.get_signed());
+    let stored_hash = user.as_ref().and_then(|user| user.password.clone());
+    let matches = verify_password(Some(password), stored_hash.as_deref()).await;
+    match signed.filter(|_| matches) {
+        Some(user) => {
+            login_limiter().reset(&ip, Some(&account));
+            Ok(PasswordSignIn::User(user))
+        }
+        None => {
+            login_limiter().record_failure(&ip, Some(&account));
+            Ok(PasswordSignIn::Refused("Invalid credentials."))
+        }
+    }
+}
+
+/// `POST /oauth/authorize`: the consent page's answer.
+pub async fn authorize_decision(req: &mut HttpRequest) -> anyhow::Result<Response> {
+    // Only the consent page itself posts here. The session cookie is
+    // SameSite=Strict, so another site's form could not act as the user
+    // anyway; this refuses it before anything is read.
+    if req.header("sec-fetch-site").is_some_and(|site| site != "same-origin") {
+        return Ok(html(render_error("The request did not come from this site's consent page."), 403, None));
+    }
+    let form = match read_form(req).await {
+        Ok(form) => form,
+        Err(refused) => return Ok(refused),
+    };
+    let get = |name: &str| form.get(name).and_then(|value| value.as_str()).map(str::to_string);
+    let signer = Signer::current();
+    let request = match parse_authorize(&get, &signer) {
+        Ok(request) => request,
+        Err(refusal) => return Ok(refusal_response(refusal)),
+    };
+    let params = carried_params(&get);
+
+    match get("decision").as_deref() {
+        Some("allow") => {}
+        Some("deny") => {
+            return Ok(refusal_response(Refusal::Redirect {
+                redirect_uri: request.redirect_uri,
+                state: request.state,
+                error: "access_denied",
+                description: "The user did not allow access.",
+            }))
+        }
+        _ => return Ok(html(render_error("The form was not answered."), 400, None)),
+    }
+
+    let username = get("username").filter(|value| !js::trim(value).is_empty());
+    let password = get("password").filter(|value| !value.is_empty());
+    let user = match (username, password) {
+        (Some(username), Some(password)) if is_local_login_allowed() => {
+            match sign_in_with_password(req, &username, &password).await? {
+                PasswordSignIn::User(user) => user,
+                PasswordSignIn::Refused(message) => return Ok(consent_response(req, &request, &params, Some(message), 401)),
+                PasswordSignIn::Limited => {
+                    return Ok(consent_response(req, &request, &params, Some("Too many sign-in attempts. Try again later."), 429))
+                }
+            }
+        }
+        _ => match req.session.user.clone() {
+            Some(user) => user,
+            None => {
+                let message = if is_local_login_allowed() {
+                    "Sign in to continue: enter your username and password."
+                } else {
+                    "Sign in to continue."
+                };
+                return Ok(consent_response(req, &request, &params, Some(message), 401));
+            }
+        },
+    };
+
+    let code = signer.seal(&Code {
+        typ: TYP_CODE.into(),
+        sub: user.id.clone(),
+        pv: user.password_version.unwrap_or(1),
+        cid: client_digest(&request.client_id),
+        redirect_uri: request.redirect_uri.clone(),
+        challenge: request.code_challenge.clone(),
+        scope: SCOPE.into(),
+        exp: now() + CODE_LIFETIME,
+        jti: random_id(),
+    });
+    logger::info("MCP connector authorized", json!({ "user_id": user.id, "client": request.client.name }));
+    let iss = base_url();
+    let mut pairs = vec![("code", code.as_str())];
+    if let Some(state) = &request.state {
+        pairs.push(("state", state));
+    }
+    pairs.push(("iss", &iss));
+    Ok(redirect_to(&with_query(&request.redirect_uri, &pairs)))
+}
+
+/// Codes already redeemed, until they expire: a code is good once. Kept in
+/// memory, so it holds per server process; a replayed code still needs its
+/// PKCE verifier.
+fn redeemed_codes() -> &'static Mutex<HashMap<String, i64>> {
+    static CODES: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
+    CODES.get_or_init(Default::default)
+}
+
+/// Marks a code redeemed; `false` when it already was.
+fn redeem(code: &Code) -> bool {
+    let mut codes = redeemed_codes().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let now = now();
+    codes.retain(|_, exp| *exp > now);
+    codes.insert(code.jti.clone(), code.exp).is_none()
+}
+
+/// The credentials a token request presents: `Authorization: Basic`, or the form's fields.
+fn client_credentials(req: &HttpRequest, form: &Query) -> Result<(Option<String>, Option<String>, bool), ()> {
+    let field = |name: &str| form.get(name).and_then(|value| value.as_str()).map(str::to_string);
+    let basic = req.header("authorization").and_then(|value| {
+        let (scheme, rest) = value.split_once(' ')?;
+        scheme.eq_ignore_ascii_case("basic").then(|| rest.trim().to_string())
+    });
+    let Some(basic) = basic else {
+        return Ok((field("client_id"), field("client_secret"), false));
+    };
+    let decoded = base64::engine::general_purpose::STANDARD.decode(basic).map_err(|_| ())?;
+    let decoded = String::from_utf8(decoded).map_err(|_| ())?;
+    let (id, secret) = decoded.split_once(':').ok_or(())?;
+    // RFC 6749 §2.3.1: both are form-encoded before they are joined.
+    let decode = |value: &str| url::form_urlencoded::parse(format!("v={value}").as_bytes()).next().map(|(_, v)| v.into_owned());
+    Ok((decode(id), decode(secret), true))
+}
+
+fn invalid_client(basic: bool) -> Response {
+    let response = oauth_error(401, "invalid_client", "Client authentication failed.");
+    if basic {
+        response.with_header("WWW-Authenticate", "Basic realm=\"Mail\"")
+    } else {
+        response
+    }
+}
+
+/// The account a grant was issued for, while the grant still holds: the
+/// account exists and its credential generation is not newer than the one
+/// the grant was issued against.
+async fn current_user(sub: &str, pv: i64) -> anyhow::Result<Option<SignedUser>> {
+    let Some(row) = find_user_model_by_id(sub).await? else {
+        return Ok(None);
+    };
+    if row.password_version.unwrap_or(1) > pv {
+        return Ok(None);
+    }
+    Ok(Some(SignedUser {
+        id: row.user_id,
+        email: row.email.unwrap_or_default(),
+        username: row.username,
+        token: None,
+        expiry: None,
+        password_version: Some(pv),
+    }))
+}
+
+fn issue_tokens(signer: &Signer, sub: &str, pv: i64, cid: &str) -> Response {
+    let grant = |typ: &str, lifetime: i64| Grant {
+        typ: typ.into(),
+        sub: sub.into(),
+        pv,
+        cid: cid.into(),
+        aud: resource(),
+        scope: SCOPE.into(),
+        exp: now() + lifetime,
+    };
+    oauth_json(
+        &json!({
+            "access_token": signer.seal(&grant(TYP_ACCESS, ACCESS_LIFETIME)),
+            "token_type": "Bearer",
+            "expires_in": ACCESS_LIFETIME,
+            "refresh_token": signer.seal(&grant(TYP_REFRESH, REFRESH_LIFETIME)),
+            "scope": SCOPE,
+        }),
+        200,
+    )
+}
+
+/// `POST /oauth/token`: redeems a code, or a refresh token, for tokens.
+pub async fn token(req: &mut HttpRequest) -> anyhow::Result<Response> {
+    let form = match read_form(req).await {
+        Ok(form) => form,
+        Err(refused) => return Ok(refused),
+    };
+    let field = |name: &str| form.get(name).and_then(|value| value.as_str()).map(str::to_string);
+    let Ok((client_id, client_secret, basic)) = client_credentials(req, &form) else {
+        return Ok(invalid_client(true));
+    };
+    let signer = Signer::current();
+    let Some(client_id) = client_id else {
+        return Ok(invalid_client(basic));
+    };
+    let Some(client) = signer.open::<Client>(&client_id, TYP_CLIENT) else {
+        return Ok(invalid_client(basic));
+    };
+    if client.auth != AUTH_METHOD_NONE && !client_secret.is_some_and(|secret| signer.is_client_secret(&client_id, &secret)) {
+        return Ok(invalid_client(basic));
+    }
+    let cid = client_digest(&client_id);
+    let invalid_grant = |description: &str| oauth_error(400, "invalid_grant", description);
+
+    match field("grant_type").as_deref() {
+        Some("authorization_code") => {
+            let Some(code) = field("code").and_then(|code| signer.open::<Code>(&code, TYP_CODE)) else {
+                return Ok(invalid_grant("The code is not valid or has expired."));
+            };
+            if code.cid != cid {
+                return Ok(invalid_grant("The code was issued to another client."));
+            }
+            if field("redirect_uri").is_some_and(|uri| uri != code.redirect_uri) {
+                return Ok(invalid_grant("redirect_uri does not match the authorization request."));
+            }
+            let verifier = field("code_verifier").unwrap_or_default();
+            if !is_valid_verifier(&verifier) || s256_challenge(&verifier) != code.challenge {
+                return Ok(invalid_grant("The PKCE code verifier does not match."));
+            }
+            if !redeem(&code) {
+                return Ok(invalid_grant("The code has already been used."));
+            }
+            if current_user(&code.sub, code.pv).await?.is_none() {
+                return Ok(invalid_grant("The account is no longer available."));
+            }
+            Ok(issue_tokens(&signer, &code.sub, code.pv, &cid))
+        }
+        Some("refresh_token") => {
+            let Some(refresh) = field("refresh_token").and_then(|token| signer.open::<Grant>(&token, TYP_REFRESH)) else {
+                return Ok(invalid_grant("The refresh token is not valid or has expired."));
+            };
+            if refresh.cid != cid {
+                return Ok(invalid_grant("The refresh token was issued to another client."));
+            }
+            if refresh.aud != resource() || current_user(&refresh.sub, refresh.pv).await?.is_none() {
+                return Ok(invalid_grant("The grant has been revoked."));
+            }
+            Ok(issue_tokens(&signer, &refresh.sub, refresh.pv, &cid))
+        }
+        Some(_) => Ok(oauth_error(400, "unsupported_grant_type", "Only authorization_code and refresh_token are supported.")),
+        None => Ok(oauth_error(400, "invalid_request", "grant_type is required.")),
+    }
+}
+
+/// What a request's bearer token proves.
+pub enum Bearer {
+    /// No `Authorization: Bearer` header.
+    Missing,
+    /// A token that is not one of ours, has expired, or whose grant was revoked.
+    Invalid,
+    User(SignedUser),
+}
+
+/// Checks the access token an MCP request carries.
+pub async fn authenticate(req: &HttpRequest) -> anyhow::Result<Bearer> {
+    let token = req.header("authorization").and_then(|value| {
+        let (scheme, rest) = value.split_once(' ')?;
+        scheme.eq_ignore_ascii_case("bearer").then(|| rest.trim().to_string())
+    });
+    let Some(token) = token else {
+        return Ok(Bearer::Missing);
+    };
+    let Some(grant) = Signer::current().open::<Grant>(&token, TYP_ACCESS) else {
+        return Ok(Bearer::Invalid);
+    };
+    if grant.aud != resource() {
+        return Ok(Bearer::Invalid);
+    }
+    Ok(match current_user(&grant.sub, grant.pv).await? {
+        Some(user) => Bearer::User(user),
+        None => Bearer::Invalid,
+    })
+}
+
+/// The `WWW-Authenticate` challenge that sends a client to discovery.
+pub fn bearer_challenge(invalid: bool) -> String {
+    let mut challenge = format!(
+        "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource\", scope=\"{SCOPE}\"",
+        base_url()
+    );
+    if invalid {
+        challenge.push_str(", error=\"invalid_token\"");
+    }
+    challenge
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SECRET: &str = "TEST_SECRET_DO_NOT_USE";
+    const CALLBACK: &str = "https://claude.ai/api/mcp/auth_callback";
+    const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+
+    fn client_id(signer: &Signer, redirect_uris: &[&str]) -> String {
+        signer.seal(&Client {
+            typ: TYP_CLIENT.into(),
+            name: "Claude".into(),
+            redirect_uris: redirect_uris.iter().map(|uri| uri.to_string()).collect(),
+            auth: AUTH_METHOD_NONE.into(),
+            iat: 0,
+            jti: random_id(),
+        })
+    }
+
+    fn params(signer: &Signer) -> HashMap<&'static str, String> {
+        HashMap::from([
+            ("response_type", "code".to_string()),
+            ("client_id", client_id(signer, &[CALLBACK])),
+            ("redirect_uri", CALLBACK.to_string()),
+            ("state", "xyz".to_string()),
+            ("code_challenge", CHALLENGE.to_string()),
+            ("code_challenge_method", "S256".to_string()),
+            ("scope", SCOPE.to_string()),
+        ])
+    }
+
+    fn parse(params: &HashMap<&'static str, String>, signer: &Signer) -> Result<AuthorizeRequest, Refusal> {
+        parse_authorize(&|name| params.get(name).cloned(), signer)
+    }
+
+    fn redirect_error(result: Result<AuthorizeRequest, Refusal>) -> &'static str {
+        match result {
+            Err(Refusal::Redirect { error, .. }) => error,
+            other => panic!("expected a redirect, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_complete_request_is_accepted() {
+        let signer = Signer::from_secret(SECRET);
+        let request = parse(&params(&signer), &signer).unwrap();
+        assert_eq!(request.redirect_uri, CALLBACK);
+        assert_eq!(request.state.as_deref(), Some("xyz"));
+        assert_eq!(request.code_challenge, CHALLENGE);
+    }
+
+    #[test]
+    fn an_unknown_client_or_redirect_uri_is_never_redirected_to() {
+        let signer = Signer::from_secret(SECRET);
+        let mut forged = params(&signer);
+        forged.insert("client_id", client_id(&Signer::from_secret("OTHER_TEST_SECRET"), &[CALLBACK]));
+        assert!(matches!(parse(&forged, &signer), Err(Refusal::Page(_))));
+
+        let mut elsewhere = params(&signer);
+        elsewhere.insert("redirect_uri", "https://claude.com/api/mcp/auth_callback".into());
+        assert!(matches!(parse(&elsewhere, &signer), Err(Refusal::Page(_))));
+
+        // A client registered with a URI the configuration no longer allows.
+        let mut stale = params(&signer);
+        stale.insert("client_id", client_id(&signer, &["https://evil.example/cb"]));
+        stale.insert("redirect_uri", "https://evil.example/cb".into());
+        assert!(matches!(parse(&stale, &signer), Err(Refusal::Page(_))));
+    }
+
+    #[test]
+    fn pkce_s256_is_required() {
+        let signer = Signer::from_secret(SECRET);
+        let mut plain = params(&signer);
+        plain.insert("code_challenge_method", "plain".into());
+        assert_eq!(redirect_error(parse(&plain, &signer)), "invalid_request");
+        let mut missing = params(&signer);
+        missing.remove("code_challenge");
+        assert_eq!(redirect_error(parse(&missing, &signer)), "invalid_request");
+    }
+
+    #[test]
+    fn other_response_types_scopes_and_resources_are_refused() {
+        let signer = Signer::from_secret(SECRET);
+        let mut token = params(&signer);
+        token.insert("response_type", "token".into());
+        assert_eq!(redirect_error(parse(&token, &signer)), "unsupported_response_type");
+        let mut scope = params(&signer);
+        scope.insert("scope", "mail.read mail.send".into());
+        assert_eq!(redirect_error(parse(&scope, &signer)), "invalid_scope");
+        let mut resource = params(&signer);
+        resource.insert("resource", "https://elsewhere.example/mcp".into());
+        assert_eq!(redirect_error(parse(&resource, &signer)), "invalid_target");
+    }
+
+    #[test]
+    fn the_only_registered_redirect_uri_is_the_default() {
+        let signer = Signer::from_secret(SECRET);
+        let mut implied = params(&signer);
+        implied.remove("redirect_uri");
+        assert_eq!(parse(&implied, &signer).unwrap().redirect_uri, CALLBACK);
+    }
+
+    #[test]
+    fn redirects_keep_the_client_query() {
+        assert_eq!(
+            with_query("http://localhost:3000/cb?a=1", &[("code", "c d"), ("state", "s")]),
+            "http://localhost:3000/cb?a=1&code=c+d&state=s"
+        );
+        assert_eq!(origin_of("http://localhost:3000/cb").as_deref(), Some("http://localhost:3000"));
+        assert_eq!(origin_of(CALLBACK).as_deref(), Some("https://claude.ai"));
+    }
+
+    #[test]
+    fn a_code_is_redeemed_once() {
+        let code = Code {
+            typ: TYP_CODE.into(),
+            sub: "u".into(),
+            pv: 1,
+            cid: "c".into(),
+            redirect_uri: CALLBACK.into(),
+            challenge: CHALLENGE.into(),
+            scope: SCOPE.into(),
+            exp: now() + 60,
+            jti: random_id(),
+        };
+        assert!(redeem(&code));
+        assert!(!redeem(&code));
+    }
+
+    #[test]
+    fn client_names_are_cleaned() {
+        assert_eq!(clean_client_name(Some("  Claude\u{0}\n ")), "Claude");
+        assert_eq!(clean_client_name(Some("   ")), DEFAULT_CLIENT_NAME);
+        assert_eq!(clean_client_name(None), DEFAULT_CLIENT_NAME);
+        assert_eq!(clean_client_name(Some(&"x".repeat(500))).chars().count(), MAX_CLIENT_NAME_CHARS);
+    }
+}
