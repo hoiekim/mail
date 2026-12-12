@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use tokio::sync::{Mutex, MutexGuard};
 
+use mail_server::alarm::startup_failure;
 use mail_server::smtp::listeners::{MAX_MESSAGE_BYTES, SMTP_CLOSE_TIMEOUT_MS, SMTP_MAX_CLIENTS};
 use mail_server::smtp::{
     close_smtp_servers, evict_smtp_connections, initialize_smtp, SharedSmtpHandler, SmtpAddress, SmtpAuthRequest,
@@ -317,9 +318,11 @@ async fn does_not_start_with_a_certificate_it_cannot_use() {
 async fn reports_a_port_it_cannot_listen_on() {
     let _environment = Environment::new().await;
     let taken = tokio::net::TcpListener::bind(("0.0.0.0", 0)).await.unwrap();
-    std::env::set_var("SMTP_PORT", taken.local_addr().unwrap().port().to_string());
+    let port = taken.local_addr().unwrap().port();
+    std::env::set_var("SMTP_PORT", port.to_string());
     let error = initialize(false).await.err().expect("a taken port stops the start");
-    assert!(error.to_string().contains("could not listen on port"), "{error}");
+    let (line, _) = startup_failure(&error);
+    assert!(line.contains(&format!("could not listen on port {port}: Address already in use")), "{line}");
 
     std::env::set_var("SMTP_PORT", "not a port");
     let error = initialize(false).await.err().expect("a port that is not a number stops the start");

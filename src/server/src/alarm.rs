@@ -472,6 +472,18 @@ pub fn install_panic_alarm() {
     }));
 }
 
+/// What a start that failed with `error` reports: the line printed on stderr
+/// and the "Startup Failed" alarm. Both name every cause, since the outermost
+/// context alone ("IMAP could not listen on port 993") leaves out why
+/// ("Address already in use").
+pub fn startup_failure(error: &anyhow::Error) -> (String, Alarm) {
+    let message = format!("{error:#}");
+    let trace = format!("{error:?}");
+    let description = format!("**Message:** {message}\n```\n{trace}\n```");
+    let alarm = Alarm::error("startup.failed", "Startup Failed", description).detail(trace);
+    (format!("Fatal error during startup: {message}"), alarm)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
@@ -540,6 +552,23 @@ mod tests {
         assert_eq!(event["severity"], "error");
         assert_eq!(event["detail"], "d".repeat(3999));
         assert_eq!(event["fields"]["list"], "f".repeat(500));
+    }
+
+    #[test]
+    fn a_failed_start_names_every_cause_in_its_line_and_its_alarm() {
+        let cause = std::io::Error::new(std::io::ErrorKind::AddrInUse, "Address already in use");
+        let error = anyhow::Error::new(cause).context("IMAP could not listen on port 143");
+        let (line, alarm) = startup_failure(&error);
+        assert_eq!(line, "Fatal error during startup: IMAP could not listen on port 143: Address already in use");
+        let description = String::from_utf16(&alarm.description).unwrap();
+        assert!(
+            description.starts_with("**Message:** IMAP could not listen on port 143: Address already in use\n"),
+            "{description}"
+        );
+        let event: Value = serde_json::from_str(&alarm.event_body("id-1")).unwrap();
+        assert_eq!(event["kind"], "startup.failed");
+        assert_eq!(event["title"], "Startup Failed");
+        assert!(event["detail"].as_str().unwrap().contains("Caused by:"), "{event}");
     }
 
     #[test]

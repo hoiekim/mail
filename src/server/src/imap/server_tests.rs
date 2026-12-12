@@ -257,6 +257,15 @@ mod index_parsers {
 }
 
 #[tokio::test]
+async fn a_taken_port_stops_the_start_naming_why() {
+    let taken = crate::net::bind_all(0).await.unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let error = listen(port, None).await.err().expect("a taken port stops the start");
+    let (line, _) = crate::alarm::startup_failure(&error);
+    assert!(line.contains(&format!("IMAP could not listen on port {port}: Address already in use")), "{line}");
+}
+
+#[tokio::test]
 async fn greets_and_serves_a_connection() {
     let _exclusive = test_support::exclusive().await;
     let (servers, port) = serve(false).await;

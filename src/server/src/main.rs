@@ -5,7 +5,7 @@ use std::time::Duration;
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-use mail_server::alarm::{Alarm, MONITOR_PUSH_LIMIT};
+use mail_server::alarm::{startup_failure, MONITOR_PUSH_LIMIT};
 use mail_server::postgres::initialize::{initialize_database, initialize_domains};
 use mail_server::postgres::pool;
 use mail_server::{http, push, smtp};
@@ -91,10 +91,8 @@ fn serve() {
         match start().await {
             Ok(()) => 0,
             Err(error) => {
-                eprintln!("Fatal error during startup: {error}");
-                let trace = format!("{error:?}");
-                let description = format!("**Message:** {error}\n```\n{trace}\n```");
-                let alarm = Alarm::error("startup.failed", "Startup Failed", description).detail(trace);
+                let (line, alarm) = startup_failure(&error);
+                eprintln!("{line}");
                 let _ = tokio::time::timeout(CRASH_ALARM_TIMEOUT, alarm.send()).await;
                 1
             }

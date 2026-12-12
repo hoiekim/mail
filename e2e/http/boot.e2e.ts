@@ -4,6 +4,7 @@ import {
   ADMIN_PASSWORD,
   bootExpectingExit,
   createUser,
+  isPortClash,
   oneOf,
   seedAdmin,
   type ApiClient,
@@ -393,6 +394,26 @@ describe("stopping and starting", () => {
       await new Promise((resolve) => blocker.close(resolve));
     }
   }, BOOT_TIMEOUT);
+
+  for (const variable of ["SMTP_PORT", "IMAP_PORT"]) {
+    test(`a taken ${variable} stops the start with a line naming why, which the harness retries on`, async () => {
+      const blocker = net.createServer();
+      const port = await new Promise<number>((resolve) => {
+        blocker.listen(0, "0.0.0.0", () => resolve((blocker.address() as net.AddressInfo).port));
+      });
+      try {
+        const { exitCode, logs } = await bootExpectingExit({ env: { [variable]: String(port) } });
+        const fatal = logs.split("\n").find((line) => line.startsWith("Fatal error during startup:")) ?? "";
+        expect({ exitCode, fatal }).toEqual({
+          exitCode: 1,
+          fatal: expect.stringContaining(`could not listen on port ${port}: Address already in use`),
+        });
+        expect(isPortClash(fatal)).toBe(true);
+      } finally {
+        await new Promise((resolve) => blocker.close(resolve));
+      }
+    }, BOOT_TIMEOUT);
+  }
 
   test("the rate limits do not survive a restart", async () => {
     await withServer({}, async (server) => {
