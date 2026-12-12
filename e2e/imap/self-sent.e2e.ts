@@ -10,9 +10,10 @@ import {
   addr,
   createUser,
   deliverMail,
+  giveDomains,
+  giveViewerRole,
   insertMail,
   rfc822,
-  SERVER_BINARY,
   type TestServer,
   type TestUser,
 } from "../harness";
@@ -360,92 +361,79 @@ describe("a mail sent to oneself", () => {
       [mailgunId, false, 0],
       [`<${mailgunId}@${box.domain}>`, true, 0],
     ]);
-  });
-});
-
-describe("mail sent to oneself before sends filed it", () => {
-  // A server of its own: the test takes `uid_inbox` away, which would unfile
-  // the mail the other tests sent, and counts what the command files. The
-  // helpers above read `server`, so it stands in for the shared one here.
-  let shared: TestServer;
-  beforeAll(async () => {
-    shared = server;
-    server = await startImapServer();
-  }, 90_000);
-  afterAll(async () => {
-    await server?.stop();
-    server = shared;
-  });
-
-  /** `mail-server file-sent-to-self` against `server`'s database. */
-  const fileSentToSelf = async () => {
-    const child = Bun.spawn([SERVER_BINARY, "file-sent-to-self"], {
-      env: { ...server.env, LOG_LEVEL: "error" },
-      stdout: "pipe",
-      stderr: "pipe",
+    // Nor is one naming the stored id itself, which the friend can work out:
+    // it merges into the sent row and leaves it out of INBOX, so nothing in
+    // INBOX can take the Sent record away.
+    const stored = await deliverMail(server, {
+      from: "friend@remote.example",
+      to: [box.hello],
+      data: rfc822({ from: "friend@remote.example", to: box.hello, subject: "Stored id", text: "x", messageId: `<${mailgunId}@${box.domain}>` }),
     });
-    const [stdout, stderr, exitCode] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]);
-    return { exitCode, stdout, stderr };
-  };
-
-  test("is filed into INBOX and its account box by `mail-server file-sent-to-self`, once", async () => {
-    const box = await account();
-    await deliver(server, { to: box.hello, subject: "From outside" });
-    await server.kill();
-    // An older deployment: no `uid_inbox`, nor the indexes on it, and a mail
-    // sent to oneself stored as Sent alone.
-    await server.db.client.dropIndex("mails", "mails_user_inbox_uid");
-    await server.db.client.dropIndex("mails", "mails_user_inbox_modseq");
-    await server.db.client.dropColumn("mails", "uid_inbox");
-    const old = await insertMail(server, box.user.id, {
-      message_id: `<<old-note@${server.domain}>@${box.domain}>`,
-      subject: "Old note",
-      from: [addr(box.me)],
-      to: [addr(box.hello)],
-      envelope_from: [{ address: box.me }],
-      sent: true,
-      read: true,
-      uid_domain: 1,
-    });
-    await server.db.insert("mail_mailbox_uid", {
-      user_id: box.user.id,
-      mailbox: "Sent Messages/accounts/me",
-      mail_id: old.mail_id,
-      uid: 1,
-    });
-    // Upgrading adds the column and leaves the old mail in Sent alone.
-    await server.restart();
-    const before = await session(box);
-    expect(await listing(before, "INBOX")).toEqual(["* 1 FETCH (UID 1 FLAGS ())"]);
-    before.close();
-    expect(await fileSentToSelf()).toEqual({
-      exitCode: 0,
-      stdout: "filed 1 mail(s) sent to oneself into INBOX\n",
-      stderr: "",
-    });
-    const [row] = await server.db.pick("mails", ["uid_inbox"], { mail_id: old.mail_id });
-    expect(row).toEqual({ uid_inbox: 2 });
+    expect(stored.accepted).toBe(true);
+    const [sent] = await server.db.pick("mails", ["sent", "uid_inbox"], { user_id: box.user.id, message_id: `<${mailgunId}@${box.domain}>` });
+    expect(sent).toEqual({ sent: true, uid_inbox: 0 });
     const imap = await session(box);
-    expect(await listing(imap, "INBOX")).toEqual(["* 1 FETCH (UID 1 FLAGS ())", "* 2 FETCH (UID 2 FLAGS (\\Seen))"]);
-    expect(await listing(imap, "INBOX/accounts/hello")).toEqual([
-      "* 1 FETCH (UID 1 FLAGS ())",
-      "* 2 FETCH (UID 2 FLAGS (\\Seen))",
-    ]);
+    // INBOX holds the posing mail alone, received as a mail of its own.
+    expect(await listing(imap, "INBOX")).toEqual(["* 1 FETCH (UID 1 FLAGS ())"]);
+    expect(await messages(imap, "INBOX/accounts/hello")).toBe(1);
+    expect(await messages(imap, "Sent Messages")).toBe(1);
+    imap.close();
+  });
+
+  test("sent with only Bcc to one's own address, it is filed under that address", async () => {
+    const box = await account();
+    await sendOverHttp(server, box.user, {
+      sender: "me",
+      to: "client@remote.example",
+      bcc: box.hello,
+      subject: "Bcc to self",
+      html: "<p>x</p>",
+    });
+    const imap = await session(box);
+    expect(await listing(imap, "INBOX")).toEqual(["* 1 FETCH (UID 1 FLAGS (\\Seen))"]);
+    expect(await listing(imap, "INBOX/accounts/hello")).toEqual(["* 1 FETCH (UID 1 FLAGS (\\Seen))"]);
     expect(await listing(imap, "Sent Messages")).toEqual(["* 1 FETCH (UID 1 FLAGS (\\Seen))"]);
     imap.close();
-    // A second run files nothing again.
-    expect(await fileSentToSelf()).toEqual({
-      exitCode: 0,
-      stdout: "filed 0 mail(s) sent to oneself into INBOX\n",
-      stderr: "",
+  });
+
+  test("a login scoped to the domain it was sent to, a viewer's included, does not see a mail sent from another domain", async () => {
+    // The owner sends from their own domain to someone outside, with Bcc to
+    // an address on a second domain of theirs that vera views, and to a
+    // partner outside.
+    const box = await account();
+    const second = `second-${box.user.username}.test`;
+    await giveDomains(server, box.user.id, [second]);
+    const viewer = await createUser(server, `viewer-${box.user.username}`);
+    await giveViewerRole(server, viewer.id, second);
+    await sendOverHttp(server, box.user, {
+      sender: "me",
+      to: "client@remote.example",
+      bcc: `hello@${second}, partner@remote2.example`,
+      subject: "Quiet copy",
+      html: "<p>x</p>",
     });
-    const again = await session(box);
-    expect(await listing(again, "INBOX")).toEqual(["* 1 FETCH (UID 1 FLAGS ())", "* 2 FETCH (UID 2 FLAGS (\\Seen))"]);
-    expect(await untagged(again, "STATUS INBOX (UIDNEXT)")).toEqual(['* STATUS "INBOX" (UIDNEXT 3)']);
-    again.close();
-  }, 60_000);
+    // The owner finds it in INBOX, the Bcc list theirs to read.
+    const owner = await session(box);
+    expect(await listing(owner, "INBOX")).toEqual(["* 1 FETCH (UID 1 FLAGS (\\Seen))"]);
+    owner.close();
+    // A login scoped to the second domain, the viewer's or the owner's own,
+    // reads a sent mail only where its sender is in scope: not this one,
+    // whose Bcc list it would otherwise read.
+    for (const [username, password] of [
+      [`${viewer.username}@${second}`, viewer.password],
+      [`${box.user.username}@${second}`, box.user.password],
+    ] as const) {
+      const scoped = await openSession(server, username, password);
+      expect(await messages(scoped, "INBOX")).toBe(0);
+      await select(scoped, "INBOX");
+      expect(await untagged(scoped, 'UID SEARCH BCC "partner"')).toEqual(["* SEARCH "]);
+      scoped.close();
+    }
+    // A login scoped to the domain it was sent from does not find it in its
+    // INBOX either: it was not delivered there.
+    const from = await openSession(server, `${box.user.username}@${box.domain}`, box.user.password);
+    expect(await messages(from, "INBOX")).toBe(0);
+    expect(await messages(from, "Sent Messages")).toBe(1);
+    from.close();
+  });
 });

@@ -109,8 +109,8 @@ pub fn membership_filter(mailbox: Option<&str>, sent: bool) -> MembershipFilter 
 /// With `domains`, the box additionally shows only the mail of those of the
 /// owner's domains ([`mail_in_domains_on_side`]): an IMAP login scoped to one
 /// domain sees that domain's mail in every box. A box of the received side
-/// reads every mail it shows as received, a sent mail filed into INBOX
-/// included.
+/// shows a sent mail filed into INBOX only when both its sender and the
+/// address it was delivered to are on those domains.
 pub fn membership_expr(mailbox: Option<&str>, sent: bool, domains: Option<&[String]>) -> Expr {
     let mut terms: Vec<Expr> =
         membership_filter(mailbox, sent).into_iter().map(|(column, value)| col(column).eq(value)).collect();
@@ -210,9 +210,10 @@ mod tests {
             }
             other => panic!("not a conjunction: {other:?}"),
         };
-        // The received side reads its mail as delivered, the sent side by
-        // its sender.
-        let received = || mail_delivered_to_domains(&domains);
+        // The received side reads its mail as delivered and, for a sent
+        // mail filed into INBOX, by its sender too; the sent side by its
+        // sender.
+        let received = || mail_in_domains(&domains).and(mail_delivered_to_domains(&domains));
         assert_eq!(membership_expr(Some(JUNK_VIEW), false, Some(&domains)), scoped(&[("is_spam", true)], received()));
         assert_eq!(
             membership_expr(None, false, Some(&domains)),

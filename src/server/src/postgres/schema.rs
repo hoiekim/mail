@@ -16,15 +16,16 @@
 //!
 //! `mails` differs from Postgres in three columns. It has `uid_inbox`, the
 //! UID a sent mail addressed to its owner holds in INBOX, which came after
-//! the move (a row copied from Postgres takes its default, 0, and the boot
-//! backfill gives it one). It has no `search_vector`:
+//! the move: the copy from Postgres writes 0, as for a mail not filed into
+//! INBOX, and only a send files one there. It has no `search_vector`:
 //! the full-text index [`INDEX_MAILS_SEARCH`] is kept by the database from
 //! the same four columns. And it has `thread_subject_key`, the digest
 //! ([`thread_subject_key`]) of the normalized subject that
 //! [`INDEX_MAILS_THREAD_SUBJECT`] finds header-less mails by, which Postgres
 //! computed in an expression index and the database cannot (it has no
 //! regular expressions). Every row has one: the writer of `subject` writes
-//! it too, and the copy from Postgres wrote it for the rows it brought over.
+//! it too, and the copy from Postgres (`scripts/migrate-from-postgres.ts`)
+//! writes it for the rows it brings over.
 
 use std::sync::LazyLock;
 

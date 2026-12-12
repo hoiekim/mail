@@ -349,8 +349,11 @@ Key functions:
 - A mail is addressed to oneself when a `To`, `Cc` or `Bcc` address is on a domain the sender owns. The send reserves, from the received sequences, an INBOX UID (stored as `mails.uid_inbox`) and a UID in the account box of the first such address (a `mail_mailbox_uid` row), as a delivery to that address would. `uid_inbox` is `0` for every other row.
 - The received side of the domain views (INBOX, Drafts, Junk) holds `sent = false OR uid_inbox > 0` and reads its UID as `CASE WHEN sent THEN uid_inbox ELSE uid_domain END`, through the indexes `mails_user_inbox_uid` and `mails_user_inbox_modseq`; the sent side is `sent = true`, under `uid_domain`, as before. The same rule picks the rows of the mapped boxes (`INBOX/accounts/…`, Starred, Trash) on either side.
 - Flags, mod-sequence and expunge are the row's: a STORE through INBOX shows in Sent, and moving or expunging it from INBOX takes it out of Sent too.
+- Only a send files a row. A delivery that merges into a sent row (the same Message-ID) never files it, since the delivery's sender chose that id.
 - A mail to the bare served zone never leaves the server. One sent through Mailgun to another of the sender's domains comes back under Mailgun's id, while the sent copy is stored as `<{mailgun id}@{domain}>`; the delivery takes the copy's id when that copy is filed into INBOX, and is merged into it (`adopt_sent_copy_id` in `mails/receive.rs`).
-- Mail sent to oneself before sends filed it is filed once, by hand, with `mail-server file-sent-to-self` (`backfill_inbox_filing`), oldest first, under fresh UIDs; it is not run at boot. It is idempotent, and a mail whose returned copy is stored as a mail of its own is left alone.
+- Filing a row that already has `Starred` or `Trash` pivots gives them fresh UIDs: those boxes show the received side only, so the pivots were hidden, and their old UIDs may be below the UIDNEXT the box has reported.
+- A login scoped to some domains (a viewer's, or one signed in as `<user>@<domain>`) sees a filed row on the received side only when both its sender and the address it was delivered to are on those domains, so it never reads a sent mail, Bcc list included, that it could not read in Sent.
+- Mail sent to oneself before this change is not filed: it stays in Sent alone over IMAP.
 
 ### IMAP Mailbox Hierarchy
 

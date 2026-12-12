@@ -501,7 +501,7 @@ pub async fn send_mail(
         }
     };
     match save_mail(&sent_mail, Some(&user.id), None).await {
-        Ok(Some(_)) => notify_inbox_filing(user, &sent_mail).await,
+        Ok(Some(_)) => notify_inbox_filing(user, &sent_mail),
         Ok(None) => {}
         Err(error) => {
             // save_mail already alarmed and dumped the mail.
@@ -517,13 +517,18 @@ pub async fn send_mail(
 
 /// Tells the sender's IDLE sessions on INBOX and on the account box of a mail
 /// they addressed to themselves that it arrived there, as a delivery would.
-/// A send is no news to a session on a Sent view, as before.
-async fn notify_inbox_filing(user: &SignedUser, sent_mail: &Mail) {
+/// A send is no news to a session on a Sent view, as before. Spawned: each
+/// session re-reads its mailbox in its turn, and the send's answer does not
+/// wait for that.
+fn notify_inbox_filing(user: &SignedUser, sent_mail: &Mail) {
     let Some(filing) = &sent_mail.inbox_filing else {
         return;
     };
+    let usernames = vec![user.username.clone()];
     let mailboxes: Vec<String> = filing.mailbox.iter().cloned().collect();
-    idle_manager::notify_new_mail(std::slice::from_ref(&user.username), Some(&mailboxes)).await;
+    tokio::spawn(async move {
+        idle_manager::notify_new_mail(&usernames, Some(&mailboxes)).await;
+    });
 }
 
 /// A comma-separated address list as stored: trimmed, empty items dropped,

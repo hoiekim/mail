@@ -215,7 +215,7 @@ export const responseCode = (result: CommandResult, code: string): number | unde
 export const sendOverHttp = async (
   server: TestServer,
   user: { username: string; password: string },
-  mail: { sender: string; to: string; subject: string; html: string; senderFullName?: string; cc?: string }
+  mail: { sender: string; to: string; subject: string; html: string; senderFullName?: string; cc?: string; bcc?: string }
 ): Promise<void> => {
   const http = server.client();
   await http.login(user.username, user.password);

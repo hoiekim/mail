@@ -77,34 +77,25 @@ pub fn mail_in_domains(domains: &[String]) -> Expr {
 
 /// Whether a `mails` row was delivered to one of `domains`, read as a
 /// received mail whatever its `sent`: by its envelope recipients, or its
-/// header recipients where it has no envelope. A view of the received side
-/// scopes by it, so that a mail its owner sent to their own address shows to
-/// a login scoped to the domain it was sent to, not the one it was sent
-/// from.
+/// header recipients where it has no envelope.
 pub fn mail_delivered_to_domains(domains: &[String]) -> Expr {
     let domains = domains.to_vec();
     some_party(received_addresses(), move |address| any(domains.iter().map(|name| address_on(address.clone(), name))))
 }
 
-/// Whether a `mails` row names an address on one of `domains` among its
-/// `To`/`Cc`/`Bcc` recipients: for a sent mail, whether it was addressed to
-/// one of those domains.
-pub fn mail_addressed_to_domains(domains: &[String]) -> Expr {
-    let domains = domains.to_vec();
-    let recipients =
-        addresses("to_address").list_concat(addresses("cc_address")).list_concat(addresses("bcc_address"));
-    some_party(recipients, move |address| any(domains.iter().map(|name| address_on(address.clone(), name))))
-}
-
-/// The domain scope of a view of one side: [`mail_in_domains`] on the sent
-/// side, [`mail_delivered_to_domains`] on the received side. The two agree
-/// on every mail stored on that side; they differ only on a sent mail filed
-/// into INBOX.
+/// The domain scope of a view of one side. The sent side is
+/// [`mail_in_domains`]. The received side is that and
+/// [`mail_delivered_to_domains`] together, which is the same for a received
+/// mail; a sent mail filed into INBOX shows there only when both its sender
+/// and the address it was delivered to are on `domains`. So a login scoped to
+/// some domains, a viewer's included, never reads a sent mail (its Bcc
+/// among it) that it could not read in Sent, nor finds in its INBOX one that
+/// was not delivered to its domains.
 pub fn mail_in_domains_on_side(sent: bool, domains: &[String]) -> Expr {
     if sent {
         mail_in_domains(domains)
     } else {
-        mail_delivered_to_domains(domains)
+        mail_in_domains(domains).and(mail_delivered_to_domains(domains))
     }
 }
 
@@ -287,10 +278,14 @@ mod tests {
             assert_eq!(delivered(&["example.org"]).await, ["<1>", "<5>"]);
             assert_eq!(delivered(&["other.test"]).await, ["<3>", "<4>", "<5>"]);
             assert_eq!(delivered(&["a_b.test"]).await, ["<8>"]);
-            assert_eq!(
-                matching(&["other.test"], |domains| mail_in_domains_on_side(false, domains)).await,
-                delivered(&["other.test"]).await
-            );
+            // The received side holds a sent mail only when both its sender
+            // and the address it was delivered to are in scope: <3>, sent
+            // from example.org to other.test, is on neither domain's
+            // received side alone. The received rows read as they do above.
+            let received_side = |domains: &[&str]| matching(domains, |domains| mail_in_domains_on_side(false, domains));
+            assert_eq!(received_side(&["other.test"]).await, ["<4>", "<5>"]);
+            assert_eq!(received_side(&["example.org"]).await, ["<1>", "<5>"]);
+            assert_eq!(received_side(&["example.org", "other.test"]).await, ["<1>", "<3>", "<4>", "<5>"]);
             assert_eq!(
                 matching(&["other.test"], |domains| mail_in_domains_on_side(true, domains)).await,
                 in_domains(&["other.test"]).await
