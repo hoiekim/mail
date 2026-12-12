@@ -495,24 +495,27 @@ pub enum GrantViewerResult {
     Granted,
     Exists,
     AtLimit,
+    NotOwner,
 }
 
-/// Makes `user_id` a viewer of the domain, unless they own it or it has its
-/// ceiling of viewers. The checks and the insert are one exclusive
-/// transaction.
-pub async fn grant_viewer(domain_id: &str, user_id: &str) -> DbResult<GrantViewerResult> {
-    let (domain_id, user_id) = (domain_id.to_string(), user_id.to_string());
+/// Makes `user_id` a viewer of the domain while `granter_id` owns it, unless
+/// they are the owner or the domain has its ceiling of viewers. The checks and
+/// the insert are one exclusive transaction, so a grant racing a takeover
+/// either lands before it (and its role is dropped with the move) or sees the
+/// new owner and is refused.
+pub async fn grant_viewer(domain_id: &str, granter_id: &str, user_id: &str) -> DbResult<GrantViewerResult> {
+    let (domain_id, granter_id, user_id) = (domain_id.to_string(), granter_id.to_string(), user_id.to_string());
     with_transaction(|tx| {
         Box::pin(async move {
             let domains = schema::table("domains");
             let roles = schema::table("domain_roles");
             let probe = Query::row()
                 .select(
-                    "owner",
+                    "owns",
                     exists(
                         Query::table("domains")
                             .key(domains.key([domain_id.as_str()]))
-                            .filter(domains.eq("user_id", user_id.as_str())),
+                            .filter(domains.eq("user_id", granter_id.as_str())),
                     ),
                 )
                 .select(
@@ -524,9 +527,12 @@ pub async fn grant_viewer(domain_id: &str, user_id: &str) -> DbResult<GrantViewe
                     ),
                 );
             let probe = tx.first(probe).await?;
-            let owner = probe.as_ref().is_some_and(|row| row.bool("owner"));
+            let owns = probe.as_ref().is_some_and(|row| row.bool("owns"));
+            if !owns {
+                return Ok(GrantViewerResult::NotOwner);
+            }
             let viewers = probe.as_ref().map_or(0, |row| row.i64("viewers"));
-            if !owner && viewers < DOMAIN_VIEWER_COUNT_MAX {
+            if granter_id != user_id && viewers < DOMAIN_VIEWER_COUNT_MAX {
                 let insert = roles
                     .insert(&[
                         ("domain_id", domain_id.as_str().into()),
