@@ -13,14 +13,79 @@ use tokio::net::{TcpListener, TcpStream};
 const WAIT: Duration = Duration::from_secs(10);
 
 /// One request off `listener`: its head and body. The connection is
-/// answered with `status` and closed.
-async fn take_request(listener: &TcpListener, status: &str) -> (String, String) {
+/// answered with the status and body `answer` gives for the request's body,
+/// and closed.
+async fn take_request(listener: &TcpListener, answer: impl FnOnce(&str) -> (&'static str, String)) -> (String, String) {
     let accepted = tokio::time::timeout(WAIT, listener.accept()).await.expect("a request");
     let (mut socket, _) = accepted.expect("a connection");
     let (head, body) = read_request(&mut socket).await;
-    let answer = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-    socket.write_all(answer.as_bytes()).await.expect("an answer");
+    let (status, said) = answer(&body);
+    let length = said.len();
+    let reply = format!("HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{said}");
+    socket.write_all(reply.as_bytes()).await.expect("an answer");
     (head, body)
+}
+
+/// The error the monitor answers 400 with to a push it refuses whole: an
+/// event with `notify`, which it no longer reads, or with a `threshold` it
+/// can't read. A `null` threshold is none.
+fn monitor_refusal(body: &str) -> Option<String> {
+    let refused = |error: &str| Some(json!({ "error": error }).to_string());
+    let Ok(event) = serde_json::from_str::<Value>(body) else {
+        return refused("the body is not JSON");
+    };
+    if event.get("notify").is_some() {
+        return refused("notify is no longer read: send threshold \">0\" to alarm on every event");
+    }
+    match event.get("threshold") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(threshold)) => threshold_refusal(threshold).and_then(|error| refused(&error)),
+        Some(_) => refused("threshold must be a string"),
+    }
+}
+
+/// Why the monitor refuses a threshold, in its order and words: it reads
+/// `>0`, or `>N/<window>` with N at most 100000 and the window a count of
+/// `s`, `m`, `h` or `d` from 1s to 7d, N and the count 1 to 7 digits.
+fn threshold_refusal(threshold: &str) -> Option<String> {
+    const SHAPE: &str = "threshold must be \">0\", or \">N/<window>\" such as \">20/1h\"";
+    let digits = |text: &str| (1..=7).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_digit());
+    let Some(rest) = threshold.strip_prefix('>') else { return Some(SHAPE.into()) };
+    let (count, window) = match rest.split_once('/') {
+        Some((count, window)) => (count, Some(window)),
+        None => (rest, None),
+    };
+    if !digits(count) {
+        return Some(SHAPE.into());
+    }
+    let over: u64 = count.parse().ok()?;
+    if over > 100_000 {
+        return Some("a threshold's N is at most 100000".into());
+    }
+    let Some(window) = window else {
+        return (over > 0).then(|| format!("a threshold over 0 needs a window: \">{over}/1h\" alarms once more than {over} come within an hour"));
+    };
+    let unit_ms: u64 = match window.bytes().last() {
+        Some(b's') => 1_000,
+        Some(b'm') => 60_000,
+        Some(b'h') => 3_600_000,
+        Some(b'd') => 86_400_000,
+        _ => return Some(SHAPE.into()),
+    };
+    let count = &window[..window.len() - 1];
+    if !digits(count) {
+        return Some(SHAPE.into());
+    }
+    let window_ms = count.parse::<u64>().ok()? * unit_ms;
+    (!(1_000..=7 * 86_400_000).contains(&window_ms)).then(|| "a threshold's window is 1s to 7d".into())
+}
+
+/// Answers a push as the monitor does: a 400 to one it refuses, else `status`.
+fn as_the_monitor(status: &'static str) -> impl FnOnce(&str) -> (&'static str, String) {
+    move |body| match monitor_refusal(body) {
+        Some(error) => ("400 Bad Request", error),
+        None => (status, String::new()),
+    }
 }
 
 async fn read_request(socket: &mut TcpStream) -> (String, String) {
@@ -61,8 +126,9 @@ async fn a_panic_is_pushed_to_the_monitor_and_falls_back_to_the_webhook() {
 
     let mut events = Vec::new();
     for _ in 0..2 {
-        let (head, body) = take_request(&monitor, "503 Service Unavailable").await;
+        let (head, body) = take_request(&monitor, as_the_monitor("503 Service Unavailable")).await;
         assert!(head.starts_with("POST /events "), "{head}");
+        assert_eq!(monitor_refusal(&body), None, "{body}");
         let authorization = head.lines().find_map(|line| line.strip_prefix("authorization: "));
         assert_eq!(authorization, Some("Bearer fake-token-12345"), "{head}");
         events.push(serde_json::from_str::<Value>(&body).expect("a JSON event"));
@@ -81,11 +147,11 @@ async fn a_panic_is_pushed_to_the_monitor_and_falls_back_to_the_webhook() {
             "detail": "boom in a connection task",
             "key": "Uncaught Exception",
             "fields": { "location": null },
-            "notify": true,
+            "threshold": ">0",
         })
     );
 
-    let (head, body) = take_request(&webhook, "204 No Content").await;
+    let (head, body) = take_request(&webhook, |_| ("204 No Content", String::new())).await;
     assert!(head.starts_with("POST /alarm "), "{head}");
     assert!(body.contains(r#""title":"🚨 Mail Server Error: Uncaught Exception""#), "{body}");
     let description = r#""description":"**Message:** boom in a connection task\n```\ntests/panic_alarm_monitor.rs:"#;

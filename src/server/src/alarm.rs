@@ -6,12 +6,16 @@
 //! flight at once. An alarm the monitor did not take goes to
 //! `DISCORD_ALARM_WEBHOOK`, as every alarm does without the monitor: one POST
 //! per alarm key per minute, so a burst from one source cannot flood the
-//! channel or starve another source. A 503 (the monitor over its rate or its
-//! day cap for an event that notifies) is retried once like any 5xx, without
-//! waiting for its `Retry-After`, and then goes to the webhook. A 429 holds
-//! back events that do not notify: nothing is pushed until its `Retry-After`
-//! has passed, an event that does not notify is dropped, and one that does
-//! goes to the webhook. Every alarm here notifies, so none is dropped.
+//! channel or starve another source. An event alarms alone when its
+//! `threshold` is `>0`: the monitor alarms on each one, under its per-key
+//! cooldown, where a windowed threshold (`>N/<window>`) alarms only once more
+//! than N of the key came within the window. A 503 (the monitor over its rate
+//! or its day cap for an event that alarms alone) is retried once like any
+//! 5xx, without waiting for its `Retry-After`, and then goes to the webhook. A
+//! 429 holds back events that do not alarm alone: nothing is pushed until its
+//! `Retry-After` has passed, an event that does not alarm alone is dropped,
+//! and one that does goes to the webhook. Every alarm here alarms alone, so
+//! none is dropped.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
@@ -40,6 +44,8 @@ const MAX_HOLD_S: u64 = 86_400;
 /// cut here too, so a long one cannot push the body over its size limit.
 const DETAIL_MAX: usize = 4_000;
 const FIELD_TEXT_MAX: usize = 500;
+/// The `threshold` that alarms on every event of a key.
+const EVERY_EVENT: &str = ">0";
 
 /// The longest a push to the monitor takes, its retry included, before the
 /// alarm goes to the webhook.
@@ -105,9 +111,10 @@ pub struct Alarm {
     key: Option<String>,
     detail: Option<String>,
     fields: Map<String, Value>,
-    /// Whether the monitor posts the event to Discord. Every alarm here does,
-    /// as each did when the webhook was the only way.
-    notify: bool,
+    /// The event's `threshold` at the monitor. Every alarm here has
+    /// [`EVERY_EVENT`], as each posted when the webhook was the only way; a
+    /// warning too, which without a threshold the monitor would only keep.
+    threshold: &'static str,
 }
 
 impl Alarm {
@@ -124,7 +131,8 @@ impl Alarm {
 
     fn new(kind: &'static str, severity: Severity, title: String, description: Description) -> Alarm {
         let description = description.0;
-        Alarm { kind, severity, title, description, key: None, detail: None, fields: Map::new(), notify: true }
+        let threshold = EVERY_EVENT;
+        Alarm { kind, severity, title, description, key: None, detail: None, fields: Map::new(), threshold }
     }
 
     /// The cooldown bucket, on the webhook and at the monitor. The title by
@@ -156,6 +164,13 @@ impl Alarm {
         self.key.as_deref().unwrap_or(&self.title)
     }
 
+    /// Whether the monitor alarms on this event by itself, not only once more
+    /// of its key come within a window: on a 429 such an event goes to the
+    /// webhook, and any other is dropped.
+    fn alarms_alone(&self) -> bool {
+        self.threshold == EVERY_EVENT
+    }
+
     fn event_body(&self, id: &str) -> String {
         json!({
             "id": id,
@@ -165,7 +180,7 @@ impl Alarm {
             "detail": self.detail.as_deref().map(|detail| js::utf16_truncate(detail, DETAIL_MAX)),
             "key": self.cooldown_key(),
             "fields": self.fields,
-            "notify": self.notify,
+            "threshold": self.threshold,
         })
         .to_string()
     }
@@ -307,7 +322,7 @@ impl Outbox {
         if let Some(monitor) = &settings.monitor {
             match self.push(monitor, &alarm).await {
                 Pushed::Taken => return,
-                Pushed::HeldBack if !alarm.notify => {
+                Pushed::HeldBack if !alarm.alarms_alone() => {
                     self.report_dropped();
                     return;
                 }
@@ -404,7 +419,7 @@ impl Outbox {
         if let Some(dropped) = self.dropped.count(js::now_ms()) {
             let until = js::iso_from_ms(self.held_back_until_ms.load(Ordering::Relaxed));
             logger::warn(
-                "The monitor holds back events that do not notify; they are dropped until it takes them again",
+                "The monitor holds back events whose threshold is not >0; they are dropped until it takes them again",
                 json!({ "until": until, "droppedSinceLastReport": dropped }),
             );
         }
@@ -537,7 +552,7 @@ mod tests {
                 "detail": "detail",
                 "key": "mailgun-complained",
                 "fields": { "recipient": "bob@example.test", "count": 3 },
-                "notify": true,
+                "threshold": ">0",
             })
         );
     }
@@ -593,9 +608,68 @@ mod tests {
     /// Statuses to answer with, each with its `Retry-After`.
     type Script = VecDeque<(u16, Option<&'static str>)>;
 
+    /// The monitor's 400 body to a push with `notify`.
+    const NOTIFY_REFUSED: &str =
+        r#"{"error":"notify is no longer read: send threshold \">0\" to alarm on every event"}"#;
+
+    /// The error the monitor answers 400 with to a push it refuses whole: an
+    /// event with `notify`, which it no longer reads, or with a `threshold` it
+    /// can't read. A `null` threshold is none.
+    fn monitor_refusal(body: &str) -> Option<String> {
+        let refused = |error: &str| Some(json!({ "error": error }).to_string());
+        let Ok(event) = serde_json::from_str::<Value>(body) else {
+            return refused("the body is not JSON");
+        };
+        if event.get("notify").is_some() {
+            return Some(NOTIFY_REFUSED.to_string());
+        }
+        match event.get("threshold") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(threshold)) => threshold_refusal(threshold).and_then(|error| refused(&error)),
+            Some(_) => refused("threshold must be a string"),
+        }
+    }
+
+    /// Why the monitor refuses a threshold, in its order and words: it reads
+    /// `>0`, or `>N/<window>` with N at most 100000 and the window a count of
+    /// `s`, `m`, `h` or `d` from 1s to 7d, N and the count 1 to 7 digits.
+    fn threshold_refusal(threshold: &str) -> Option<String> {
+        const SHAPE: &str = "threshold must be \">0\", or \">N/<window>\" such as \">20/1h\"";
+        let digits = |text: &str| (1..=7).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_digit());
+        let Some(rest) = threshold.strip_prefix('>') else { return Some(SHAPE.into()) };
+        let (count, window) = match rest.split_once('/') {
+            Some((count, window)) => (count, Some(window)),
+            None => (rest, None),
+        };
+        if !digits(count) {
+            return Some(SHAPE.into());
+        }
+        let over: u64 = count.parse().ok()?;
+        if over > 100_000 {
+            return Some("a threshold's N is at most 100000".into());
+        }
+        let Some(window) = window else {
+            return (over > 0).then(|| format!("a threshold over 0 needs a window: \">{over}/1h\" alarms once more than {over} come within an hour"));
+        };
+        let unit_ms: u64 = match window.bytes().last() {
+            Some(b's') => 1_000,
+            Some(b'm') => 60_000,
+            Some(b'h') => 3_600_000,
+            Some(b'd') => 86_400_000,
+            _ => return Some(SHAPE.into()),
+        };
+        let count = &window[..window.len() - 1];
+        if !digits(count) {
+            return Some(SHAPE.into());
+        }
+        let window_ms = count.parse::<u64>().ok()? * unit_ms;
+        (!(1_000..=7 * 86_400_000).contains(&window_ms)).then(|| "a threshold's window is 1s to 7d".into())
+    }
+
     /// A local HTTP server standing in for the monitor or the webhook: it
     /// records every request and answers from its script, then with
-    /// `otherwise`.
+    /// `otherwise`. The monitor's, at `/events`, first refuses what the
+    /// monitor refuses (see [`monitor_refusal`]).
     struct StandIn {
         url: String,
         received: Arc<Mutex<Vec<Received>>>,
@@ -609,6 +683,7 @@ mod tests {
             let received = Arc::new(Mutex::new(Vec::new()));
             let script = Arc::new(Mutex::new(VecDeque::new()));
             let (log, answers) = (Arc::clone(&received), Arc::clone(&script));
+            let monitor = path == "/events";
             tokio::spawn(async move {
                 while let Ok((stream, _)) = listener.accept().await {
                     let (log, answers) = (Arc::clone(&log), Arc::clone(&answers));
@@ -622,14 +697,21 @@ mod tests {
                             let (method, path) = (request.method().to_string(), request.uri().path().to_string());
                             let bytes = request.into_body().collect().await?.to_bytes();
                             let body = String::from_utf8(bytes.to_vec()).unwrap();
+                            let refused = if monitor { monitor_refusal(&body) } else { None };
                             log.lock().unwrap().push(Received { method, path, authorization, content_type, body });
-                            let next = answers.lock().unwrap().pop_front();
-                            let (status, retry_after) = next.unwrap_or((otherwise, None));
+                            let (status, retry_after, said) = match refused {
+                                Some(error) => (400, None, error),
+                                None => {
+                                    let next = answers.lock().unwrap().pop_front();
+                                    let (status, retry_after) = next.unwrap_or((otherwise, None));
+                                    (status, retry_after, "{}".to_string())
+                                }
+                            };
                             let mut response = Response::builder().status(status);
                             if let Some(seconds) = retry_after {
                                 response = response.header("Retry-After", seconds);
                             }
-                            Ok::<_, hyper::Error>(response.body(Full::new(Bytes::from_static(b"{}"))).unwrap())
+                            Ok::<_, hyper::Error>(response.body(Full::new(Bytes::from(said))).unwrap())
                         }
                     });
                     let connection =
@@ -657,6 +739,52 @@ mod tests {
                 })
                 .collect()
         }
+    }
+
+    #[tokio::test]
+    async fn the_monitor_stand_in_refuses_notify_and_a_malformed_threshold_as_the_monitor_does() {
+        let monitor = StandIn::start("/events", 202).await;
+        let answer = |event: Value| {
+            let request = http_client().post(&monitor.url).body(event.to_string());
+            async move {
+                let response = request.send().await.unwrap();
+                (response.status().as_u16(), response.text().await.unwrap())
+            }
+        };
+        let notify = answer(json!({ "kind": "panic", "notify": true, "threshold": ">0" })).await;
+        assert_eq!(notify, (400, NOTIFY_REFUSED.to_string()));
+        assert_eq!(answer(json!({ "kind": "panic" })).await.0, 202, "no threshold");
+        assert_eq!(answer(json!({ "threshold": null })).await.0, 202, "a null threshold is none");
+        for threshold in [">0", ">00", ">20/1h", ">0/7d", ">100000/1s", ">0100000/0000001h", ">1/168h", ">1/10080m", ">1/604800s"] {
+            assert_eq!(answer(json!({ "threshold": threshold })).await.0, 202, "{threshold}");
+        }
+        let shape = "threshold must be \">0\", or \">N/<window>\" such as \">20/1h\"";
+        let window = "a threshold's window is 1s to 7d";
+        for (threshold, error) in [
+            (">12345678/1h", shape),
+            (">1/1w", shape),
+            (">1/h", shape),
+            (">/1h", shape),
+            ("> 0", shape),
+            (">0 ", shape),
+            ("0", shape),
+            ("", shape),
+            (">1/1é", shape),
+            (">1", "a threshold over 0 needs a window: \">1/1h\" alarms once more than 1 come within an hour"),
+            (">5", "a threshold over 0 needs a window: \">5/1h\" alarms once more than 5 come within an hour"),
+            (">100000", "a threshold over 0 needs a window: \">100000/1h\" alarms once more than 100000 come within an hour"),
+            (">100001/1h", "a threshold's N is at most 100000"),
+            (">1234567/1234567s", "a threshold's N is at most 100000"),
+            (">1/0s", window),
+            (">1/8d", window),
+            (">1/169h", window),
+            (">1/10081m", window),
+            (">1/1234567s", window),
+        ] {
+            let refused = answer(json!({ "threshold": threshold })).await;
+            assert_eq!(refused, (400, json!({ "error": error }).to_string()), "{threshold}");
+        }
+        assert_eq!(answer(json!({ "threshold": 0 })).await, (400, json!({ "error": "threshold must be a string" }).to_string()));
     }
 
     /// A listener that takes connections and never answers.
@@ -731,7 +859,7 @@ mod tests {
                 "detail": "boom",
                 "key": "SMTP Server Error",
                 "fields": { "port": 25 },
-                "notify": true,
+                "threshold": ">0",
             })
         );
         assert!(webhook.received().is_empty());
@@ -811,15 +939,16 @@ mod tests {
         assert_eq!(webhook.descriptions(), ["**Error:** boom"]);
     }
 
-    /// An alarm whose event does not notify, with a cooldown key of its own.
+    /// An alarm whose event does not alarm alone (a windowed threshold), with
+    /// a cooldown key of its own.
     fn quiet(error: &str) -> Alarm {
         let mut alarm = send_failed(error).key(error);
-        alarm.notify = false;
+        alarm.threshold = ">20/1h";
         alarm
     }
 
     #[tokio::test]
-    async fn a_429_holds_pushes_back_for_its_retry_after_and_drops_only_what_does_not_notify() {
+    async fn a_429_holds_pushes_back_for_its_retry_after_and_drops_only_what_does_not_alarm_alone() {
         let (monitor, webhook) = monitor_and_webhook().await;
         monitor.answer(429, Some("1"));
         let outbox = quick_outbox();
@@ -828,17 +957,17 @@ mod tests {
         let started = Instant::now();
         outbox.deliver(&settings, quiet("refused")).await;
         outbox.deliver(&settings, quiet("held back")).await;
-        outbox.deliver(&settings, send_failed("notifies")).await;
+        outbox.deliver(&settings, send_failed("alarms alone")).await;
         assert_eq!(monitor.received().len(), 1, "nothing is pushed while held back");
-        assert_eq!(webhook.descriptions(), ["**Error:** notifies"]);
+        assert_eq!(webhook.descriptions(), ["**Error:** alarms alone"]);
 
         tokio::time::sleep(Duration::from_millis(1100).saturating_sub(started.elapsed())).await;
         outbox.deliver(&settings, quiet("after")).await;
         let pushes = monitor.received();
         assert_eq!(pushes.len(), 2);
         let event = event_of(&pushes[1]);
-        assert_eq!((&event["detail"], &event["notify"]), (&json!("after"), &json!(false)));
-        assert_eq!(webhook.descriptions(), ["**Error:** notifies"]);
+        assert_eq!((&event["detail"], &event["threshold"]), (&json!("after"), &json!(">20/1h")));
+        assert_eq!(webhook.descriptions(), ["**Error:** alarms alone"]);
     }
 
     #[tokio::test]
@@ -909,7 +1038,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_429_to_an_alarm_that_notifies_goes_to_the_webhook() {
+    async fn a_429_to_an_alarm_that_alarms_alone_goes_to_the_webhook() {
         let (monitor, webhook) = monitor_and_webhook().await;
         monitor.answer(429, Some("60"));
         quick_outbox().deliver(&settings(&monitor.url, &webhook), send_failed("boom")).await;
