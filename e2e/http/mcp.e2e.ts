@@ -712,6 +712,8 @@ describe("a grant made through single sign-on", () => {
     expect(sent.status).toBe(302);
     const authorizeUrl = new URL(sent.headers.get("location")!);
     expect(`${authorizeUrl.origin}${authorizeUrl.pathname}`).toBe(`${issuer.issuer}/oauth/authorize`);
+    // Never a silent sign-in: the provider confirms the account.
+    expect(authorizeUrl.searchParams.get("prompt")).toBe("login");
     const code = issuer.authorize(authorizeUrl, who);
     const back = await client.get(
       `/api/auth/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(authorizeUrl.searchParams.get("state")!)}`
@@ -746,7 +748,7 @@ describe("a grant made through single sign-on", () => {
   test("signs in at the provider for the grant alone, starting no browser session", async () => {
     const client = sso.client();
     const page = await client.get(`/oauth/authorize?${form(authorizeParams((await register(client)).client_id, pkce().challenge))}`);
-    expect(page.text).toContain("Allow takes you through single sign-on");
+    expect(page.text).toContain("Allow asks you to sign in with single sign-on");
     expect(page.headers.get("content-security-policy")).toContain(`form-action 'self' https://claude.ai ${issuer.issuer}`);
 
     const before = Date.now();
@@ -875,6 +877,45 @@ describe("a grant made through single sign-on", () => {
     const [grant] = await grantRows();
     expect(grant!.cookie_expires!.getTime()).toBeGreaterThanOrEqual(before + 5 * MINUTE - 1000);
     expect(grant!.cookie_expires!.getTime()).toBeLessThanOrEqual(Date.now() + 5 * MINUTE);
+  });
+
+  test("a provider sign-in that does not complete sends the client its error", async () => {
+    const client = sso.client();
+    const registration = await register(client);
+    const sent = await decide(client, authorizeParams(registration.client_id, pkce().challenge));
+    const authorizeUrl = new URL(sent.headers.get("location")!);
+    const back = await client.get(
+      `/api/auth/callback?error=access_denied&state=${encodeURIComponent(authorizeUrl.searchParams.get("state")!)}`
+    );
+    expect(back.status).toBe(302);
+    const location = new URL(back.headers.get("location")!);
+    expect(`${location.origin}${location.pathname}`).toBe(CALLBACK);
+    expect(Object.fromEntries(location.searchParams)).toEqual({
+      error: "access_denied",
+      error_description: "Single sign-on did not sign in an account that can connect.",
+      state: "state-1",
+      iss: BASE,
+    });
+    expect(client.cookies.get("__Host-mcp-consent")).toBeUndefined();
+    expect(client.cookies.get("__Host-login")).toBeUndefined();
+    expect(await rows()).toEqual([]);
+  });
+
+  test("allowing needs proof the form came from this site, as no session cookie is read", async () => {
+    const client = sso.client();
+    const registration = await register(client);
+    const params = authorizeParams(registration.client_id, pkce().challenge);
+    const post = (headers: Record<string, string>) =>
+      client.request("POST", "/oauth/authorize", { body: form({ ...params, decision: "allow" }), headers: { ...FORM, ...headers } });
+    for (const headers of [{}, { Origin: "https://evil.example" }, { "Sec-Fetch-Site": "same-site", Origin: BASE }]) {
+      const refused = await post(headers);
+      expect({ headers, status: refused.status }).toEqual({ headers, status: 403 });
+      expect(refused.text).toContain("The request did not come from this site's consent page.");
+    }
+    // A browser that sends no Sec-Fetch-Site still sends Origin.
+    const allowed = await post({ Origin: BASE });
+    expect(allowed.status).toBe(302);
+    expect(new URL(allowed.headers.get("location")!).origin).toBe(issuer.issuer);
   });
 
   test("a provider sign-in that comes back without its consent grants nothing", async () => {

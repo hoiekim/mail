@@ -109,8 +109,8 @@ pub fn render_consent(page: &ConsentPage) -> String {
     }
     if page.sso && (page.signed_in_as.is_some() || !page.password_form) {
         body.push_str(
-            "<p class=\"muted\">Allow takes you through single sign-on, to confirm the account this \
-             connection is for.</p>",
+            "<p class=\"muted\">Allow asks you to sign in with single sign-on, to confirm the account \
+             this connection is for.</p>",
         );
     }
     body.push_str(
@@ -202,7 +202,7 @@ mod tests {
                 error: None,
             })
         };
-        let through_sso = "Allow takes you through single sign-on";
+        let through_sso = "Allow asks you to sign in with single sign-on";
         assert!(page(None, false, true).contains(through_sso));
         assert!(page(Some("alice"), true, true).contains(through_sso));
         // With the password form, its own words say so.

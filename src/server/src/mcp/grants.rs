@@ -230,10 +230,19 @@ pub async fn check_grant_at<S: GrantStore, R: Refresher>(
             if now > recheck_at + MAX_RECHECK_DELAY_MS {
                 return end_grant(store, id, user_id, "access could not be re-checked for too long").await;
             }
-            logger::warn(
-                "Could not re-check a connector grant's access; serving it meanwhile",
-                json!({ "component": "mcp", "userId": user_id, "reason": error.to_string() }),
-            );
+            // As `sso::session::enforce_sso_session` logs the same failure.
+            if error.is_unavailable() {
+                logger::warn(
+                    "Could not re-check a connector grant's access; serving it meanwhile",
+                    json!({ "component": "mcp", "userId": user_id, "reason": error.to_string() }),
+                );
+            } else {
+                logger::error_with(
+                    "Re-checking a connector grant's access failed; serving it meanwhile",
+                    json!({ "component": "mcp", "userId": user_id }),
+                    &error,
+                );
+            }
             Ok(true)
         }
     }

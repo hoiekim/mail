@@ -47,7 +47,12 @@ async fn get_callback(req: &mut HttpRequest) -> anyhow::Result<Reply> {
     let cookie_header = req.header("cookie").map(str::to_string);
     let done = match finish_sign_in(&sso, &req.url, cookie_header.as_deref()).await {
         Ok(done) => done,
-        Err(refused) => return Ok(answer(refused)),
+        Err(refused) => {
+            return Ok(match crate::mcp::oauth::fail_sso_consent(req, &refused) {
+                Some(response) => response.into(),
+                None => answer(refused),
+            })
+        }
     };
     // A sign-in a connector's consent started grants the connector, and
     // starts no browser session.

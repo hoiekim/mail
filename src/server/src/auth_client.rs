@@ -1293,6 +1293,14 @@ fn parse_segment(segment: &str) -> Result<Map<String, Value>, AuthError> {
     }
 }
 
+/// The local path a sign-in started with [`AuthClient::start_login`] returns
+/// to, read from the login cookie in `cookie_header`, whatever becomes of the
+/// sign-in. `None` without a readable login cookie.
+pub fn login_return_to(cookie_header: Option<&str>) -> Option<String> {
+    let login = parse_segment(read_cookie(cookie_header, LOGIN_COOKIE)?).ok()?;
+    login.get("returnTo").and_then(Value::as_str).map(str::to_string)
+}
+
 /// The value of the first cookie called `name`, as sent: not unquoted, not decoded.
 fn read_cookie<'a>(header: Option<&'a str>, name: &str) -> Option<&'a str> {
     header?.split(';').find_map(|part| {

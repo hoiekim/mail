@@ -16,9 +16,9 @@ use super::token::{
     ACCESS_LIFETIME, CODE_LIFETIME, MAX_TOKEN_LENGTH, REFRESH_LIFETIME, TYP_ACCESS, TYP_CLIENT, TYP_CODE,
     TYP_PENDING, TYP_REFRESH, VIA_PASSWORD, VIA_SSO,
 };
-use crate::auth_client::StartLoginOptions;
+use crate::auth_client::{login_return_to, Prompt, StartLoginOptions};
 use crate::http::session::read_cookie;
-use crate::sso::sign_in::{sso_error_code_of_auth, CompletedSignIn, SsoErrorCode};
+use crate::sso::sign_in::{report_start_failure, sso_error_of, CompletedSignIn, SignInRedirect, SsoErrorCode};
 use crate::http::rate_limit::{get_client_ip, login_limiter};
 use crate::http::request::{read_text_body, HttpRequest, Query};
 use crate::http::respond::{json as json_response, redirect, send, Response};
@@ -429,12 +429,22 @@ async fn sign_in_with_password(req: &mut HttpRequest, username: &str, password: 
     }
 }
 
+/// Whether a form post came from a page of this site: `Sec-Fetch-Site:
+/// same-origin`, or, from a browser that sends no `Sec-Fetch-Site`, an
+/// `Origin` that is this site's. A post with neither is refused.
+fn is_same_origin_post(req: &HttpRequest) -> bool {
+    match req.header("sec-fetch-site") {
+        Some(site) => site == "same-origin",
+        None => req.header("origin").is_some_and(|origin| Some(origin.to_string()) == origin_of(&base_url())),
+    }
+}
+
 /// `POST /oauth/authorize`: the consent page's answer.
 pub async fn authorize_decision(req: &mut HttpRequest) -> anyhow::Result<Response> {
-    // Only the consent page itself posts here. The session cookie is
-    // SameSite=Strict, so another site's form could not act as the user
-    // anyway; this refuses it before anything is read.
-    if req.header("sec-fetch-site").is_some_and(|site| site != "same-origin") {
+    // Only the consent page itself posts here. Allowing with single sign-on
+    // reads no session cookie, so the request has to prove it came from this
+    // site: `Sec-Fetch-Site`, or where a browser sends none, `Origin`.
+    if !is_same_origin_post(req) {
         return Ok(html(render_error("The request did not come from this site's consent page."), 403, None));
     }
     let form = match read_form(req).await {
@@ -560,18 +570,19 @@ async fn start_sso_consent(
             description: "The redirect URI and state are too long to sign in with single sign-on.",
         }));
     }
-    let options = StartLoginOptions { return_to: Some(SSO_RETURN_PATH.into()), ..Default::default() };
+    // A fresh sign-in, never a silent one, so the provider's page confirms the
+    // account the connection is for.
+    let options =
+        StartLoginOptions { return_to: Some(SSO_RETURN_PATH.into()), prompt: Some(Prompt::Login), ..Default::default() };
     match sso.client.start_login(&options).await {
         Ok(started) => {
             let cookies = [started.login_cookie, consent_cookie(&pending, CODE_LIFETIME)];
             Ok(redirect(&started.redirect_url, &cookies))
         }
         Err(error) => {
-            let message = if sso_error_code_of_auth(&error) == SsoErrorCode::Unavailable {
-                logger::warn("Could not start a connector's single sign-on", json!({ "component": "mcp", "reason": error.to_string() }));
+            let message = if report_start_failure(&error) == SsoErrorCode::Unavailable {
                 "The sign-in service cannot be reached. Try again later."
             } else {
-                logger::error_with("Starting a connector's single sign-on failed", json!({ "component": "mcp" }), &error);
                 "Single sign-on failed. Try again later."
             };
             Ok(consent_response(req, request, params, Some(message), 503).await)
@@ -582,6 +593,36 @@ async fn start_sso_consent(
 /// Whether a completed provider sign-in was made for a connector's consent.
 pub fn is_connector_sign_in(done: &CompletedSignIn) -> bool {
     done.return_to == SSO_RETURN_PATH
+}
+
+/// `GET /api/auth/callback` for a sign-in [`start_sso_consent`] started that
+/// did not complete: `refused` is the answer a browser sign-in would get.
+/// Sends the browser back to the client with the error, as RFC 6749
+/// §4.1.2.1 has it, when the consent it was for is still waiting; `None`
+/// for any other sign-in, or a consent that has expired.
+pub fn fail_sso_consent(req: &HttpRequest, refused: &SignInRedirect) -> Option<Response> {
+    let cookie_header = req.header("cookie");
+    if login_return_to(cookie_header).as_deref() != Some(SSO_RETURN_PATH) {
+        return None;
+    }
+    let pending = read_cookie(cookie_header, CONSENT_COOKIE)
+        .and_then(|value| Signer::current().open::<Pending>(&value, TYP_PENDING))
+        .filter(|pending| is_allowed_redirect_uri(&pending.redirect_uri))?;
+    let (error, description) = match sso_error_of(&refused.location) {
+        Some("unavailable") => ("temporarily_unavailable", "The sign-in service cannot be reached."),
+        Some("failed" | "invalid_token") | None => ("server_error", "Single sign-on failed."),
+        Some(_) => ("access_denied", "Single sign-on did not sign in an account that can connect."),
+    };
+    logger::info("A connector's single sign-on did not complete", json!({ "component": "mcp", "reason": error }));
+    let iss = base_url();
+    let mut pairs = vec![("error", error), ("error_description", description)];
+    if let Some(state) = &pending.state {
+        pairs.push(("state", state));
+    }
+    pairs.push(("iss", &iss));
+    let mut cookies = refused.cookies.clone();
+    cookies.push(consent_cookie("", 0));
+    Some(redirect(&with_query(&pending.redirect_uri, &pairs), &cookies))
 }
 
 /// `GET /api/auth/callback` for a sign-in [`start_sso_consent`] started:

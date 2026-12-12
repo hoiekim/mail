@@ -97,20 +97,29 @@ pub async fn start_sign_in(sso: &Sso, return_to: Option<&str>) -> SignInRedirect
     let options = StartLoginOptions { return_to: return_to.map(str::to_string), ..Default::default() };
     match sso.client.start_login(&options).await {
         Ok(started) => SignInRedirect { location: started.redirect_url, cookies: vec![started.login_cookie] },
-        Err(error) => {
-            let code = sso_error_code_of_auth(&error);
-            let reason = error.to_string();
-            if code == SsoErrorCode::Unavailable {
-                logger::warn("Could not start a single sign-on", json!({ "component": "sso", "reason": reason }));
-            } else {
-                logger::error_with("Starting a single sign-on failed", json!({ "component": "sso" }), &error);
-                Alarm::error("sso.start_failed", "Single sign-on failed", format!("**Error:** {reason}"))
-                    .detail(reason.as_str())
-                    .spawn();
-            }
-            SignInRedirect { location: sign_in_path_for(code), cookies: Vec::new() }
-        }
+        Err(error) => SignInRedirect { location: sign_in_path_for(report_start_failure(&error)), cookies: Vec::new() },
     }
+}
+
+/// Logs a sign-in that could not start, and alarms unless the provider was
+/// only unreachable. Returns the code that says why.
+pub fn report_start_failure(error: &AuthError) -> SsoErrorCode {
+    let code = sso_error_code_of_auth(error);
+    let reason = error.to_string();
+    if code == SsoErrorCode::Unavailable {
+        logger::warn("Could not start a single sign-on", json!({ "component": "sso", "reason": reason }));
+    } else {
+        logger::error_with("Starting a single sign-on failed", json!({ "component": "sso" }), error);
+        Alarm::error("sso.start_failed", "Single sign-on failed", format!("**Error:** {reason}"))
+            .detail(reason.as_str())
+            .spawn();
+    }
+    code
+}
+
+/// The `sso_error` code of a sign-in page location [`sign_in_path_for`] made.
+pub fn sso_error_of(location: &str) -> Option<&str> {
+    location.strip_prefix("/sign-in?sso_error=")
 }
 
 /// A sign-in the provider and the account rules accepted. The route starts

@@ -777,8 +777,9 @@ In Claude, open **Settings → Connectors → Add custom connector**, name it, a
 give it `https://<APP_HOSTNAME>/mcp` (for example `https://mail.example.com/mcp`).
 Claude opens Mail's consent page. If you are signed in to Mail in that
 browser with a password, press **Allow**; otherwise enter your username and
-password there first. With single sign-on, **Allow** takes you through the
-provider's sign-in, which confirms the account the connection is for. Claude Code
+password there first. With single sign-on, **Allow** asks you to sign in at the
+provider, even if you are signed in there already, to confirm the account the
+connection is for. Claude Code
 connects the same way: `claude mcp add --transport http mail https://mail.example.com/mcp`.
 
 The connector reads only. Its tools search mail, list a folder's messages
