@@ -9,8 +9,8 @@
 //! stores in `mail_mailbox_uid.mailbox`.
 //!
 //! Most of these absorb a database fault: they log it and answer as if the
-//! mailbox were empty. `expunge_mails_by_uid` and the chunk readers report
-//! theirs.
+//! mailbox were empty. `expunge_deleted_mails`, `expunge_mails_by_uid` and
+//! the chunk readers report theirs.
 //!
 //! ```ignore
 //! let mails = get_mails_by_range(user_id, None, false, 1.0, 50.0, true, &["mail_id", "read"], None, None).await;
@@ -820,8 +820,9 @@ async fn expunge_domain(user_id: &str, filters: &[(&str, Filter)]) -> DbResult<V
     Ok(rows.iter().map(|row| integer(row, UID_DOMAIN).unwrap_or(0)).collect())
 }
 
-/// EXPUNGE: marks the mailbox's `\Deleted` messages expunged (the rows stay)
-/// and returns their UIDs. A database fault reads as nothing expunged.
+/// EXPUNGE / CLOSE: marks the mailbox's `\Deleted` messages expunged (the rows
+/// stay) and returns their UIDs. Fails on a database fault, so the caller
+/// answers `NO` rather than reporting a removal that did not happen.
 ///
 /// Only the unified Sent view takes the single UPDATE. INBOX and the utility
 /// views first look up their `\Deleted` mails less those filed somewhere
@@ -831,7 +832,12 @@ async fn expunge_domain(user_id: &str, filters: &[(&str, Filter)]) -> DbResult<V
 /// A login scoped to some `domains` expunges only their mail; on the unified
 /// Sent view the filter bag cannot carry that predicate, so the rows are
 /// selected and expunged by id.
-pub async fn expunge_deleted_mails(user_id: &str, mailbox: Option<&str>, sent: bool, domains: Option<&[String]>) -> Vec<i64> {
+pub async fn expunge_deleted_mails(
+    user_id: &str,
+    mailbox: Option<&str>,
+    sent: bool,
+    domains: Option<&[String]>,
+) -> DbResult<Vec<i64>> {
     let expunged = if !uses_domain_uid_space(mailbox) {
         expunge_mapped(
             user_id,
@@ -852,10 +858,10 @@ pub async fn expunge_deleted_mails(user_id: &str, mailbox: Option<&str>, sent: b
         )
         .await
     };
-    expunged.unwrap_or_else(|error| {
-        logger::error_with("Failed to expunge deleted mails", json!({}), &error);
-        Vec::new()
-    })
+    if let Err(error) = &expunged {
+        logger::error_with("Failed to expunge deleted mails", json!({}), error);
+    }
+    expunged
 }
 
 /// Marks the named UIDs of one mailbox expunged, whatever their `\Deleted`
@@ -1704,7 +1710,7 @@ mod tests {
             expunge_deleted_mails(USER, None, true, None),
         )
         .await;
-        assert_eq!(uids, vec![2, 7]);
+        assert_eq!(uids.unwrap(), vec![2, 7]);
         assert!(is(&trace[0], build_modseq_query(USER)));
         let update = mails_table()
             .prepare_update_where(
@@ -1731,7 +1737,7 @@ mod tests {
                 expunge_deleted_mails(USER, mailbox, false, None),
             )
             .await;
-            assert_eq!(uids, vec![2]);
+            assert_eq!(uids.unwrap(), vec![2]);
             assert!(is(&trace[0], build_expunge_deleted_inbox_query(USER, mailbox, false, None)));
             assert_eq!(trace.len(), 3);
         }
@@ -1740,7 +1746,7 @@ mod tests {
     #[tokio::test]
     async fn a_mapped_expunge_with_nothing_deleted_reserves_and_writes_nothing() {
         let (uids, trace) = with_script(vec![rows(json!([]))], expunge_deleted_mails(USER, Some("Archive"), false, None)).await;
-        assert!(uids.is_empty());
+        assert!(uids.unwrap().is_empty());
         assert_eq!(trace.len(), 1);
         assert!(is(&trace[0], build_expunge_deleted_select_query(USER, Some("Archive"), false, None)));
     }
@@ -1758,7 +1764,7 @@ mod tests {
             expunge_deleted_mails(USER, Some("Archive"), false, None),
         )
         .await;
-        assert_eq!(uids, vec![9]);
+        assert_eq!(uids.unwrap(), vec![9]);
         let update = mails_table()
             .prepare_update_where(
                 &[
@@ -1795,15 +1801,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failed_expunge_reads_as_nothing_expunged() {
+    async fn a_failed_expunge_reports_the_fault() {
         let (uids, _) = with_script(vec![fault("08006")], expunge_deleted_mails(USER, None, false, None)).await;
-        assert!(uids.is_empty());
+        assert_eq!(uids.unwrap_err().code.as_deref(), Some("08006"));
         let (uids, _) = with_script(
             vec![rows(json!([{ "mail_id": MAIL, "uid": 4 }])), fault("08006")],
             expunge_deleted_mails(USER, Some("Archive"), false, None),
         )
         .await;
-        assert!(uids.is_empty());
+        assert_eq!(uids.unwrap_err().code.as_deref(), Some("08006"));
     }
 
     #[tokio::test]
@@ -2133,13 +2139,13 @@ mod tests {
 
             // INBOX leaves the mail filed elsewhere; the box it is filed in
             // removes it.
-            assert_eq!(expunge_deleted_mails(&user, None, false, None).await, vec![1]);
+            assert_eq!(expunge_deleted_mails(&user, None, false, None).await.unwrap(), vec![1]);
             assert!(stored(&lone).await.4);
             assert!(!stored(&filed).await.4);
             assert!(stored(&lone).await.3 > 1);
-            assert_eq!(expunge_deleted_mails(&user, Some("Archive"), false, None).await, vec![20]);
+            assert_eq!(expunge_deleted_mails(&user, Some("Archive"), false, None).await.unwrap(), vec![20]);
             assert!(stored(&filed).await.4);
-            assert!(expunge_deleted_mails(&user, Some("Archive"), false, None).await.is_empty());
+            assert!(expunge_deleted_mails(&user, Some("Archive"), false, None).await.unwrap().is_empty());
 
             // MOVE removes named UIDs whatever their flags.
             assert_eq!(expunge_mails_by_uid(&user, None, false, &[3, 99], None).await.unwrap(), vec![3]);
@@ -2155,9 +2161,9 @@ mod tests {
             mail(7, 3, vec![("sent", true.into()), deleted(), from("a@one.test")]).await;
             mail(8, 4, vec![("sent", true.into()), deleted(), from("b@two.test")]).await;
             let one = vec!["one.test".to_string()];
-            assert_eq!(sorted(expunge_deleted_mails(&user, None, true, Some(&one)).await), vec![1, 3]);
-            assert_eq!(expunge_deleted_mails(&user, None, true, None).await, vec![4]);
-            assert!(expunge_deleted_mails(&user, None, true, None).await.is_empty());
+            assert_eq!(sorted(expunge_deleted_mails(&user, None, true, Some(&one)).await.unwrap()), vec![1, 3]);
+            assert_eq!(expunge_deleted_mails(&user, None, true, None).await.unwrap(), vec![4]);
+            assert!(expunge_deleted_mails(&user, None, true, None).await.unwrap().is_empty());
             assert_eq!(expunge_mails_by_uid(&user, None, true, &[2], Some(&one)).await.unwrap(), vec![2]);
             assert!(expunge_mails_by_uid(&user, None, true, &[2], None).await.unwrap().is_empty());
         })

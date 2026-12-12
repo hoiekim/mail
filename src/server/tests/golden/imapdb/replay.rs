@@ -537,7 +537,12 @@ async fn run_repository(name: &str, args: &Value) -> Value {
             let criteria: Vec<SimplifiedCriterion> = list(args, "criteria").iter().map(criterion_of).collect();
             returned(json!(repository::search_mails_by_uid(USER, mailbox, sent(), &criteria, None).await))
         }
-        "expungeDeletedMails" => returned(json!(repository::expunge_deleted_mails(USER, mailbox, sent(), None).await)),
+        "expungeDeletedMails" => {
+            match repository::expunge_deleted_mails(USER, mailbox, sent(), None).await {
+                Ok(uids) => returned(json!(uids)),
+                Err(error) => threw(&error),
+            }
+        }
         "expungeMailsByUid" => {
             match repository::expunge_mails_by_uid(USER, mailbox, sent(), &integers(&args["uids"]), None).await {
                 Ok(uids) => returned(json!(uids)),

@@ -820,14 +820,12 @@ impl Store {
         )
     }
 
-    /// EXPUNGE: removes the `\Deleted` messages of a mailbox and returns
-    /// their UIDs.
-    ///
-    /// The repository absorbs a database fault and reports nothing expunged,
-    /// so this is always `Ok`; the shape is kept for the session.
+    /// EXPUNGE / CLOSE: removes the `\Deleted` messages of a mailbox and
+    /// returns their UIDs. Fails on a database fault, so CLOSE and EXPUNGE
+    /// answer `NO` rather than reporting a removal that did not happen.
     pub async fn expunge(&self, mailbox: &str) -> DbResult<Vec<i64>> {
         let (mailbox_arg, is_sent) = resolve_mapped_box(mailbox);
-        Ok(expunge_deleted_mails(&self.user.id, mailbox_arg, is_sent, self.scope.domains.as_deref()).await)
+        expunge_deleted_mails(&self.user.id, mailbox_arg, is_sent, self.scope.domains.as_deref()).await
     }
 
     /// Removes the named UIDs from a mailbox without touching `\Deleted`, for
@@ -1570,8 +1568,12 @@ mod tests {
         assert_eq!(uids, Some(Vec::new()));
         let (counts, _) = with_script(vec![fault("08006")], store().count_messages("INBOX")).await;
         assert_eq!(counts, Some(MessageCounts::default()));
+    }
+
+    #[tokio::test]
+    async fn expunge_propagates_a_database_fault() {
         let (expunged, _) = with_script(vec![fault("08006")], store().expunge("INBOX")).await;
-        assert_eq!(expunged.unwrap(), Vec::<i64>::new());
+        assert_eq!(expunged.unwrap_err().code.as_deref(), Some("08006"));
     }
 
     // Store::get_uid_next — counter key axis

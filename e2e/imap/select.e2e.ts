@@ -395,21 +395,20 @@ describe("CLOSE, UNSELECT and CHECK", () => {
     imap.close();
   });
 
-  test("CLOSE does not expunge messages flagged \\Deleted", async () => {
-    // NOTE: RFC 3501 6.4.2 has CLOSE permanently remove \Deleted messages
-    // from a mailbox selected read-write. Here CLOSE only deselects, exactly
-    // like UNSELECT.
-    const user = await userWithMail(2);
+  test("CLOSE removes the messages flagged \\Deleted, without untagged EXPUNGE responses", async () => {
+    const user = await userWithMail(3);
     const imap = await session(user, "INBOX");
-    await imap.command("STORE 1 +FLAGS.SILENT (\\Deleted)");
+    await imap.command("STORE 1,3 +FLAGS.SILENT (\\Deleted)");
     expect((await imap.command("CLOSE")).lines).toEqual(["A4 OK CLOSE completed"]);
+    expect((await imap.command("FETCH 1 UID")).lines).toEqual(["A5 BAD No mailbox selected"]);
     const again = await imap.command("SELECT INBOX");
-    expect(again.untagged[0]).toBe("* 2 EXISTS");
-    expect((await imap.command("FETCH 1 FLAGS")).untagged).toEqual(["* 1 FETCH (FLAGS (\\Deleted))"]);
+    expect(again.untagged[0]).toBe("* 1 EXISTS");
+    expect((await imap.command("FETCH 1:* (UID FLAGS)")).untagged).toEqual(["* 1 FETCH (UID 2 FLAGS ())"]);
     const rows = await server.db.pick("mails", ["deleted", "expunged"], { user_id: user.id }, "uid_domain");
     expect(rows).toEqual([
-      { deleted: true, expunged: false },
+      { deleted: true, expunged: true },
       { deleted: false, expunged: false },
+      { deleted: true, expunged: true },
     ]);
     imap.close();
   });
@@ -424,13 +423,15 @@ describe("CLOSE, UNSELECT and CHECK", () => {
     imap.close();
   });
 
-  test("CLOSE and UNSELECT work on an examined mailbox", async () => {
+  test("CLOSE and UNSELECT work on an examined mailbox, and remove nothing", async () => {
     const user = await userWithMail(1);
-    const imap = await session(user);
+    const imap = await session(user, "INBOX");
+    await imap.command("STORE 1 +FLAGS.SILENT (\\Deleted)");
     await imap.command("EXAMINE INBOX");
-    expect((await imap.command("CLOSE")).lines).toEqual(["A3 OK CLOSE completed"]);
+    expect((await imap.command("CLOSE")).lines).toEqual(["A5 OK CLOSE completed"]);
     await imap.command("EXAMINE INBOX");
-    expect((await imap.command("UNSELECT")).lines).toEqual(["A5 OK UNSELECT completed"]);
+    expect((await imap.command("UNSELECT")).lines).toEqual(["A7 OK UNSELECT completed"]);
+    expect((await imap.command("STATUS INBOX (MESSAGES)")).untagged).toEqual(['* STATUS "INBOX" (MESSAGES 1)']);
     imap.close();
   });
 
