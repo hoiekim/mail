@@ -868,6 +868,11 @@ impl AuthClient {
         })
     }
 
+    /// Where [`AuthClient::start_login`] sends the browser, without its query.
+    pub async fn authorization_endpoint(&self) -> Result<String, AuthError> {
+        Ok(self.inner.discover().await?.authorization_endpoint.clone())
+    }
+
     /// Completes a sign-in at the callback. `request_url` is the URL the
     /// provider sent the browser back to, absolute or just path and query;
     /// `cookie_header` is the request's `Cookie` header.

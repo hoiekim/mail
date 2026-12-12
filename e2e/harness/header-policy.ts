@@ -315,6 +315,8 @@ export const answerKinds = (request: AnsweredRequest, status: number): AnswerKin
   const readsBack = request.method === "GET" || request.method === "HEAD";
   if (isApi(request.pathname)) {
     if (readsBack && status === 302 && isSignInRoute(request.pathname)) return ["redirect"];
+    // mcp/oauth.rs `finish_sso_consent`: a connector's consent that cannot be finished is a page.
+    if (readsBack && status === 400 && isCallback(request)) return ["html", "json"];
     if (readsBack && [200, 206, 304, 416].includes(status) && attachmentId(request.pathname))
       return ["attachment", "json"];
     // Routing reads /api in any letter case, but error_handler.rs `is_api_path`
@@ -389,6 +391,15 @@ const SESSION_COOKIE = /^connect\.sid=s%3A[^;]+; Path=\/; Expires=([^;]+); HttpO
 /** auth_client.rs `COOKIE_ATTRIBUTES` and `LOGIN_TTL_S`; sso/sign_in.rs `CLEAR_LOGIN_COOKIE`. */
 const LOGIN_COOKIE = /^__Host-login=[A-Za-z0-9_-]+; Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=300$/;
 const CLEAR_LOGIN_COOKIE = "__Host-login=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0";
+/**
+ * mcp/oauth.rs `consent_cookie`: a consent waiting on its provider sign-in,
+ * set by the consent form's answer and cleared by the callback that finishes it.
+ */
+const CONSENT_COOKIE = /^__Host-mcp-consent=mcp1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+; Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=300$/;
+const CLEAR_CONSENT_COOKIE = "__Host-mcp-consent=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0";
+const isConsentAnswer = (request: AnsweredRequest) =>
+  request.method === "POST" && connectorPath(request.pathname) === "/oauth/authorize";
+const isCallback = (request: AnsweredRequest) => /^\/api\/auth\/callback\/?$/i.test(request.pathname);
 
 const checkCookies = (
   request: AnsweredRequest,
@@ -409,10 +420,15 @@ const checkCookies = (
       else if (!request.secure)
         problems.push(`a Secure session cookie on a request that did not arrive over HTTPS: ${line}`);
     } else if (name === "__Host-login") {
-      const starts = /^\/api\/auth\/login\/?$/i.test(request.pathname);
-      const clears = /^\/api\/auth\/callback\/?$/i.test(request.pathname);
+      // A connector's consent starts a sign-in of its own (mcp/oauth.rs `start_sso_consent`).
+      const starts = /^\/api\/auth\/login\/?$/i.test(request.pathname) || isConsentAnswer(request);
+      const clears = isCallback(request);
       if (!(starts && LOGIN_COOKIE.test(line)) && !(clears && line === CLEAR_LOGIN_COOKIE)) {
         problems.push(`a login cookie unlike the one ${request.pathname} sets: ${line}`);
+      }
+    } else if (name === "__Host-mcp-consent") {
+      if (!(isConsentAnswer(request) && CONSENT_COOKIE.test(line)) && !(isCallback(request) && line === CLEAR_CONSENT_COOKIE)) {
+        problems.push(`a consent cookie unlike the one ${request.pathname} sets: ${line}`);
       }
     } else {
       problems.push(`a cookie the server never sets: ${line}`);
@@ -494,7 +510,7 @@ const CONSENT_PAGE_POLICY = new RegExp(
   "^" +
     SECURITY_HEADERS["content-security-policy"]
       .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-      .replace(/form-action 'self'$/, "form-action 'self'( https?://[^\\s;']+)?") +
+      .replace(/form-action 'self'$/, "form-action 'self'( https?://[^\\s;']+){0,2}") +
     "$"
 );
 

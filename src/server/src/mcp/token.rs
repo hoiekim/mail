@@ -77,6 +77,9 @@ pub struct Code {
     pub auth_time: i64,
     /// How the user proved who they were, [`VIA_PASSWORD`] or [`VIA_SSO`].
     pub via: String,
+    /// The row a [`VIA_SSO`] grant keeps its provider sign-in in (`grants`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gid: Option<String>,
 }
 
 /// An access or refresh token.
@@ -94,18 +97,37 @@ pub struct Grant {
     pub auth_time: i64,
     /// How the user proved who they were, [`VIA_PASSWORD`] or [`VIA_SSO`].
     pub via: String,
+    /// The row a [`VIA_SSO`] grant keeps its provider sign-in in (`grants`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gid: Option<String>,
+}
+
+/// A consent the user gave, waiting on the provider sign-in made for it:
+/// what the code will carry once that sign-in comes back. It travels in a
+/// cookie of the browser that gave it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Pending {
+    pub typ: String,
+    /// [`client_digest`] of the client the user allowed.
+    pub cid: String,
+    pub client_name: String,
+    pub redirect_uri: String,
+    pub challenge: String,
+    pub state: Option<String>,
+    pub exp: i64,
 }
 
 /// The user signed in with their password, on the consent page or in the
 /// session it found.
 pub const VIA_PASSWORD: &str = "password";
-/// The session the consent page found came from single sign-on.
+/// The user signed in at the provider, in a sign-in made for this grant.
 pub const VIA_SSO: &str = "sso";
 
 pub const TYP_CLIENT: &str = "client";
 pub const TYP_CODE: &str = "code";
 pub const TYP_ACCESS: &str = "access";
 pub const TYP_REFRESH: &str = "refresh";
+pub const TYP_PENDING: &str = "pending";
 
 /// Signs and opens the values, under a key derived from a secret.
 pub struct Signer {
@@ -208,6 +230,7 @@ mod tests {
             exp,
             auth_time: now(),
             via: VIA_PASSWORD.into(),
+            gid: None,
         }
     }
 

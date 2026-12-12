@@ -4,14 +4,16 @@
 //! The connector is read-only. Its tools are in [`tools`], the JSON-RPC
 //! endpoint in [`server`], and the sign-in in [`oauth`]: discovery
 //! (RFC 9728, RFC 8414), dynamic client registration (RFC 7591), the
-//! authorization-code grant with PKCE, and refresh. Nothing of it is stored:
-//! every client id, code and token is a value this server signed
-//! ([`token`]), and an access token holds only while the account's
-//! credential generation is the one it was issued against, so a password
-//! change, or the provider revoking a single sign-on account, ends every
-//! connector grant with the account's sessions.
+//! authorization-code grant with PKCE, and refresh. Every client id, code
+//! and token is a value this server signed ([`token`]), and an access token
+//! holds only while the account's credential generation is the one it was
+//! issued against, so a password change, or the provider revoking a single
+//! sign-on account, ends every connector grant with the account's sessions.
+//! A grant made through single sign-on also keeps a provider sign-in of its
+//! own, re-checked as a web session's is ([`grants`]); nothing else is stored.
 
 pub mod config;
+pub mod grants;
 pub mod oauth;
 mod page;
 pub mod server;

@@ -9,12 +9,16 @@ use base64::Engine;
 use serde_json::{json, Map, Value};
 
 use super::config::{base_url, is_allowed_redirect_uri, resource};
+use super::grants::{check_grant_at, extend_grant, new_grant_id, store_grant, SessionsTable};
 use super::page::{render_consent, render_error, ConsentPage};
 use super::token::{
-    client_digest, is_valid_verifier, now, random_id, s256_challenge, Client, Code, Grant, Signer, ACCESS_LIFETIME,
-    CODE_LIFETIME, MAX_TOKEN_LENGTH, REFRESH_LIFETIME, TYP_ACCESS, TYP_CLIENT, TYP_CODE, TYP_REFRESH, VIA_PASSWORD,
-    VIA_SSO,
+    client_digest, is_valid_verifier, now, random_id, s256_challenge, Client, Code, Grant, Pending, Signer,
+    ACCESS_LIFETIME, CODE_LIFETIME, MAX_TOKEN_LENGTH, REFRESH_LIFETIME, TYP_ACCESS, TYP_CLIENT, TYP_CODE,
+    TYP_PENDING, TYP_REFRESH, VIA_PASSWORD, VIA_SSO,
 };
+use crate::auth_client::StartLoginOptions;
+use crate::http::session::read_cookie;
+use crate::sso::sign_in::{sso_error_code_of_auth, CompletedSignIn, SsoErrorCode};
 use crate::http::rate_limit::{get_client_ip, login_limiter};
 use crate::http::request::{read_text_body, HttpRequest, Query};
 use crate::http::respond::{json as json_response, redirect, send, Response};
@@ -35,6 +39,15 @@ const MAX_REDIRECT_URIS: usize = 10;
 const MAX_STATE_LENGTH: usize = 2048;
 /// The largest form the consent page or the token endpoint reads.
 const FORM_LIMIT: usize = 64 * 1024;
+
+/// The cookie a consent waiting on its provider sign-in travels in.
+const CONSENT_COOKIE: &str = "__Host-mcp-consent";
+/// Browsers keep a cookie of up to 4096 bytes, its name and attributes included.
+const MAX_CONSENT_COOKIE_VALUE: usize = 3800;
+/// The local path a connector's provider sign-in carries as where it returns
+/// to. The callback sees it and finishes the consent instead of starting a
+/// browser session; nothing is served there.
+pub const SSO_RETURN_PATH: &str = "/oauth/authorize/sso";
 
 const AUTH_METHOD_NONE: &str = "none";
 const AUTH_METHOD_POST: &str = "client_secret_post";
@@ -294,38 +307,57 @@ fn origin_of(uri: &str) -> Option<String> {
 /// redirect there: `form-action` governs where a submitted form may end up,
 /// redirects included, and the app's own policy allows only itself.
 fn html(body: String, status: u16, redirect_uri: Option<&str>) -> Response {
+    html_allowing(body, status, &[redirect_uri.unwrap_or_default()])
+}
+
+/// An HTML page whose form may lead to these URLs' origins, besides this one.
+/// `form-action` holds every redirect the form's answer goes through.
+fn html_allowing(body: String, status: u16, urls: &[&str]) -> Response {
     let mut response = send(body, status, "text/html; charset=utf-8");
     response.set_header("Cache-Control", "no-store");
-    let form_action = match redirect_uri.and_then(origin_of) {
-        Some(origin) => format!("'self' {origin}"),
-        None => "'self'".to_string(),
-    };
+    let mut form_action = "'self'".to_string();
+    for origin in urls.iter().filter_map(|url| origin_of(url)) {
+        if !form_action.split(' ').any(|source| source == origin) {
+            form_action.push(' ');
+            form_action.push_str(&origin);
+        }
+    }
     response.set_header("Content-Security-Policy", crate::http::content_security_policy(&form_action));
     response
 }
 
-fn consent_response(req: &HttpRequest, request: &AuthorizeRequest, params: &[(&str, String)], error: Option<&str>, status: u16) -> Response {
+/// Where the provider's sign-in page is, while single sign-on is on and the
+/// provider can be reached.
+async fn provider_sign_in_url() -> Option<String> {
+    let sso = crate::sso::get_sso()?;
+    sso.client.authorization_endpoint().await.ok()
+}
+
+async fn consent_response(
+    req: &HttpRequest,
+    request: &AuthorizeRequest,
+    params: &[(&str, String)],
+    error: Option<&str>,
+    status: u16,
+) -> Response {
     let signed_in_as = req.session.user.as_ref().map(|user| user.username.clone());
     let redirect_host = url::Url::parse(&request.redirect_uri)
         .ok()
         .and_then(|url| url.host_str().map(str::to_string))
         .unwrap_or_default();
-    // Single sign-on comes back to this same request.
-    let sso_url = crate::sso::get_sso().map(|_| {
-        let query: Vec<String> = params.iter().map(|(k, v)| format!("{k}={}", js::encode_uri_component(v))).collect();
-        let return_to = format!("/oauth/authorize?{}", query.join("&"));
-        format!("/api/auth/login?returnTo={}", js::encode_uri_component(&return_to))
-    });
+    let provider = provider_sign_in_url().await;
     let page = ConsentPage {
         params,
         client_name: &request.client.name,
         redirect_host: &redirect_host,
         signed_in_as: signed_in_as.as_deref(),
         password_form: is_local_login_allowed(),
-        sso_url,
+        sso: crate::sso::get_sso().is_some() && !(req.session.user.is_some() && req.session.auth.is_none()),
         error,
     };
-    html(render_consent(&page), status, Some(&request.redirect_uri))
+    // Allowing with single sign-on goes through the provider's sign-in page.
+    let urls = [request.redirect_uri.as_str(), provider.as_deref().unwrap_or_default()];
+    html_allowing(render_consent(&page), status, &urls)
 }
 
 fn carried_params(get: &dyn Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
@@ -346,7 +378,7 @@ pub async fn authorize_page(req: &mut HttpRequest) -> anyhow::Result<Response> {
         Err(refusal) => return Ok(refusal_response(refusal)),
     };
     let params = carried_params(&get);
-    Ok(consent_response(req, &request, &params, None, 200))
+    Ok(consent_response(req, &request, &params, None, 200).await)
 }
 
 fn is_form(req: &HttpRequest) -> bool {
@@ -432,27 +464,37 @@ pub async fn authorize_decision(req: &mut HttpRequest) -> anyhow::Result<Respons
 
     let username = get("username").filter(|value| !js::trim(value).is_empty());
     let password = get("password").filter(|value| !value.is_empty());
-    let (user, via) = match (username, password) {
+    // A browser session from single sign-on is never used as it is: the
+    // grant gets a provider sign-in of its own below.
+    let password_session = req.session.user.clone().filter(|_| req.session.auth.is_none());
+    let user = match (username, password) {
         (Some(username), Some(password)) if is_local_login_allowed() => {
             match sign_in_with_password(req, &username, &password).await? {
-                PasswordSignIn::User(user) => (user, VIA_PASSWORD),
-                PasswordSignIn::Refused(message) => return Ok(consent_response(req, &request, &params, Some(message), 401)),
+                PasswordSignIn::User(user) => user,
+                PasswordSignIn::Refused(message) => {
+                    return Ok(consent_response(req, &request, &params, Some(message), 401).await)
+                }
                 PasswordSignIn::Limited => {
-                    return Ok(consent_response(req, &request, &params, Some("Too many sign-in attempts. Try again later."), 429))
+                    let message = "Too many sign-in attempts. Try again later.";
+                    return Ok(consent_response(req, &request, &params, Some(message), 429).await);
                 }
             }
         }
-        // A session that came from single sign-on keeps what the provider
-        // gave it; any other was started with a password.
-        _ => match req.session.user.clone() {
-            Some(user) => (user, if req.session.auth.is_some() { VIA_SSO } else { VIA_PASSWORD }),
+        _ => match password_session {
+            // A browser session started with a password.
+            Some(user) => user,
+            // Otherwise single sign-on: a sign-in at the provider made for
+            // this grant alone, whether or not this browser is signed in.
+            None if crate::sso::get_sso().is_some() => {
+                return start_sso_consent(req, &signer, &request, &params).await;
+            }
             None => {
                 let message = if is_local_login_allowed() {
                     "Sign in to continue: enter your username and password."
                 } else {
                     "Sign in to continue."
                 };
-                return Ok(consent_response(req, &request, &params, Some(message), 401));
+                return Ok(consent_response(req, &request, &params, Some(message), 401).await);
             }
         },
     };
@@ -468,16 +510,135 @@ pub async fn authorize_decision(req: &mut HttpRequest) -> anyhow::Result<Respons
         exp: now() + CODE_LIFETIME,
         jti: random_id(),
         auth_time: now(),
-        via: via.into(),
+        via: VIA_PASSWORD.into(),
+        gid: None,
     });
-    logger::info("MCP connector authorized", json!({ "user_id": user.id, "client": request.client.name }));
+    logger::info("MCP connector authorized", json!({ "user_id": user.id, "client": request.client.name, "via": VIA_PASSWORD }));
+    Ok(redirect_to(&code_redirect(&request.redirect_uri, &code, request.state.as_deref())))
+}
+
+/// Where the browser goes back to the client with a code.
+fn code_redirect(redirect_uri: &str, code: &str, state: Option<&str>) -> String {
     let iss = base_url();
-    let mut pairs = vec![("code", code.as_str())];
-    if let Some(state) = &request.state {
+    let mut pairs = vec![("code", code)];
+    if let Some(state) = state {
         pairs.push(("state", state));
     }
     pairs.push(("iss", &iss));
-    Ok(redirect_to(&with_query(&request.redirect_uri, &pairs)))
+    with_query(redirect_uri, &pairs)
+}
+
+fn consent_cookie(value: &str, max_age: i64) -> String {
+    format!("{CONSENT_COOKIE}={value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={max_age}")
+}
+
+/// Allow, with single sign-on: keeps the consent in a cookie and sends the
+/// browser to the provider, to come back to [`finish_sso_consent`].
+async fn start_sso_consent(
+    req: &HttpRequest,
+    signer: &Signer,
+    request: &AuthorizeRequest,
+    params: &[(&str, String)],
+) -> anyhow::Result<Response> {
+    let Some(sso) = crate::sso::get_sso() else {
+        return Ok(consent_response(req, request, params, Some("Sign in to continue."), 401).await);
+    };
+    let pending = signer.seal(&Pending {
+        typ: TYP_PENDING.into(),
+        cid: client_digest(&request.client_id),
+        client_name: request.client.name.clone(),
+        redirect_uri: request.redirect_uri.clone(),
+        challenge: request.code_challenge.clone(),
+        state: request.state.clone(),
+        exp: now() + CODE_LIFETIME,
+    });
+    if pending.len() > MAX_CONSENT_COOKIE_VALUE {
+        return Ok(refusal_response(Refusal::Redirect {
+            redirect_uri: request.redirect_uri.clone(),
+            state: request.state.clone(),
+            error: "invalid_request",
+            description: "The redirect URI and state are too long to sign in with single sign-on.",
+        }));
+    }
+    let options = StartLoginOptions { return_to: Some(SSO_RETURN_PATH.into()), ..Default::default() };
+    match sso.client.start_login(&options).await {
+        Ok(started) => {
+            let cookies = [started.login_cookie, consent_cookie(&pending, CODE_LIFETIME)];
+            Ok(redirect(&started.redirect_url, &cookies))
+        }
+        Err(error) => {
+            let message = if sso_error_code_of_auth(&error) == SsoErrorCode::Unavailable {
+                logger::warn("Could not start a connector's single sign-on", json!({ "component": "mcp", "reason": error.to_string() }));
+                "The sign-in service cannot be reached. Try again later."
+            } else {
+                logger::error_with("Starting a connector's single sign-on failed", json!({ "component": "mcp" }), &error);
+                "Single sign-on failed. Try again later."
+            };
+            Ok(consent_response(req, request, params, Some(message), 503).await)
+        }
+    }
+}
+
+/// Whether a completed provider sign-in was made for a connector's consent.
+pub fn is_connector_sign_in(done: &CompletedSignIn) -> bool {
+    done.return_to == SSO_RETURN_PATH
+}
+
+/// `GET /api/auth/callback` for a sign-in [`start_sso_consent`] started:
+/// keeps what the provider gave in the grant's own row, and sends the browser
+/// back to the client with a code. The browser's own session, if any, is
+/// left as it was.
+pub async fn finish_sso_consent(req: &HttpRequest, done: &CompletedSignIn) -> anyhow::Result<Response> {
+    let clear = [done.clear_cookie.clone(), consent_cookie("", 0)];
+    let page = |message: &str, status: u16| {
+        let mut response = html(render_error(message), status, None);
+        for cookie in &clear {
+            response.append_header("Set-Cookie", cookie.clone());
+        }
+        response
+    };
+    let signer = Signer::current();
+    let pending = read_cookie(req.header("cookie"), CONSENT_COOKIE)
+        .and_then(|value| signer.open::<Pending>(&value, TYP_PENDING));
+    let Some(pending) = pending else {
+        return Ok(page("The connection request has expired. Start connecting again from the app you were connecting.", 400));
+    };
+    if !is_allowed_redirect_uri(&pending.redirect_uri) {
+        return Ok(page("The redirect URI is not one this client registered.", 400));
+    }
+    let back = |location: String| redirect(&location, &clear);
+    if done.auth.refresh_token.as_deref().is_none_or(str::is_empty) {
+        logger::warn("A connector's single sign-on came back without a refresh token", json!({ "component": "mcp" }));
+        let description = "The sign-in service gave nothing to keep access checked with.";
+        let mut pairs = vec![("error", "server_error"), ("error_description", description)];
+        if let Some(state) = &pending.state {
+            pairs.push(("state", state));
+        }
+        return Ok(back(with_query(&pending.redirect_uri, &pairs)));
+    }
+
+    let consented = now();
+    let gid = new_grant_id();
+    store_grant(&gid, &done.user, &done.auth, (consented + CODE_LIFETIME) * 1000).await?;
+    let code = signer.seal(&Code {
+        typ: TYP_CODE.into(),
+        sub: done.user.id.clone(),
+        pv: done.user.password_version.unwrap_or(1),
+        cid: pending.cid.clone(),
+        redirect_uri: pending.redirect_uri.clone(),
+        challenge: pending.challenge.clone(),
+        scope: SCOPE.into(),
+        exp: consented + CODE_LIFETIME,
+        jti: random_id(),
+        auth_time: consented,
+        via: VIA_SSO.into(),
+        gid: Some(gid),
+    });
+    logger::info(
+        "MCP connector authorized",
+        json!({ "user_id": done.user.id, "client": pending.client_name, "via": VIA_SSO }),
+    );
+    Ok(back(code_redirect(&pending.redirect_uri, &code, pending.state.as_deref())))
 }
 
 /// Codes already redeemed, until they expire: a code is good once. Kept in
@@ -536,11 +697,13 @@ fn sign_in_still_allowed(via: &str, local_login_allowed: bool, sso_on: bool) -> 
 }
 
 /// The account a grant was issued for, while the grant still holds: the way
-/// the user signed in is still allowed, the account exists, and its
-/// credential generation is not newer than the one the grant was issued
-/// against.
-async fn current_user(sub: &str, pv: i64, via: &str) -> anyhow::Result<Option<SignedUser>> {
-    if !sign_in_still_allowed(via, is_local_login_allowed(), crate::sso::get_sso().is_some()) {
+/// the user signed in is still allowed, the account exists, its credential
+/// generation is not newer than the one the grant was issued against, and a
+/// grant from single sign-on still passes its re-check with the provider
+/// (`grants`).
+async fn current_user(sub: &str, pv: i64, via: &str, gid: Option<&str>) -> anyhow::Result<Option<SignedUser>> {
+    let sso = crate::sso::get_sso();
+    if !sign_in_still_allowed(via, is_local_login_allowed(), sso.is_some()) {
         return Ok(None);
     }
     let Some(row) = find_user_model_by_id(sub).await? else {
@@ -548,6 +711,14 @@ async fn current_user(sub: &str, pv: i64, via: &str) -> anyhow::Result<Option<Si
     };
     if row.password_version.unwrap_or(1) > pv {
         return Ok(None);
+    }
+    if via == VIA_SSO {
+        let Some(gid) = gid else {
+            return Ok(None);
+        };
+        if !check_grant_at(&SessionsTable, sso.as_deref(), gid, sub, js::now_ms()).await? {
+            return Ok(None);
+        }
     }
     Ok(Some(SignedUser {
         id: row.user_id,
@@ -566,6 +737,7 @@ struct Consent<'a> {
     cid: &'a str,
     auth_time: i64,
     via: &'a str,
+    gid: Option<&'a str>,
 }
 
 /// When the grant started by a consent at `auth_time` ends, refreshes
@@ -589,6 +761,7 @@ fn issue_tokens(signer: &Signer, consent: &Consent) -> Response {
         exp,
         auth_time: consent.auth_time,
         via: consent.via.into(),
+        gid: consent.gid.map(str::to_string),
     };
     oauth_json(
         &json!({
@@ -643,10 +816,24 @@ pub async fn token(req: &mut HttpRequest) -> anyhow::Result<Response> {
             if !redeem(&code) {
                 return Ok(invalid_grant("The code has already been used."));
             }
-            if current_user(&code.sub, code.pv, &code.via).await?.is_none() {
+            if current_user(&code.sub, code.pv, &code.via, code.gid.as_deref()).await?.is_none() {
                 return Ok(invalid_grant("The account is no longer available."));
             }
-            let consent = Consent { sub: &code.sub, pv: code.pv, cid: &cid, auth_time: code.auth_time, via: &code.via };
+            // The grant's row lasts as long as the grant from now on.
+            if let Some(gid) = &code.gid {
+                let (end, _) = deadlines(code.auth_time, now());
+                if !extend_grant(gid, end * 1000).await? {
+                    return Ok(invalid_grant("The account is no longer available."));
+                }
+            }
+            let consent = Consent {
+                sub: &code.sub,
+                pv: code.pv,
+                cid: &cid,
+                auth_time: code.auth_time,
+                via: &code.via,
+                gid: code.gid.as_deref(),
+            };
             Ok(issue_tokens(&signer, &consent))
         }
         Some("refresh_token") => {
@@ -656,11 +843,18 @@ pub async fn token(req: &mut HttpRequest) -> anyhow::Result<Response> {
             if refresh.cid != cid {
                 return Ok(invalid_grant("The refresh token was issued to another client."));
             }
-            if refresh.aud != resource() || current_user(&refresh.sub, refresh.pv, &refresh.via).await?.is_none() {
+            let current = current_user(&refresh.sub, refresh.pv, &refresh.via, refresh.gid.as_deref());
+            if refresh.aud != resource() || current.await?.is_none() {
                 return Ok(invalid_grant("The grant has been revoked."));
             }
-            let consent =
-                Consent { sub: &refresh.sub, pv: refresh.pv, cid: &cid, auth_time: refresh.auth_time, via: &refresh.via };
+            let consent = Consent {
+                sub: &refresh.sub,
+                pv: refresh.pv,
+                cid: &cid,
+                auth_time: refresh.auth_time,
+                via: &refresh.via,
+                gid: refresh.gid.as_deref(),
+            };
             Ok(issue_tokens(&signer, &consent))
         }
         Some(_) => Ok(oauth_error(400, "unsupported_grant_type", "Only authorization_code and refresh_token are supported.")),
@@ -692,7 +886,7 @@ pub async fn authenticate(req: &HttpRequest) -> anyhow::Result<Bearer> {
     if grant.aud != resource() {
         return Ok(Bearer::Invalid);
     }
-    Ok(match current_user(&grant.sub, grant.pv, &grant.via).await? {
+    Ok(match current_user(&grant.sub, grant.pv, &grant.via, grant.gid.as_deref()).await? {
         Some(user) => Bearer::User(user),
         None => Bearer::Invalid,
     })
@@ -836,6 +1030,7 @@ mod tests {
             jti: random_id(),
             auth_time: now(),
             via: VIA_PASSWORD.into(),
+            gid: None,
         };
         assert!(redeem(&code));
         assert!(!redeem(&code));

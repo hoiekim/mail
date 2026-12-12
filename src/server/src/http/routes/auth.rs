@@ -49,6 +49,14 @@ async fn get_callback(req: &mut HttpRequest) -> anyhow::Result<Reply> {
         Ok(done) => done,
         Err(refused) => return Ok(answer(refused)),
     };
+    // A sign-in a connector's consent started grants the connector, and
+    // starts no browser session.
+    if crate::mcp::oauth::is_connector_sign_in(&done) {
+        return Ok(match crate::mcp::oauth::finish_sso_consent(req, &done).await {
+            Ok(response) => response.into(),
+            Err(error) => answer(sign_in_failure(&error)),
+        });
+    }
     Ok(match start_session(req, &done).await {
         Ok(()) => answer(done.redirect()),
         Err(error) => answer(sign_in_failure(&error)),

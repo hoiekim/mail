@@ -14,8 +14,10 @@ pub struct ConsentPage<'a> {
     pub signed_in_as: Option<&'a str>,
     /// Ask for a username and password (password sign-in is on).
     pub password_form: bool,
-    /// Where single sign-on starts and comes back here, when it is on.
-    pub sso_url: Option<String>,
+    /// Allow goes through a sign-in at the provider, unless the password
+    /// form is filled in: single sign-on is on, and the browser is not
+    /// signed in with a password.
+    pub sso: bool,
     /// Why the last attempt failed.
     pub error: Option<&'a str>,
 }
@@ -89,16 +91,27 @@ pub fn render_consent(page: &ConsentPage) -> String {
             body.push_str(&format!("<p>Signed in as <strong>{}</strong>.</p>", escape(username)));
         }
         None if page.password_form => {
-            body.push_str(
+            body.push_str(if page.sso {
+                "<p class=\"muted\">Sign in to the account to connect, or leave these empty to sign in with \
+                 single sign-on.</p>"
+            } else {
                 "<p class=\"muted\">Sign in to the account to connect. If you are already signed in to Mail \
-                 in this browser, you can leave these empty.</p>\
-                 <label for=\"username\">Username</label>\
+                 in this browser, you can leave these empty.</p>"
+            });
+            body.push_str(
+                "<label for=\"username\">Username</label>\
                  <input type=\"text\" id=\"username\" name=\"username\" autocomplete=\"username\" autocapitalize=\"none\">\
                  <label for=\"password\">Password</label>\
                  <input type=\"password\" id=\"password\" name=\"password\" autocomplete=\"current-password\">",
             );
         }
         None => {}
+    }
+    if page.sso && (page.signed_in_as.is_some() || !page.password_form) {
+        body.push_str(
+            "<p class=\"muted\">Allow takes you through single sign-on, to confirm the account this \
+             connection is for.</p>",
+        );
     }
     body.push_str(
         // Allow comes first, so pressing Enter in a field allows (the first
@@ -107,14 +120,6 @@ pub fn render_consent(page: &ConsentPage) -> String {
         "<div class=\"actions\"><button type=\"submit\" name=\"decision\" value=\"allow\">Allow</button>\
          <button type=\"submit\" name=\"decision\" value=\"deny\">Cancel</button></div></form>",
     );
-    if page.signed_in_as.is_none() {
-        if let Some(sso_url) = &page.sso_url {
-            body.push_str(&format!(
-                "<p class=\"muted\">Not signed in? <a href=\"{}\">Sign in with single sign-on</a>, then allow.</p>",
-                escape(sso_url)
-            ));
-        }
-    }
     document("Connect to Mail", &body)
 }
 
@@ -139,7 +144,7 @@ mod tests {
             redirect_host: "claude.ai",
             signed_in_as: Some("a&b"),
             password_form: true,
-            sso_url: None,
+            sso: false,
             error: Some("<i>bad</i>"),
         });
         assert!(!html.contains("<script>"));
@@ -159,7 +164,7 @@ mod tests {
             redirect_host: "claude.ai",
             signed_in_as: None,
             password_form: true,
-            sso_url: None,
+            sso: false,
             error: None,
         });
         let first_submit = html.find("type=\"submit\"").unwrap();
@@ -168,20 +173,42 @@ mod tests {
 
     #[test]
     fn the_password_form_shows_only_when_not_signed_in() {
-        let page = |signed_in_as, password_form| {
+        let page = |signed_in_as, password_form, sso| {
             render_consent(&ConsentPage {
                 params: &[],
                 client_name: "Claude",
                 redirect_host: "claude.ai",
                 signed_in_as,
                 password_form,
-                sso_url: Some("/api/auth/login?returnTo=%2Foauth".into()),
+                sso,
                 error: None,
             })
         };
-        assert!(page(None, true).contains("type=\"password\""));
-        assert!(!page(None, false).contains("type=\"password\""));
-        assert!(page(None, false).contains("single sign-on"));
-        assert!(!page(Some("alice"), false).contains("single sign-on"));
+        assert!(page(None, true, false).contains("type=\"password\""));
+        assert!(!page(None, false, true).contains("type=\"password\""));
+        assert!(!page(Some("alice"), true, false).contains("type=\"password\""));
+    }
+
+    #[test]
+    fn the_page_says_when_allow_goes_through_single_sign_on() {
+        let page = |signed_in_as, password_form, sso| {
+            render_consent(&ConsentPage {
+                params: &[],
+                client_name: "Claude",
+                redirect_host: "claude.ai",
+                signed_in_as,
+                password_form,
+                sso,
+                error: None,
+            })
+        };
+        let through_sso = "Allow takes you through single sign-on";
+        assert!(page(None, false, true).contains(through_sso));
+        assert!(page(Some("alice"), true, true).contains(through_sso));
+        // With the password form, its own words say so.
+        assert!(!page(None, true, true).contains(through_sso));
+        assert!(page(None, true, true).contains("leave these empty to sign in with single sign-on"));
+        assert!(!page(None, true, false).contains("single sign-on"));
+        assert!(!page(Some("alice"), true, false).contains("single sign-on"));
     }
 }

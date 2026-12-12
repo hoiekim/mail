@@ -1,9 +1,11 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import crypto from "crypto";
 import { addr, startServer, type TestServer } from "../harness";
 import { type ApiClient } from "../harness/client";
 import { createUser, giveDomains } from "../harness/fixtures";
-import { startIssuer } from "../harness/issuer";
+import { minutes, now } from "../harness/database";
+import { person, signIn, startIssuer, type FakeIssuer, type Identity } from "../harness/issuer";
+import { sessionCookie, sessionSecret } from "./core-helpers";
 import { newMailbox, type Mailbox } from "./mails-helpers";
 
 /**
@@ -628,7 +630,7 @@ describe("the sign-in mode", () => {
       const { verifier, challenge } = pkce();
       const params = authorizeParams(registration.client_id, challenge);
       const page = await client.get(`/oauth/authorize?${form(params)}`);
-      expect(page.text).toContain("Sign in with single sign-on");
+      expect(page.text).toContain("leave these empty to sign in with single sign-on");
       const consent = await decide(client, params, { username: user.username, password: user.password });
       expect(consent.status).toBe(302);
       const tokens = await redeem(client, {
@@ -657,4 +659,238 @@ describe("the sign-in mode", () => {
       await issuer.stop();
     }
   }, 90_000);
+});
+
+describe("a grant made through single sign-on", () => {
+  const MINUTE = 60 * 1000;
+  const DAY = 24 * 60 * MINUTE;
+  const alice = person("mcpalice");
+  let issuer: FakeIssuer;
+  let sso: TestServer;
+
+  beforeAll(async () => {
+    issuer = await startIssuer();
+    sso = await startServer({ env: issuer.env() });
+  }, 90_000);
+  afterAll(async () => {
+    await sso?.stop();
+    await issuer?.stop();
+  });
+  beforeEach(async () => {
+    await sso.db.remove("sessions");
+    issuer.resetReplies();
+    issuer.rotateRefreshTokens = false;
+    issuer.up();
+    issuer.clearCalls();
+  });
+
+  interface Row {
+    session_id: string;
+    session_username: string;
+    auth_sid: string | null;
+    auth_refresh_token: string | null;
+    auth_recheck_at: Date | null;
+    cookie_expires: Date | null;
+  }
+  const rows = () =>
+    sso.db.pick<Row>("sessions", [
+      "session_id", "session_username", "auth_sid", "auth_refresh_token", "auth_recheck_at", "cookie_expires",
+    ]);
+  const grantRows = async () => (await rows()).filter((row) => row.session_id.startsWith("connector:"));
+  const makeRecheckDue = async (minutesAgo = 1) => {
+    for (const row of await grantRows()) {
+      await sso.db.update("sessions", { session_id: row.session_id }, { auth_recheck_at: now().sub(minutes(minutesAgo)) });
+    }
+  };
+
+  /** Allows a connector from `client`'s browser, through the provider's sign-in as `who`. */
+  const allowThroughProvider = async (client: ApiClient, who: Identity) => {
+    const registration = await register(client);
+    const { verifier, challenge } = pkce();
+    const params = authorizeParams(registration.client_id, challenge);
+    const sent = await decide(client, params);
+    expect(sent.status).toBe(302);
+    const authorizeUrl = new URL(sent.headers.get("location")!);
+    expect(`${authorizeUrl.origin}${authorizeUrl.pathname}`).toBe(`${issuer.issuer}/oauth/authorize`);
+    const code = issuer.authorize(authorizeUrl, who);
+    const back = await client.get(
+      `/api/auth/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(authorizeUrl.searchParams.get("state")!)}`
+    );
+    return { registration, verifier, back };
+  };
+
+  /** Connects as `who` and redeems the code: the tokens. */
+  const connectThroughProvider = async (client: ApiClient, who: Identity = alice) => {
+    const { registration, verifier, back } = await allowThroughProvider(client, who);
+    expect(back.status).toBe(302);
+    const location = new URL(back.headers.get("location")!);
+    expect(`${location.origin}${location.pathname}`).toBe(CALLBACK);
+    expect(location.searchParams.get("state")).toBe("state-1");
+    expect(location.searchParams.get("iss")).toBe(BASE);
+    const { status, body } = await redeem(client, {
+      grant_type: "authorization_code",
+      code: location.searchParams.get("code")!,
+      redirect_uri: CALLBACK,
+      client_id: registration.client_id,
+      code_verifier: verifier,
+    });
+    expect(status).toBe(200);
+    return { clientId: registration.client_id as string, ...(body as { access_token: string; refresh_token: string }) };
+  };
+
+  const ping = async (token: string) => (await rpc(sso.client(), token, "ping")).status;
+  const refresh = (clientId: string, refreshToken: string) =>
+    redeem(sso.client(), { grant_type: "refresh_token", refresh_token: refreshToken, client_id: clientId });
+  const REVOKED = { error: "invalid_grant", error_description: "The grant has been revoked." };
+
+  test("signs in at the provider for the grant alone, starting no browser session", async () => {
+    const client = sso.client();
+    const page = await client.get(`/oauth/authorize?${form(authorizeParams((await register(client)).client_id, pkce().challenge))}`);
+    expect(page.text).toContain("Allow takes you through single sign-on");
+    expect(page.headers.get("content-security-policy")).toContain(`form-action 'self' https://claude.ai ${issuer.issuer}`);
+
+    const before = Date.now();
+    const tokens = await connectThroughProvider(client);
+    const after = Date.now();
+    expect(client.cookies.get("connect.sid")).toBeUndefined();
+    expect(client.cookies.get("__Host-mcp-consent")).toBeUndefined();
+
+    const all = await rows();
+    expect(all.length).toBe(1);
+    const [grant] = all;
+    expect(grant!.session_id).toStartWith("connector:");
+    expect(grant!.session_username).toBe("mcpalice");
+    expect(grant!.auth_sid).toBe("ses_mcpalice");
+    expect(issuer.refreshTokens.get(grant!.auth_refresh_token!)).toEqual({ who: alice, revoked: false });
+    expect(grant!.auth_recheck_at!.getTime()).toBeGreaterThanOrEqual(before + 10 * MINUTE - 1000);
+    expect(grant!.auth_recheck_at!.getTime()).toBeLessThanOrEqual(after + 10 * MINUTE);
+    // Redeeming the code made the row last as long as the grant.
+    expect(grant!.cookie_expires!.getTime()).toBeGreaterThanOrEqual(before + 30 * DAY - 1000);
+    expect(grant!.cookie_expires!.getTime()).toBeLessThanOrEqual(after + 30 * DAY);
+
+    expect(await ping(tokens.access_token)).toBe(200);
+    const accounts = await callTool(sso.client(), tokens.access_token, "list_accounts");
+    expect(accounts.isError).toBe(false);
+
+    // The grant's row is never a browser session, even under a cookie signed with the server's secret.
+    const asCookie = await sso.client().request("GET", "/api/users/login", {
+      headers: { Cookie: sessionCookie(grant!.session_id, sessionSecret(sso)) },
+    });
+    expect(asCookie.body.body.user).toBeUndefined();
+    expect((await grantRows()).length).toBe(1);
+  });
+
+  test("leaves the browser's own single sign-on session as it was", async () => {
+    const client = sso.client();
+    const { done } = await signIn(client, issuer, { who: alice });
+    expect(done.headers.get("location")).toBe("/");
+    const [web] = await rows();
+    const tokens = await connectThroughProvider(client);
+    expect(await ping(tokens.access_token)).toBe(200);
+    expect((await client.get("/api/users/login")).body.body.user.username).toBe("mcpalice");
+    const after = await rows();
+    expect(after.length).toBe(2);
+    // Its own provider fields and token are untouched; its expiry rolls with each request, as any session's.
+    const { cookie_expires: _rolled, ...kept } = after.find((row) => row.session_id === web!.session_id)!;
+    const { cookie_expires: _was, ...was } = web!;
+    expect(kept).toEqual(was);
+    const grant = after.find((row) => row.session_id !== web!.session_id)!;
+    expect(grant.auth_refresh_token).not.toBe(web!.auth_refresh_token);
+  });
+
+  test("a due re-check refreshes with the provider, and the next use asks nothing", async () => {
+    issuer.rotateRefreshTokens = true;
+    const tokens = await connectThroughProvider(sso.client());
+    const [row] = await grantRows();
+    await makeRecheckDue();
+    issuer.clearCalls();
+
+    expect(await ping(tokens.access_token)).toBe(200);
+    const refreshes = issuer.seen("/oauth/token");
+    expect(refreshes.length).toBe(1);
+    expect(refreshes[0]!.form.get("refresh_token")).toBe(row!.auth_refresh_token);
+    const [rechecked] = await grantRows();
+    expect(rechecked!.auth_refresh_token).not.toBe(row!.auth_refresh_token);
+    expect(rechecked!.auth_recheck_at!.getTime()).toBeGreaterThan(Date.now() + 9 * MINUTE);
+
+    issuer.clearCalls();
+    expect(await ping(tokens.access_token)).toBe(200);
+    expect((await refresh(tokens.clientId, tokens.refresh_token)).status).toBe(200);
+    expect(issuer.seen("/oauth/token")).toEqual([]);
+  });
+
+  test("parallel requests make one re-check", async () => {
+    issuer.rotateRefreshTokens = true;
+    const tokens = await connectThroughProvider(sso.client());
+    await makeRecheckDue();
+    issuer.clearCalls();
+    const statuses = await Promise.all(Array.from({ length: 5 }, () => ping(tokens.access_token)));
+    expect(statuses).toEqual([200, 200, 200, 200, 200]);
+    expect(issuer.seen("/oauth/token").length).toBe(1);
+  });
+
+  test("ends when the provider refuses the re-check", async () => {
+    const tokens = await connectThroughProvider(sso.client());
+    const [row] = await grantRows();
+    issuer.refreshTokens.get(row!.auth_refresh_token!)!.revoked = true;
+    await makeRecheckDue();
+
+    const { status, headers } = await rpc(sso.client(), tokens.access_token, "ping");
+    expect(status).toBe(401);
+    expect(headers.get("www-authenticate")).toEndWith(', error="invalid_token"');
+    expect(await grantRows()).toEqual([]);
+    const refused = await refresh(tokens.clientId, tokens.refresh_token);
+    expect({ status: refused.status, body: refused.body }).toEqual({ status: 400, body: REVOKED });
+  });
+
+  test("serves while the provider is down, until the re-check is an hour late", async () => {
+    const tokens = await connectThroughProvider(sso.client());
+    await issuer.down();
+    await makeRecheckDue(30);
+    expect(await ping(tokens.access_token)).toBe(200);
+    expect((await grantRows()).length).toBe(1);
+
+    await makeRecheckDue(61);
+    expect(await ping(tokens.access_token)).toBe(401);
+    expect(await grantRows()).toEqual([]);
+  });
+
+  test("ends with the provider session it signed in with", async () => {
+    const tokens = await connectThroughProvider(sso.client());
+    const delivered = await sso.client().request("POST", "/api/auth/events", {
+      body: issuer.eventToken({ "session.ended": { sid: "ses_mcpalice" } }),
+      headers: { "Content-Type": "application/secevent+jwt" },
+    });
+    expect(delivered.status).toBe(202);
+    expect(await grantRows()).toEqual([]);
+    expect(await ping(tokens.access_token)).toBe(401);
+    const refused = await refresh(tokens.clientId, tokens.refresh_token);
+    expect({ status: refused.status, body: refused.body }).toEqual({ status: 400, body: REVOKED });
+  });
+
+  test("a code never redeemed leaves a row that expires with it", async () => {
+    const before = Date.now();
+    const { back } = await allowThroughProvider(sso.client(), alice);
+    expect(back.status).toBe(302);
+    const [grant] = await grantRows();
+    expect(grant!.cookie_expires!.getTime()).toBeGreaterThanOrEqual(before + 5 * MINUTE - 1000);
+    expect(grant!.cookie_expires!.getTime()).toBeLessThanOrEqual(Date.now() + 5 * MINUTE);
+  });
+
+  test("a provider sign-in that comes back without its consent grants nothing", async () => {
+    const client = sso.client();
+    const registration = await register(client);
+    const params = authorizeParams(registration.client_id, pkce().challenge);
+    const sent = await decide(client, params);
+    const authorizeUrl = new URL(sent.headers.get("location")!);
+    client.cookies.delete("__Host-mcp-consent");
+    const code = issuer.authorize(authorizeUrl, alice);
+    const back = await client.get(
+      `/api/auth/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(authorizeUrl.searchParams.get("state")!)}`
+    );
+    expect(back.status).toBe(400);
+    expect(back.text).toContain("The connection request has expired.");
+    expect(back.headers.get("location")).toBeNull();
+    expect(await rows()).toEqual([]);
+  });
 });

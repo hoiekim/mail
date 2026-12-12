@@ -776,8 +776,9 @@ connector. Nothing needs turning on: the server answers at `/mcp`.
 In Claude, open **Settings → Connectors → Add custom connector**, name it, and
 give it `https://<APP_HOSTNAME>/mcp` (for example `https://mail.example.com/mcp`).
 Claude opens Mail's consent page. If you are signed in to Mail in that
-browser, press **Allow**; otherwise enter your username and password there
-first (with single sign-on, follow the sign-in link, then allow). Claude Code
+browser with a password, press **Allow**; otherwise enter your username and
+password there first. With single sign-on, **Allow** takes you through the
+provider's sign-in, which confirms the account the connection is for. Claude Code
 connects the same way: `claude mcp add --transport http mail https://mail.example.com/mcp`.
 
 The connector reads only. Its tools search mail, list a folder's messages
@@ -800,19 +801,25 @@ How it signs in:
   Add another client's exact callback to `MCP_REDIRECT_URIS` to let it in.
 - The URLs those documents name start with `https://<APP_HOSTNAME>`. Set
   `APP_URL` when the web app is served at another origin.
-- Nothing is stored: client ids, codes and tokens are values the server signs
-  with a key derived from `SECRET`. An access token lasts an hour. A
-  connection lasts thirty days from the moment you press **Allow**, however
-  often the client refreshes it; then connect again.
+- Client ids, codes and tokens are values the server signs with a key
+  derived from `SECRET`. An access token lasts an hour. A connection lasts
+  thirty days from the moment you press **Allow**, however often the client
+  refreshes it; then connect again.
+- A connection made through single sign-on gets a provider sign-in of its
+  own, separate from your browser's: signing out of Mail in the browser
+  leaves it connected. The server keeps that sign-in in the `sessions` table
+  under an id starting `connector:`, and re-checks it with the provider every
+  ten minutes, as it does a web session. A refused re-check ends the
+  connection; while the provider cannot be reached, the connection keeps
+  working for up to an hour past the due re-check. The provider ending that
+  sign-in (`session.ended`) ends the connection too.
 - A connection ends early, as a web session would, when you change your
   password, when the provider removes you under single sign-on, or when the
   way you signed in on the consent page is turned off: password sign-in (for
   a connection made with a password) or single sign-on (for one made through
   it). Changing `SECRET` ends every connection at once.
-- Unlike a web session, a connection made through single sign-on is not
-  re-checked with the provider every ten minutes: a removal the provider does
-  not send as an event takes effect when the connection's thirty days run out.
 - Removing the connector in Claude stops Claude using it. The tokens it held
-  are not revoked on their own (nothing is stored to revoke): they stop
-  working when the connection's thirty days run out, or at once when you
-  change your password.
+  are not revoked on their own: they stop working when the connection's
+  thirty days run out, or at once when you change your password. A
+  connection made through single sign-on also ends when you sign out at the
+  provider.
