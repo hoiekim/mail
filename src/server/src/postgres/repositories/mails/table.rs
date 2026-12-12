@@ -623,6 +623,11 @@ pub(crate) mod script {
         static SCRIPT: Arc<Mutex<Script>>;
     }
 
+    /// Whether the statements of this task are answered from a script.
+    pub(crate) fn active() -> bool {
+        SCRIPT.try_with(|_| ()).is_ok()
+    }
+
     pub(crate) fn intercept(statement: &Statement) -> Option<DbResult<Rows>> {
         SCRIPT
             .try_with(|script| {

@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use serde_json::{json, Map, Value};
 
+use super::account_cache;
 use super::http_query::{
     build_account_stats_query, build_delta_as_of_query, build_delta_eviction_query, build_mail_header_id_page_query,
     build_mail_headers_by_ids_query, build_mail_headers_query, build_search_account_stats_query,
@@ -311,7 +312,7 @@ pub struct AccountStat {
     pub latest: String,
 }
 
-fn account_stats(rows: Vec<Record>) -> Vec<AccountStat> {
+fn account_stats(rows: &[Record]) -> Vec<AccountStat> {
     let number = |row: &Record, key: &str| {
         let value = row.get(key).unwrap_or(&Value::Null);
         value.as_i64().or_else(|| value.as_f64().map(|f| f as i64)).unwrap_or(0)
@@ -337,8 +338,9 @@ pub async fn get_account_stats(
     // Only the mail of these of the owner's domains (a viewer's read).
     scope_domains: Option<&[String]>,
 ) -> Vec<AccountStat> {
-    match rows_of(build_account_stats_query(user_id, sent, domain_filter, spam_only, scope_domains)).await {
-        Ok(rows) => account_stats(rows),
+    let query = build_account_stats_query(user_id, sent, domain_filter, spam_only, scope_domains);
+    match account_cache::rows(user_id, query).await {
+        Ok(rows) => account_stats(&rows),
         Err(error) => {
             logger::error_with("Failed to get account stats", json!({}), &error);
             Vec::new()
@@ -349,7 +351,7 @@ pub async fn get_account_stats(
 /// Received accounts that own at least one mail matching a search term.
 pub async fn search_account_stats(user_id: &str, search_term: &str, domain_filter: Option<&[String]>) -> Vec<AccountStat> {
     match rows_of(build_search_account_stats_query(user_id, search_term, domain_filter)).await {
-        Ok(rows) => account_stats(rows),
+        Ok(rows) => account_stats(&rows),
         Err(error) => {
             logger::error_with("Failed to search account stats", json!({}), &error);
             Vec::new()
@@ -405,7 +407,7 @@ mod tests {
         map.insert("saved_count".into(), json!(0));
         map.insert("latest".into(), json!("2026-01-01T00:00:00.000Z"));
         assert_eq!(
-            account_stats(vec![map]),
+            account_stats(&[map]),
             vec![AccountStat {
                 address: "a@x.test".into(),
                 count: 3,

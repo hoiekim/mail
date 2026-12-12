@@ -36,6 +36,7 @@ use crate::imap::util::{
 };
 use crate::models::SignedUser;
 use crate::postgres::repositories::mailboxes::get_mailboxes_by_user;
+use crate::postgres::repositories::mails::account_cache;
 use crate::postgres::repositories::mails::core::{save_mail, Placement, SaveMailInput};
 use crate::postgres::repositories::mails::counters::{get_highest_modseq, get_uid_next, UidScope};
 use crate::postgres::repositories::mails::imap::{
@@ -44,7 +45,6 @@ use crate::postgres::repositories::mails::imap::{
 };
 use crate::postgres::repositories::mails::imap_query::{DateKey, SizeKey, TextKey};
 use crate::postgres::repositories::mails::model::PartialMailModel;
-use crate::postgres::repositories::mails::table::run;
 use crate::postgres::repositories::mails::views::domain_view_for_destination;
 use crate::postgres::DbResult;
 use crate::util::get_random_id;
@@ -420,9 +420,8 @@ async fn get_account_addresses(
     domain_filter: &[String],
     scope_domains: Option<&[String]>,
 ) -> Vec<String> {
-    match run(build_account_list_query(user_id, sent, domain_filter, scope_domains)).await {
-        Ok(result) => result
-            .rows
+    match account_cache::rows(user_id, build_account_list_query(user_id, sent, domain_filter, scope_domains)).await {
+        Ok(rows) => rows
             .iter()
             .map(|row| row.get("address").and_then(Value::as_str).unwrap_or_default().to_string())
             .collect(),
@@ -480,8 +479,10 @@ impl StoreScope {
 /// A client that polls with STATUS asks once per mailbox, every mailbox in a
 /// row, and an account with mail for hundreds of addresses has hundreds of
 /// account boxes. The listing behind an existence check reads every mail the
-/// user has, because the account boxes are derived from their addresses, so
-/// a fresh listing per STATUS turns one poll into hundreds of full reads.
+/// user has once any mail has changed since it was last read (`account_cache`),
+/// because the account boxes are derived from their addresses, so a fresh
+/// listing per STATUS while mail arrives turns one poll into hundreds of full
+/// reads.
 pub const STATUS_LISTING_TTL: Duration = Duration::from_secs(30);
 
 /// The mailbox names of the session's last successful listing, and when it
