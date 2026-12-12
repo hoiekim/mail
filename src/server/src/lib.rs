@@ -17,6 +17,7 @@ pub mod imap;
 pub mod js;
 pub mod logger;
 pub mod mails;
+pub mod mcp;
 pub mod mime;
 pub mod models;
 pub mod net;

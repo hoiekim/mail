@@ -8,6 +8,7 @@ Here's how Mail works, assuming domain name is `domain.com`.
 * Users can add domains of their own, proved by a DNS record, and receive and send mail for them
 * An owner can share a domain read-only with other users
 * All users can send emails using Mailgun (requires `MAILGUN_KEY` env var).
+* Claude can read and search a user's mail as a custom connector, at `https://<APP_HOSTNAME>/mcp`.
 
 Following is an example of running Mail as a web service.
 * https://mail.hoie.kim
@@ -16,3 +17,4 @@ Following is an example of running Mail as a web service.
 
 - [How To Setup](docs/how_to_setup.md)
 - [Single sign-on (optional)](docs/how_to_setup.md#single-sign-on-optional)
+- [Connect Claude (optional)](docs/how_to_setup.md#connect-claude-optional)

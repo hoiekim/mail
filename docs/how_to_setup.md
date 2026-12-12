@@ -680,3 +680,45 @@ that single sign-on created have no password anyone knows: they set one with
 **Forgot your password?**, which mails a link to the account's address (for an
 account created without an email address from the provider, that is its own
 mailbox, which its owner cannot read until they can sign in again).
+
+## Connect Claude (optional)
+
+Mail is an MCP server, so Claude can read and search your mail as a custom
+connector. Nothing needs turning on: the server answers at `/mcp`.
+
+In Claude, open **Settings → Connectors → Add custom connector**, name it, and
+give it `https://<APP_HOSTNAME>/mcp` (for example `https://mail.example.com/mcp`).
+Claude opens Mail's consent page. If you are signed in to Mail in that
+browser, press **Allow**; otherwise enter your username and password there
+first (with single sign-on, follow the sign-in link, then allow). Claude Code
+connects the same way: `claude mcp add --transport http mail https://mail.example.com/mcp`.
+
+The connector reads only. Its tools search mail, list a folder's messages
+(all accounts, or one address), read a message's text and the names of its
+attachments, follow its conversation, and list the accounts with their counts.
+It sees what you see in the web app, domains shared with you included. It
+cannot send, delete, move or flag anything, and reading a message through it
+leaves the message unread.
+
+How it signs in:
+
+- Discovery is at `/.well-known/oauth-protected-resource` and
+  `/.well-known/oauth-authorization-server`; clients register themselves at
+  `/oauth/register`, and the consent page and tokens are at
+  `/oauth/authorize` and `/oauth/token` (authorization code with PKCE, and
+  refresh). A reverse proxy has to pass those paths and `/mcp` to the app,
+  as it passes everything else.
+- A client may register only Claude's callbacks (claude.ai and claude.com) or
+  a loopback address (a client on your own machine, such as Claude Code).
+  Add another client's exact callback to `MCP_REDIRECT_URIS` to let it in.
+- The URLs those documents name start with `https://<APP_HOSTNAME>`. Set
+  `APP_URL` when the web app is served at another origin.
+- Nothing is stored: client ids, codes and tokens are values the server signs
+  with a key derived from `SECRET`. An access token lasts an hour and a
+  refresh token thirty days. Changing your password ends every connector's
+  access along with your sessions, as does the provider removing you under
+  single sign-on; then connect again. Changing `SECRET` ends every
+  connector's access at once.
+- Removing the connector in Claude stops Claude using it. The tokens it held
+  are not revoked on their own (nothing is stored to revoke): they stop
+  working when they expire, or at once when you change your password.

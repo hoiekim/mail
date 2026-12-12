@@ -124,7 +124,7 @@ pub async fn get_unified_headers(req: &mut HttpRequest) -> anyhow::Result<Reply>
 /// sending accounts for Sent, the spam bucket's for Spam, both sides for
 /// Saved, and the receiving accounts otherwise — the accounts the sidebar
 /// lists under that folder.
-fn unified_addresses(accounts: Accounts, options: &GetMailsOptions) -> Vec<String> {
+pub fn unified_addresses(accounts: Accounts, options: &GetMailsOptions) -> Vec<String> {
     let keys = |list: Vec<Account>| list.into_iter().map(|account| account.key);
     if options.spam {
         keys(accounts.spam).collect()
