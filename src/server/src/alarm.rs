@@ -613,10 +613,8 @@ mod tests {
         r#"{"error":"notify is no longer read: send threshold \">0\" to alarm on every event"}"#;
 
     /// The error the monitor answers 400 with to a push it refuses whole: an
-    /// event with `notify`, which it no longer reads, or with a `threshold`
-    /// that is not `>N` or `>N/<window>` (N and the window's count 1 to 7
-    /// digits, the window in `s`, `m`, `h` or `d`), where `>N` above 0 needs
-    /// the window.
+    /// event with `notify`, which it no longer reads, or with a `threshold` it
+    /// can't read. A `null` threshold is none.
     fn monitor_refusal(body: &str) -> Option<String> {
         let refused = |error: &str| Some(json!({ "error": error }).to_string());
         let Ok(event) = serde_json::from_str::<Value>(body) else {
@@ -625,20 +623,47 @@ mod tests {
         if event.get("notify").is_some() {
             return Some(NOTIFY_REFUSED.to_string());
         }
-        let digits = |text: &str| (1..=7).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_digit());
-        let well_formed = |threshold: &str| {
-            let Some(rest) = threshold.strip_prefix('>') else { return false };
-            match rest.split_once('/') {
-                Some((count, window)) => digits(count) && window.strip_suffix(['s', 'm', 'h', 'd']).is_some_and(digits),
-                None => digits(rest) && rest.bytes().all(|byte| byte == b'0'),
-            }
-        };
         match event.get("threshold") {
-            Some(threshold) if !threshold.as_str().is_some_and(well_formed) => {
-                refused("threshold must be \">0\" or \">N/<window>\"")
-            }
-            _ => None,
+            None | Some(Value::Null) => None,
+            Some(Value::String(threshold)) => threshold_refusal(threshold).and_then(|error| refused(&error)),
+            Some(_) => refused("threshold must be a string"),
         }
+    }
+
+    /// Why the monitor refuses a threshold, in its order and words: it reads
+    /// `>0`, or `>N/<window>` with N at most 100000 and the window a count of
+    /// `s`, `m`, `h` or `d` from 1s to 7d, N and the count 1 to 7 digits.
+    fn threshold_refusal(threshold: &str) -> Option<String> {
+        const SHAPE: &str = "threshold must be \">0\", or \">N/<window>\" such as \">20/1h\"";
+        let digits = |text: &str| (1..=7).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_digit());
+        let Some(rest) = threshold.strip_prefix('>') else { return Some(SHAPE.into()) };
+        let (count, window) = match rest.split_once('/') {
+            Some((count, window)) => (count, Some(window)),
+            None => (rest, None),
+        };
+        if !digits(count) {
+            return Some(SHAPE.into());
+        }
+        let over: u64 = count.parse().ok()?;
+        if over > 100_000 {
+            return Some("a threshold's N is at most 100000".into());
+        }
+        let Some(window) = window else {
+            return (over > 0).then(|| format!("a threshold over 0 needs a window: \">{over}/1h\" alarms once more than {over} come within an hour"));
+        };
+        let unit_ms: u64 = match window.bytes().last() {
+            Some(b's') => 1_000,
+            Some(b'm') => 60_000,
+            Some(b'h') => 3_600_000,
+            Some(b'd') => 86_400_000,
+            _ => return Some(SHAPE.into()),
+        };
+        let count = &window[..window.len() - 1];
+        if !digits(count) {
+            return Some(SHAPE.into());
+        }
+        let window_ms = count.parse::<u64>().ok()? * unit_ms;
+        (!(1_000..=7 * 86_400_000).contains(&window_ms)).then(|| "a threshold's window is 1s to 7d".into())
     }
 
     /// A local HTTP server standing in for the monitor or the webhook: it
@@ -729,13 +754,34 @@ mod tests {
         let notify = answer(json!({ "kind": "panic", "notify": true, "threshold": ">0" })).await;
         assert_eq!(notify, (400, NOTIFY_REFUSED.to_string()));
         assert_eq!(answer(json!({ "kind": "panic" })).await.0, 202, "no threshold");
-        for threshold in [">0", ">00", ">20/1h", ">0/7d", ">1234567/1234567s"] {
+        assert_eq!(answer(json!({ "threshold": null })).await.0, 202, "a null threshold is none");
+        for threshold in [">0", ">00", ">20/1h", ">0/7d", ">100000/1s", ">0100000/0000001h", ">1/168h", ">1/10080m"] {
             assert_eq!(answer(json!({ "threshold": threshold })).await.0, 202, "{threshold}");
         }
-        for threshold in [">5", ">12345678/1h", ">1/1w", ">1/h", ">/1h", "> 0", ">0 ", "0", ""] {
-            assert_eq!(answer(json!({ "threshold": threshold })).await.0, 400, "{threshold}");
+        let shape = "threshold must be \">0\", or \">N/<window>\" such as \">20/1h\"";
+        let window = "a threshold's window is 1s to 7d";
+        for (threshold, error) in [
+            (">12345678/1h", shape),
+            (">1/1w", shape),
+            (">1/h", shape),
+            (">/1h", shape),
+            ("> 0", shape),
+            (">0 ", shape),
+            ("0", shape),
+            ("", shape),
+            (">1/1é", shape),
+            (">5", "a threshold over 0 needs a window: \">5/1h\" alarms once more than 5 come within an hour"),
+            (">100001/1h", "a threshold's N is at most 100000"),
+            (">1234567/1234567s", "a threshold's N is at most 100000"),
+            (">1/0s", window),
+            (">1/8d", window),
+            (">1/169h", window),
+            (">1/1234567s", window),
+        ] {
+            let refused = answer(json!({ "threshold": threshold })).await;
+            assert_eq!(refused, (400, json!({ "error": error }).to_string()), "{threshold}");
         }
-        assert_eq!(answer(json!({ "threshold": 0 })).await.0, 400, "a number");
+        assert_eq!(answer(json!({ "threshold": 0 })).await, (400, json!({ "error": "threshold must be a string" }).to_string()));
     }
 
     /// A listener that takes connections and never answers.

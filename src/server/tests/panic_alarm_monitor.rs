@@ -27,9 +27,8 @@ async fn take_request(listener: &TcpListener, answer: impl FnOnce(&str) -> (&'st
 }
 
 /// The error the monitor answers 400 with to a push it refuses whole: an
-/// event with `notify`, which it no longer reads, or with a `threshold` that
-/// is not `>N` or `>N/<window>` (N and the window's count 1 to 7 digits, the
-/// window in `s`, `m`, `h` or `d`), where `>N` above 0 needs the window.
+/// event with `notify`, which it no longer reads, or with a `threshold` it
+/// can't read. A `null` threshold is none.
 fn monitor_refusal(body: &str) -> Option<String> {
     let refused = |error: &str| Some(json!({ "error": error }).to_string());
     let Ok(event) = serde_json::from_str::<Value>(body) else {
@@ -38,20 +37,47 @@ fn monitor_refusal(body: &str) -> Option<String> {
     if event.get("notify").is_some() {
         return refused("notify is no longer read: send threshold \">0\" to alarm on every event");
     }
-    let digits = |text: &str| (1..=7).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_digit());
-    let well_formed = |threshold: &str| {
-        let Some(rest) = threshold.strip_prefix('>') else { return false };
-        match rest.split_once('/') {
-            Some((count, window)) => digits(count) && window.strip_suffix(['s', 'm', 'h', 'd']).is_some_and(digits),
-            None => digits(rest) && rest.bytes().all(|byte| byte == b'0'),
-        }
-    };
     match event.get("threshold") {
-        Some(threshold) if !threshold.as_str().is_some_and(well_formed) => {
-            refused("threshold must be \">0\" or \">N/<window>\"")
-        }
-        _ => None,
+        None | Some(Value::Null) => None,
+        Some(Value::String(threshold)) => threshold_refusal(threshold).and_then(|error| refused(&error)),
+        Some(_) => refused("threshold must be a string"),
     }
+}
+
+/// Why the monitor refuses a threshold, in its order and words: it reads
+/// `>0`, or `>N/<window>` with N at most 100000 and the window a count of
+/// `s`, `m`, `h` or `d` from 1s to 7d, N and the count 1 to 7 digits.
+fn threshold_refusal(threshold: &str) -> Option<String> {
+    const SHAPE: &str = "threshold must be \">0\", or \">N/<window>\" such as \">20/1h\"";
+    let digits = |text: &str| (1..=7).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_digit());
+    let Some(rest) = threshold.strip_prefix('>') else { return Some(SHAPE.into()) };
+    let (count, window) = match rest.split_once('/') {
+        Some((count, window)) => (count, Some(window)),
+        None => (rest, None),
+    };
+    if !digits(count) {
+        return Some(SHAPE.into());
+    }
+    let over: u64 = count.parse().ok()?;
+    if over > 100_000 {
+        return Some("a threshold's N is at most 100000".into());
+    }
+    let Some(window) = window else {
+        return (over > 0).then(|| format!("a threshold over 0 needs a window: \">{over}/1h\" alarms once more than {over} come within an hour"));
+    };
+    let unit_ms: u64 = match window.bytes().last() {
+        Some(b's') => 1_000,
+        Some(b'm') => 60_000,
+        Some(b'h') => 3_600_000,
+        Some(b'd') => 86_400_000,
+        _ => return Some(SHAPE.into()),
+    };
+    let count = &window[..window.len() - 1];
+    if !digits(count) {
+        return Some(SHAPE.into());
+    }
+    let window_ms = count.parse::<u64>().ok()? * unit_ms;
+    (!(1_000..=7 * 86_400_000).contains(&window_ms)).then(|| "a threshold's window is 1s to 7d".into())
 }
 
 /// Answers a push as the monitor does: a 400 to one it refuses, else `status`.
