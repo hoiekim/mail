@@ -188,8 +188,13 @@
   }
 
   .domain-sending {
-    > .text-button {
+    > .text-button,
+    .direct-delivery > .text-button {
       margin-top: 0.4rem;
+    }
+
+    .direct-delivery {
+      margin-top: 0.8rem;
     }
 
     .allowlist-error {

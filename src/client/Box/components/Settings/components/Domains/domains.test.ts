@@ -3,6 +3,7 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { call } from "client";
 import type {
   ApiResponse,
+  DirectGetResponse,
   DomainsGetResponse,
   MailServersGetResponse,
   SendingStatus
@@ -69,6 +70,19 @@ let mailServers: MailServersGetResponse;
 let sending: ApiResponse<SendingStatus>;
 /** What each `POST` answers, in turn. */
 let postAnswers: ApiResponse<SendingStatus>[];
+/** What `GET /api/domains/example.org/direct` answers. */
+let direct: ApiResponse<DirectGetResponse>;
+
+const directRecords = {
+  dkim: {
+    type: "TXT",
+    name: "out._domainkey.example.org",
+    value: "v=DKIM1; k=rsa; p=MIIB",
+    valid: "invalid" as const
+  },
+  spfTerm: "a:mail.example.com",
+  spf: "invalid" as const
+};
 
 beforeEach(() => {
   originalGet = call.get;
@@ -80,11 +94,13 @@ beforeEach(() => {
     if (path === "/api/domains") return { status: "success", body: domains };
     if (path === "/api/domains/mail-servers") return { status: "success", body: mailServers };
     if (path === "/api/domains/example.org/sending") return sending;
+    if (path === "/api/domains/example.org/direct") return direct;
     return { status: "failed", message: `unexpected ${path}` };
   }) as typeof call.get;
   originalPost = call.post;
   posted = [];
   sending = { status: "success", body: unverified };
+  direct = { status: "success", body: null };
   postAnswers = [];
   call.post = (async (path: string, body: unknown) => {
     posted.push({ path, body });
@@ -358,6 +374,59 @@ describe("Settings › Domains", () => {
       sending = { status: "success", body: unverified };
       await press(sendingSection().section!, "Try again");
       expect(sendingSection().rows.length).toBe(2);
+    } finally {
+      await teardown();
+    }
+  });
+  it("lists the records for mail this server delivers itself until Mailgun sends", async () => {
+    domains = { ...domains, domains: [ownName, ownDomain] };
+    direct = { status: "success", body: directRecords };
+    const { sendingSection, teardown } = await mountDomains();
+    try {
+      const { rows, text } = sendingSection();
+      expect(text).toContain("Until Mailgun sends for example.org, this server delivers its mail itself.");
+      expect(rows.slice(2)).toEqual([
+        ["Type: TXT", "Name: out._domainkey", "Value: v=DKIM1; k=rsa; p=MIIB", "Status: Not found yet"],
+        // One SPF record for both: Mailgun's include joins this server's name.
+        ["Type: TXT", "Name: @", "Value: v=spf1 a:mail.example.com include:mailgun.org ~all", "Status: Not found yet"]
+      ]);
+      expect(text).toContain("This SPF record takes the place of Mailgun's above, with a:mail.example.com added");
+    } finally {
+      await teardown();
+    }
+  });
+
+  it("lists them on their own when Mailgun can't be asked, and not once Mailgun sends", async () => {
+    domains = { ...domains, domains: [ownName, ownDomain] };
+    sending = { status: "failed", message: "Mailgun could not be reached. Try again in a minute." };
+    direct = { status: "success", body: { ...directRecords, dkim: null, spf: "valid" } };
+    postAnswers = [{ status: "success", body: active }];
+    const { press, sendingSection, teardown } = await mountDomains();
+    try {
+      expect(sendingSection().rows).toEqual([
+        ["Type: TXT", "Name: @", "Value: v=spf1 a:mail.example.com ~all", "Status: Found"]
+      ]);
+      expect(sendingSection().text).toContain("If example.org has one already, add a:mail.example.com to it");
+      sending = { status: "success", body: unverified };
+      await press(sendingSection().section!, "Try again");
+      await press(sendingSection().section!, "Check now");
+      expect(sendingSection().section?.querySelector(".direct-delivery")).toBeNull();
+      expect(sendingSection().rows.length).toBe(2);
+    } finally {
+      await teardown();
+    }
+  });
+
+  it("says why it can't read what direct delivery needs, and offers to try again", async () => {
+    domains = { ...domains, domains: [ownName, ownDomain] };
+    direct = { status: "failed", message: "You can only set up sending for a domain you own." };
+    const { press, sendingSection, teardown } = await mountDomains();
+    try {
+      const block = () => sendingSection().section?.querySelector(".direct-delivery") as HTMLElement;
+      expect(block().textContent).toContain("You can only set up sending for a domain you own.");
+      direct = { status: "success", body: directRecords };
+      await press(block(), "Try again");
+      expect(sendingSection().rows.length).toBe(4);
     } finally {
       await teardown();
     }

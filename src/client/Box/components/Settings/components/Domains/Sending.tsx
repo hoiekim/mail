@@ -10,6 +10,7 @@ import type {
 } from "client/common";
 import { call } from "client";
 
+import DirectDelivery from "./DirectDelivery";
 import RecordFields from "./RecordFields";
 import { sendingRecordsOf, spfIncludesOf } from "./records";
 
@@ -181,6 +182,16 @@ const Sending = ({ name, isOnline, offlineTitle }: Props) => {
           {error}
         </div>
       ) : null}
+      {query.data?.state === "active" ? null : (
+        <DirectDelivery
+          name={name}
+          spfIncludes={
+            query.data?.records.map(spfIncludesOf).find((includes) => includes.length > 0) ?? []
+          }
+          isOnline={isOnline}
+          offlineTitle={offlineTitle}
+        />
+      )}
     </details>
   );
 };

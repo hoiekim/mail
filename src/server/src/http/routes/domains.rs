@@ -14,7 +14,9 @@ use crate::domains::{
 use crate::http::request::HttpRequest;
 use crate::http::respond::Response;
 use crate::logger;
+use crate::mails::direct_records::direct_records;
 use crate::mails::mailgun_domains::{add_verified_domain, DomainApiError, MailgunApi, SendingStatus};
+use crate::mails::smtp_delivery::DirectDelivery;
 use crate::models::SignedUser;
 use crate::postgres::repositories::domains::{
     add_claim, delete_claim, delete_owned_domain, find_domain, get_claim, get_domain_access, grant_viewer,
@@ -282,6 +284,26 @@ async fn post_sending_verify(req: &mut HttpRequest) -> anyhow::Result<Reply> {
     Ok(sending_response(&name, MailgunApi::from_env().verify_domain(&name).await).into())
 }
 
+/// The records the domain needs for mail this server delivers itself, when
+/// Mailgun won't send it, each checked in DNS; `null` when this server
+/// doesn't deliver mail itself.
+async fn get_direct(req: &mut HttpRequest) -> anyhow::Result<Reply> {
+    let user = session_user(req)?;
+    let name = match sending_domain(&user.id, Some(req.param("name"))).await? {
+        Ok(name) => name,
+        Err(refusal) => return Ok(refusal.into()),
+    };
+    let records = match DirectDelivery::from_env().await {
+        Ok(Some(direct)) => Some(direct_records(&direct, &name).await),
+        Ok(None) => None,
+        Err(reason) => {
+            logger::error("SMTP_FALLBACK is on but can't be used", json!({ "reason": reason }));
+            None
+        }
+    };
+    Ok(ApiResponse::success_with(records).into())
+}
+
 async fn post_viewer(req: &mut HttpRequest) -> anyhow::Result<Reply> {
     let user = session_user(req)?;
     let field = |name: &str| req.body_object().and_then(|body| body.get(name)).and_then(Value::as_str).map(str::to_string);
@@ -337,6 +359,7 @@ fn routes() -> &'static [Route] {
             Route::new("POST", "/", |req| Box::pin(post_domain(req))),
             Route::new("POST", "/verify", |req| Box::pin(post_verify(req))),
             Route::new("GET", "/:name/sending", |req| Box::pin(get_sending(req))),
+            Route::new("GET", "/:name/direct", |req| Box::pin(get_direct(req))),
             Route::new("POST", "/sending", |req| Box::pin(post_sending(req))),
             Route::new("POST", "/sending/verify", |req| Box::pin(post_sending_verify(req))),
             Route::new("POST", "/viewers", |req| Box::pin(post_viewer(req))),
@@ -371,6 +394,7 @@ mod tests {
             routes().iter().filter_map(|route| route.matches(method, path).unwrap().map(|_| route.path)).collect::<Vec<_>>()
         };
         assert_eq!(routed("GET", "/example.org/sending"), ["/:name/sending"]);
+        assert_eq!(routed("GET", "/example.org/direct"), ["/:name/direct"]);
         assert_eq!(routed("POST", "/sending"), ["/sending"]);
         assert_eq!(routed("POST", "/sending/verify"), ["/sending/verify"]);
         assert_eq!(routed("POST", "/verify"), ["/verify"]);

@@ -65,3 +65,18 @@ export const spfIncludesOf = (record: { type: string; value: string }): string[]
   if (record.type.toUpperCase() !== "TXT" || version.toLowerCase() !== "v=spf1") return [];
   return terms.filter((term) => !/^[-~+?]?all$/i.test(term));
 };
+
+/**
+ * The SPF record that lets this server deliver `domain`'s mail itself: one
+ * that holds `term`, along with the mechanisms Mailgun's SPF record asks
+ * for, since a domain may have only one.
+ */
+export const directSpfRecordOf = (domain: string, term: string, includes: string[]): DnsRecord => {
+  const others = includes.filter((include) => include.toLowerCase() !== term.toLowerCase());
+  return {
+    type: "TXT",
+    name: "@",
+    fullName: domain,
+    value: ["v=spf1", term, ...others, "~all"].join(" ")
+  };
+};

@@ -1,5 +1,6 @@
 import { describe, it, expect } from "bun:test";
 import {
+  directSpfRecordOf,
   mailRecordsOf,
   relativeName,
   sendingRecordsOf,
@@ -120,5 +121,22 @@ describe("spfIncludesOf", () => {
     expect(spfIncludesOf({ type: "TXT", value: "k=rsa; p=MIIB" })).toEqual([]);
     expect(spfIncludesOf({ type: "CNAME", value: "v=spf1 include:mailgun.org ~all" })).toEqual([]);
     expect(spfIncludesOf({ type: "TXT", value: "v=spf10 include:x ~all" })).toEqual([]);
+  });
+});
+
+describe("directSpfRecordOf", () => {
+  it("names this server in the one SPF record, beside what Mailgun asks for", () => {
+    expect(directSpfRecordOf("example.org", "a:mail.example.com", ["include:mailgun.org"])).toEqual({
+      type: "TXT",
+      name: "@",
+      fullName: "example.org",
+      value: "v=spf1 a:mail.example.com include:mailgun.org ~all"
+    });
+    expect(directSpfRecordOf("example.org", "a:mail.example.com", []).value).toBe(
+      "v=spf1 a:mail.example.com ~all"
+    );
+    expect(
+      directSpfRecordOf("example.org", "a:mail.example.com", ["A:Mail.Example.com", "mx"]).value
+    ).toBe("v=spf1 a:mail.example.com mx ~all");
   });
 });

@@ -188,6 +188,11 @@ pub async fn check_verification_record(name: &str, token: &str) -> VerificationC
     }
 }
 
+/// The TXT records at `host`, each one's strings joined as DNS means them.
+pub async fn txt_records(host: &str) -> Result<Vec<String>, DnsLookupError> {
+    Ok(current_resolver().resolve_txt(host).await?.into_iter().map(|chunks| chunks.concat()).collect())
+}
+
 /// A host that takes a domain's mail, as an MX record names it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct MailServer {
@@ -225,6 +230,38 @@ async fn mail_servers_using(resolver: &dyn DnsResolver, zone: &str) -> Option<Ve
         servers.retain(|server| server.priority == preferred);
     }
     Some(servers)
+}
+
+/// Where mail to `domain` goes: the hosts its MX records name, most
+/// preferred first, or the domain itself when it has no MX record (RFC 5321
+/// §5.1). Empty for the null MX, which refuses all mail (RFC 7505). `None`
+/// when DNS could not be asked.
+pub async fn mail_exchangers(domain: &str) -> Option<Vec<String>> {
+    exchangers_using(current_resolver().as_ref(), domain).await
+}
+
+async fn exchangers_using(resolver: &dyn DnsResolver, domain: &str) -> Option<Vec<String>> {
+    match resolver.resolve_mx(domain).await {
+        Ok(records) => Some(exchangers_from(records)),
+        Err(DnsLookupError::NoRecord) => Some(vec![domain.to_lowercase()]),
+        Err(DnsLookupError::Unavailable) => None,
+    }
+}
+
+fn exchangers_from(mut records: Vec<(u16, String)>) -> Vec<String> {
+    records.sort_by_key(|(preference, _)| *preference);
+    let mut hosts: Vec<String> = Vec::new();
+    for (_, host) in records {
+        let host = host.trim_end_matches('.').to_lowercase();
+        if host.is_empty() {
+            // The null MX: the domain takes no mail at all.
+            return Vec::new();
+        }
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    hosts
 }
 
 /// The domain an address is delivered into, and the owner whose rows hold it.
@@ -360,6 +397,7 @@ pub fn parse_scoped_login(login: &str) -> ScopedLogin {
 mod tests {
     use super::*;
 
+
     #[test]
     fn domain_names_are_normalized_or_refused() {
         assert_eq!(normalize_domain_name(" Example.NET. ").as_deref(), Some("example.net"));
@@ -475,6 +513,26 @@ mod tests {
     #[tokio::test]
     async fn mail_servers_are_unknown_when_dns_cannot_be_asked() {
         assert_eq!(mail_servers(Err(DnsLookupError::Unavailable)).await, None);
+    }
+
+    async fn exchangers(answer: Result<Vec<(u16, &str)>, DnsLookupError>) -> Option<Vec<String>> {
+        let answer = answer.map(|records| records.into_iter().map(|(p, host)| (p, host.to_string())).collect());
+        exchangers_using(&FixedMx(answer), "Example.com").await
+    }
+
+    #[tokio::test]
+    async fn exchangers_are_every_mx_host_most_preferred_first() {
+        assert_eq!(
+            exchangers(Ok(vec![(20, "Backup.Example.com."), (10, "mx.example.com."), (10, "MX.example.com")])).await,
+            Some(vec!["mx.example.com".to_string(), "backup.example.com".to_string()])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_domain_without_mx_takes_its_own_mail_and_a_null_mx_takes_none() {
+        assert_eq!(exchangers(Err(DnsLookupError::NoRecord)).await, Some(vec!["example.com".to_string()]));
+        assert_eq!(exchangers(Ok(vec![(0, ".")])).await, Some(vec![]));
+        assert_eq!(exchangers(Err(DnsLookupError::Unavailable)).await, None);
     }
 
     #[tokio::test]

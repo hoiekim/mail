@@ -35,6 +35,11 @@ For detailed instruction, please keep reading this document.
                             // Use the account's primary API key: a domain sending key
                             // sends for its own domain only and can't add domains.
 
+   SMTP_FALLBACK            // (optional) `true` delivers mail Mailgun refuses straight to
+                            // the recipients' mail servers. See "Delivering mail itself"
+                            // below, with SMTP_HELO_NAME, SMTP_RELAY, DKIM_SELECTOR and
+                            // DKIM_PRIVATE_KEY.
+
    OPENAI_KEY               // (optional) API key issued by OpenAI. Used to get insight of emails.
 
    PUSH_VAPID_PUBLIC_KEY    // (optional) API key issued by Push. Used to send push notifications.
@@ -455,7 +460,8 @@ the owner to ask the operator for the account's primary API key. Removing a
 domain here leaves it in the Mailgun account.
 
 Until Mailgun sends for the domain, a send from it is refused with a message
-pointing the sender to its sending setup. Neither case is an outage, so
+pointing the sender to its sending setup, unless the server delivers it itself
+(see "Delivering mail itself" below). Neither case is an outage, so
 neither alarms as one:
 
 | Mailgun answers | Logged | Alarm |
@@ -466,6 +472,42 @@ neither alarms as one:
 A refusal for the served zone or a name under it still alarms as "Mail Send
 Failed": that is the operator's own setup. Every failed send is logged with its
 domain and Mailgun's status and answer.
+
+### Delivering mail itself
+
+With `SMTP_FALLBACK=true`, mail that Mailgun refuses for good (401, 403 or 404:
+the key can't send for the domain, or Mailgun doesn't have it) goes straight to
+each recipient's mail server instead. The server looks up the recipient
+domain's MX hosts, connects on port 25, uses STARTTLS when the server offers
+it, and signs the mail with DKIM when a key is set. Any other Mailgun failure
+(a timeout, a 5xx, a 429) may already have sent the mail, so it is reported as
+before and not delivered again. Each message gets one attempt and there is no
+queue: a server that defers the mail (a 4xx answer) or can't be reached fails
+the send, and the sender reads each server's answer.
+
+| Setting | |
+|---|---|
+| `SMTP_FALLBACK` | `true` turns it on. |
+| `SMTP_HELO_NAME` | The name the server greets with. Default: the served zone's most preferred MX host, such as `mail.example.com`. |
+| `SMTP_RELAY` | `host[:port]` that takes every message instead of the recipients' servers, such as a provider's relay. |
+| `DKIM_SELECTOR`, `DKIM_PRIVATE_KEY` | The key that signs, and the label its public key is published under: `<selector>._domainkey.<domain>`. An RSA key of 2048 bits, as PEM (`\n` for each line break on one line) or base64 DER: `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048`. |
+
+Receiving servers trust such mail only when:
+
+- the host can reach port 25 out: many cloud providers block it until asked;
+- the server's public address has a PTR record that names `SMTP_HELO_NAME`,
+  and that name's A record points back at the address;
+- each sending domain's SPF record names the server (`a:<SMTP_HELO_NAME>`), and
+  publishes the DKIM key. Mail under the served zone is signed for the zone, so
+  the zone needs both too; for an added domain, its **Sending** section lists
+  them (`GET /api/domains/:name/direct`) until Mailgun sends for it, each with
+  what DNS has of it now.
+
+Mail that no recipient's server took is logged at warn and alarms "Mail Not
+Delivered" as a warning, at most once a day per domain: a server that turns
+this one away may be the DNS above to fix, but an unknown address is the
+sender's. When some recipients took it and others didn't, the send succeeds and
+"Mail Send Partially Failed" names the others.
 
 ### Roles: owner and viewer
 

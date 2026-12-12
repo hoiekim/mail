@@ -213,6 +213,25 @@ export interface SendingPostBody {
 
 export type SendingPostResponse = SendingStatus;
 
+// /api/domains/:name/direct
+
+/**
+ * The records a domain needs before receiving servers trust the mail this
+ * server delivers for it itself, when Mailgun won't send it, and what DNS
+ * has of each now.
+ */
+export interface DirectRecords {
+  /** The TXT record of the key that signs the mail; null when unsigned. */
+  dkim: SendingRecord | null;
+  /** What the domain's SPF record must hold, such as `a:mail.example.com`. */
+  spfTerm: string;
+  /** Whether the domain's SPF record holds it. */
+  spf: SendingRecordCheck;
+}
+
+/** Null when this server doesn't deliver mail itself. */
+export type DirectGetResponse = DirectRecords | null;
+
 // /api/domains/mail-servers
 
 export interface MailServersGetResponse {
