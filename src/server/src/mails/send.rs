@@ -778,7 +778,7 @@ mod tests {
                 "detail": text,
                 "key": "send.domain_refused:refused.example.org",
                 "fields": { "domain": "refused.example.org", "status": 401 },
-                "notify": true,
+                "threshold": ">0",
             })
         );
         // The webhook, when the monitor doesn't take it, carries the same text.
