@@ -907,10 +907,11 @@ describe("a grant made through single sign-on", () => {
     const params = authorizeParams(registration.client_id, pkce().challenge);
     const post = (headers: Record<string, string>) =>
       client.request("POST", "/oauth/authorize", { body: form({ ...params, decision: "allow" }), headers: { ...FORM, ...headers } });
-    for (const headers of [{}, { Origin: "https://evil.example" }, { "Sec-Fetch-Site": "same-site", Origin: BASE }]) {
+    const forged: Record<string, string>[] = [{}, { Origin: "https://evil.example" }, { "Sec-Fetch-Site": "same-site", Origin: BASE }];
+    for (const headers of forged) {
       const refused = await post(headers);
       expect({ headers, status: refused.status }).toEqual({ headers, status: 403 });
-      expect(refused.text).toContain("The request did not come from this site's consent page.");
+      expect(refused.text).toContain("The request did not come from this site&#39;s consent page.");
     }
     // A browser that sends no Sec-Fetch-Site still sends Origin.
     const allowed = await post({ Origin: BASE });
