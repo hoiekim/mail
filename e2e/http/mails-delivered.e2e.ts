@@ -294,6 +294,25 @@ describe("one delivery to several recipients", () => {
     expect(thread[0].envelopeTo).toEqual({ value: [{ address: visible.address() }], text: "" });
   });
 
+  test("a recipient cannot confirm another user's Bcc recipient through the account list", async () => {
+    const visible = await newMailbox(server);
+    const hidden = await newMailbox(server);
+    const messageId = nextId();
+    const data = rfc822({ from: SENDER, to: visible.address(), subject: "Bcc leak probe", text: "x", messageId });
+    const row = await deliver(visible, [visible.address(), hidden.address("hiddenbcc")], data, messageId);
+    expect(row.envelope_to).toEqual([{ address: visible.address() }, { address: hidden.address("hiddenbcc") }]);
+
+    const refused = { status: "failed", message: "Invalid request. You may not look at other users' emails." };
+    const since = new Date(Date.now() - 600_000).toISOString();
+    for (const account of [hidden.address("hiddenbcc"), hidden.address("nobody")]) {
+      for (const query of ["", "?limit=100", `?since=${since}`]) {
+        const { body } = await visible.client.get(`/api/mails/headers/${account}${query}`);
+        expect({ account, query, body }).toEqual({ account, query, body: refused });
+      }
+    }
+    expect(subjects((await visible.client.get(`/api/mails/headers/${visible.address()}`)).body.body)).toEqual(["Bcc leak probe"]);
+  });
+
   test("a mail Bcc'd to two local users: each sees only their own address, in every list", async () => {
     const first = await newMailbox(server);
     const second = await newMailbox(server);
