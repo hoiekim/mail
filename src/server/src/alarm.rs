@@ -776,6 +776,7 @@ mod tests {
             (">1/0s", window),
             (">1/8d", window),
             (">1/169h", window),
+            (">1/10081m", window),
             (">1/1234567s", window),
         ] {
             let refused = answer(json!({ "threshold": threshold })).await;
