@@ -120,6 +120,21 @@ fn mailboxes_seed(user_id: &str, mailboxes: &[&str]) -> Seed {
     Seed { highest: highest.collect() }
 }
 
+/// The kind of the counter an account's boxes take their UIDs from, keyed
+/// by [`account_counter_scope`].
+///
+/// A kind of its own, not [`PER_ADDRESS_COUNTER_KIND`]'s: a folder's name
+/// may be a whole address (`alerts@mydomain.test`), which is the key of an
+/// old counter for another box. Under one kind, the folder's first
+/// reservation would meet that row and carry on from its count, below the
+/// folder's own UIDs, without reading its seed.
+const ACCOUNT_COUNTER_KIND: &str = "account_box";
+
+/// The kind of the counters an account's boxes took their UIDs from before,
+/// one per address, keyed by the whole address. Nothing writes them now;
+/// [`per_address_counters_highest`] reads them.
+const PER_ADDRESS_COUNTER_KIND: &str = "account";
+
 /// The scope of the counter an account's boxes take their UIDs from: the
 /// account with its domain taken off, after its last `@`.
 ///
@@ -147,7 +162,10 @@ fn account_counter_scope(account: &str) -> &str {
 /// user-created mailboxes, where the write side stores the box name
 /// unchanged. And from the counters the boxes took their UIDs from before
 /// they were keyed by local part ([`per_address_counters_highest`]), which
-/// handed out UIDs the mapping rows may no longer hold. The seed is the
+/// handed out UIDs no mapping row holds: a mail deleted for good takes its
+/// rows with it, and a reservation whose save then failed (a refused
+/// duplicate, a fault) keeps its UID. Mail apps saw UIDNEXT from those
+/// counters, so the box must not start below them. The seed is the
 /// value the reservation inserts, worked out before the insert meets the
 /// row already there, so these reads run with every reservation and every
 /// peek, as the mapping-row reads always have; they only count once the
@@ -169,11 +187,11 @@ fn account_seed(user_id: &str, account: &str, sent: bool) -> Seed {
 /// counters were keyed before: the scopes from `<local>@` up to, not
 /// including, `<local>A`. Text keys compare by their bytes and `A` follows
 /// `@`, so those are exactly the scopes that start `<local>@`. NULL without
-/// such counters. It also finds the counter of a folder whose name starts
-/// `<local>@`, which only starts the box higher: a gap in its UIDs.
+/// such counters. It also finds the old counter of a folder whose name
+/// starts `<local>@`, which only starts the box higher: a gap in its UIDs.
 fn per_address_counters_highest(user_id: &str, local_part: &str, sent: bool) -> Expr {
     let counters = schema::table("mail_uid_counters");
-    let prefix = [counters.val("user_id", user_id), counters.val("uid_kind", "account")];
+    let prefix = [counters.val("user_id", user_id), counters.val("uid_kind", PER_ADDRESS_COUNTER_KIND)];
     let range = KeyRange::within(
         prefix,
         Bound::included([counters.val("uid_scope", format!("{local_part}@"))]),
@@ -183,17 +201,17 @@ fn per_address_counters_highest(user_id: &str, local_part: &str, sent: bool) -> 
     scalar(rows.select("highest", max(col("last_uid"))))
 }
 
-/// Per-account UID-reservation query (kind `account`, scope = the account's
-/// local part, [`account_counter_scope`]).
+/// Per-account UID-reservation query (kind [`ACCOUNT_COUNTER_KIND`], scope
+/// [`account_counter_scope`]).
 pub fn build_account_uid_query(user_id: &str, account: &str, sent: bool) -> Insert {
     let scope = account_counter_scope(account);
-    build_reserve_uid_query(user_id, "account", scope, sent, account_seed(user_id, account, sent))
+    build_reserve_uid_query(user_id, ACCOUNT_COUNTER_KIND, scope, sent, account_seed(user_id, account, sent))
 }
 
 /// Per-account UIDNEXT peek: the same counter row as `build_account_uid_query`.
 pub fn build_account_uid_next_query(user_id: &str, account: &str, sent: bool) -> Query {
     let scope = account_counter_scope(account);
-    build_peek_uid_next_query(user_id, "account", scope, sent, account_seed(user_id, account, sent))
+    build_peek_uid_next_query(user_id, ACCOUNT_COUNTER_KIND, scope, sent, account_seed(user_id, account, sent))
 }
 
 /// Seed for a mapped-utility sequence, shared by the reservation and the peek.
@@ -615,6 +633,40 @@ mod tests {
         })
     }
 
+    /// A folder named after a whole address is keyed by that address, which
+    /// is the key an old counter of another box has: the account box of that
+    /// address. The folder's new counter never carries on from that one. It
+    /// starts above the folder's own UIDs and its own old counter, and the
+    /// account box above its own.
+    #[test]
+    fn a_new_counter_never_carries_on_from_an_old_one_keyed_like_it() {
+        test_database::run(async {
+            if !test_database::ready().await {
+                return;
+            }
+            let hal = new_user("counters-folder-hal").await;
+            let counters = schema::table("mail_uid_counters");
+            for (scope, last_uid) in [("alerts@mydomain.test", 3), ("alerts@mydomain.test@mydomain.test", 9)] {
+                let insert = counters.insert(&[
+                    ("user_id", hal.as_str().into()),
+                    ("uid_kind", PER_ADDRESS_COUNTER_KIND.into()),
+                    ("uid_scope", scope.into()),
+                    ("sent", false.into()),
+                    ("last_uid", last_uid.into()),
+                ]);
+                pool().insert(insert).await.unwrap();
+            }
+            let mail = new_mail(&hal, 1, false, 1, 1, "alerts@mydomain.test").await;
+            write_mailbox_uid(&hal, "alerts@mydomain.test", &mail, 9).await.unwrap();
+
+            let folder = "alerts@mydomain.test@mydomain.test";
+            let scope = UidScope::Account { account: folder.into(), sent: false };
+            assert_eq!(get_uid_next(&hal, &scope).await.unwrap(), 10);
+            assert_eq!(get_account_uid_next(&hal, folder, false).await.unwrap(), 10);
+            assert!(get_account_uid_next(&hal, "alerts@mydomain.test", false).await.unwrap() > 3);
+        })
+    }
+
     /// A box's counter replaces the one each of its addresses had before
     /// counters were keyed by local part, so it starts above the highest of
     /// them: a UID they handed out is never handed out again, even where the
@@ -638,7 +690,7 @@ mod tests {
             ] {
                 let insert = counters.insert(&[
                     ("user_id", fay.as_str().into()),
-                    ("uid_kind", "account".into()),
+                    ("uid_kind", PER_ADDRESS_COUNTER_KIND.into()),
                     ("uid_scope", scope.into()),
                     ("sent", sent.into()),
                     ("last_uid", last_uid.into()),

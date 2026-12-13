@@ -173078,77 +173078,77 @@
   "mail_uid_counters": [
    {
     "user_id": "a0000000-0000-4000-8000-000000000001",
-    "uid_kind": "account",
+    "uid_kind": "account_box",
     "uid_scope": "Archive",
     "sent": false,
     "last_uid": 21
    },
    {
     "user_id": "a0000000-0000-4000-8000-000000000001",
-    "uid_kind": "account",
+    "uid_kind": "account_box",
     "uid_scope": "Drafts",
     "sent": false,
     "last_uid": 22
    },
    {
     "user_id": "a0000000-0000-4000-8000-000000000001",
-    "uid_kind": "account",
+    "uid_kind": "account_box",
     "uid_scope": "INBOX",
     "sent": false,
     "last_uid": 23
    },
    {
     "user_id": "a0000000-0000-4000-8000-000000000001",
-    "uid_kind": "account",
+    "uid_kind": "account_box",
     "uid_scope": "INBOX/accounts",
     "sent": false,
     "last_uid": 12
    },
    {
     "user_id": "a0000000-0000-4000-8000-000000000001",
-    "uid_kind": "account",
+    "uid_kind": "account_box",
     "uid_scope": "Junk",
     "sent": false,
     "last_uid": 11
    },
    {
     "user_id": "a0000000-0000-4000-8000-000000000001",
-    "uid_kind": "account",
+    "uid_kind": "account_box",
     "uid_scope": "Projects/Wörk \"2024\"",
     "sent": false,
     "last_uid": 14
    },
    {
     "user_id": "a0000000-0000-4000-8000-000000000001",
-    "uid_kind": "account",
+    "uid_kind": "account_box",
     "uid_scope": "Sent Messages",
     "sent": true,
     "last_uid": 12
    },
    {
     "user_id": "a0000000-0000-4000-8000-000000000001",
-    "uid_kind": "account",
+    "uid_kind": "account_box",
     "uid_scope": "admin",
     "sent": false,
     "last_uid": 6
    },
    {
     "user_id": "a0000000-0000-4000-8000-000000000001",
-    "uid_kind": "account",
+    "uid_kind": "account_box",
     "uid_scope": "admin",
     "sent": true,
     "last_uid": 13
    },
    {
     "user_id": "a0000000-0000-4000-8000-000000000001",
-    "uid_kind": "account",
+    "uid_kind": "account_box",
     "uid_scope": "sales",
     "sent": false,
     "last_uid": 14
    },
    {
     "user_id": "a0000000-0000-4000-8000-000000000001",
-    "uid_kind": "account",
+    "uid_kind": "account_box",
     "uid_scope": "sales",
     "sent": true,
     "last_uid": 1
@@ -173190,28 +173190,28 @@
    },
    {
     "user_id": "a0000000-0000-4000-8000-000000000002",
-    "uid_kind": "account",
+    "uid_kind": "account_box",
     "uid_scope": "Archive",
     "sent": false,
     "last_uid": 2
    },
    {
     "user_id": "a0000000-0000-4000-8000-000000000002",
-    "uid_kind": "account",
+    "uid_kind": "account_box",
     "uid_scope": "home",
     "sent": false,
     "last_uid": 5
    },
    {
     "user_id": "a0000000-0000-4000-8000-000000000002",
-    "uid_kind": "account",
+    "uid_kind": "account_box",
     "uid_scope": "work",
     "sent": false,
     "last_uid": 1
    },
    {
     "user_id": "a0000000-0000-4000-8000-000000000002",
-    "uid_kind": "account",
+    "uid_kind": "account_box",
     "uid_scope": "work",
     "sent": true,
     "last_uid": 1
@@ -173239,7 +173239,7 @@
    },
    {
     "user_id": "a0000000-0000-4000-8000-000000000003",
-    "uid_kind": "account",
+    "uid_kind": "account_box",
     "uid_scope": "bob",
     "sent": false,
     "last_uid": 2

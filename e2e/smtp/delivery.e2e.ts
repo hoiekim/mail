@@ -157,7 +157,7 @@ describe("what one delivery stores", () => {
       { mailbox: "INBOX/accounts/inbox", uid: 1 },
     ]);
     expect(await countersOf(server, user.username)).toEqual([
-      { kind: "account", scope: "inbox", sent: false, last: 1 },
+      { kind: "account_box", scope: "inbox", sent: false, last: 1 },
       { kind: "domain", scope: "", sent: false, last: 1 },
       { kind: "modseq", scope: "", sent: false, last: 1 },
     ]);
@@ -181,8 +181,8 @@ describe("what one delivery stores", () => {
       { mailbox: "INBOX/accounts/other", uid: 1 },
     ]);
     expect(await countersOf(server, user.username)).toEqual([
-      { kind: "account", scope: "inbox", sent: false, last: 2 },
-      { kind: "account", scope: "other", sent: false, last: 1 },
+      { kind: "account_box", scope: "inbox", sent: false, last: 2 },
+      { kind: "account_box", scope: "other", sent: false, last: 1 },
       { kind: "domain", scope: "", sent: false, last: 3 },
       { kind: "modseq", scope: "", sent: false, last: 3 },
     ]);
@@ -247,8 +247,8 @@ describe("several recipients", () => {
       { mailbox: "INBOX/accounts/first", uid: 1 },
     ]);
     expect(await countersOf(server, two.username)).toEqual([
-      { kind: "account", scope: "first", sent: false, last: 1 },
-      { kind: "account", scope: "x", sent: false, last: 1 },
+      { kind: "account_box", scope: "first", sent: false, last: 1 },
+      { kind: "account_box", scope: "x", sent: false, last: 1 },
       { kind: "domain", scope: "", sent: false, last: 2 },
       { kind: "modseq", scope: "", sent: false, last: 2 },
     ]);
@@ -269,7 +269,7 @@ describe("several recipients", () => {
     expect(mappings.map((mapping) => mapping.mailbox)).toEqual(["INBOX", "INBOX/accounts/one"]);
     expect(mappings[0]!.uid).toBe(rows[0]!.uid_domain);
     expect(await countersOf(server, user.username)).toEqual([
-      { kind: "account", scope: "one", sent: false, last: 1 },
+      { kind: "account_box", scope: "one", sent: false, last: 1 },
       { kind: "domain", scope: "", sent: false, last: 1 },
       { kind: "modseq", scope: "", sent: false, last: 1 },
     ]);
@@ -302,7 +302,7 @@ describe("the same Message-ID again", () => {
     ]);
     // The refused copy still consumed a UID in each sequence, and a mod-sequence.
     expect(await countersOf(server, user.username)).toEqual([
-      { kind: "account", scope: "inbox", sent: false, last: 2 },
+      { kind: "account_box", scope: "inbox", sent: false, last: 2 },
       { kind: "domain", scope: "", sent: false, last: 2 },
       { kind: "modseq", scope: "", sent: false, last: 2 },
     ]);

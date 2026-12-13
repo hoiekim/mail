@@ -586,9 +586,11 @@ const MAIL_UID_COUNTER_TYPE_CHECKER: [(&str, FieldType); 5] = [
 ];
 
 /// A row of `mail_uid_counters`. `uid_kind` separates the domain-wide
-/// sequence (`domain`) from the per-account (`account`), per-mailbox
-/// (`mailbox`) and mod-sequence (`modseq`) ones; `last_uid` is the most
-/// recently assigned value.
+/// sequence (`domain`) from the per-account (`account_box`, keyed by an
+/// account's local part or a folder's name), per-mailbox (`mailbox`) and
+/// mod-sequence (`modseq`) ones; `account`, keyed by a whole address, is
+/// what the per-account counters were before, and is only read now.
+/// `last_uid` is the most recently assigned value.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MailUidCounterModel {
     pub user_id: String,
