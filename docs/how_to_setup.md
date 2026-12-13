@@ -768,20 +768,25 @@ that single sign-on created have no password anyone knows: they set one with
 account created without an email address from the provider, that is its own
 mailbox, which its owner cannot read until they can sign in again).
 
-## Connect Claude (optional)
+## Connect an AI agent (optional)
 
-Mail is an MCP server, so Claude can read and search your mail as a custom
-connector. Nothing needs turning on: the server answers at `/mcp`.
+Mail is an MCP server, so any agent that speaks the Model Context Protocol
+(Claude, ChatGPT, Cursor, VS Code, Claude Code, and others) can read and search
+your mail. Nothing needs turning on: the server answers at `/mcp`, and agents
+register themselves.
 
-In Claude, open **Settings → Connectors → Add custom connector**, name it, and
-give it `https://<APP_HOSTNAME>/mcp` (for example `https://mail.example.com/mcp`).
-Claude opens Mail's consent page. With single sign-on on, leave any
+Give the agent `https://<APP_HOSTNAME>/mcp` (for example
+`https://mail.example.com/mcp`) as a remote MCP server: in Claude, **Settings →
+Connectors → Add custom connector**; in Claude Code,
+`claude mcp add --transport http mail https://mail.example.com/mcp`; elsewhere,
+wherever the agent adds an HTTP (Streamable HTTP) MCP server with OAuth. The
+agent opens Mail's consent page, which names where the access will go: allow
+only if you started connecting from there. With single sign-on on, leave any
 username and password fields empty and press **Allow**: it asks you to sign in
 at the provider, even if you are signed in there already, to confirm the
 account the connection is for. Otherwise, enter your username and password and
 press **Allow**, or leave them empty to connect the account this browser is
-signed in to Mail as. Claude Code
-connects the same way: `claude mcp add --transport http mail https://mail.example.com/mcp`.
+signed in to Mail as.
 
 The connector reads only. Its tools search mail, list a folder's messages
 (all accounts, or one address), read a message's text and the names of its
@@ -798,9 +803,13 @@ How it signs in:
   `/oauth/authorize` and `/oauth/token` (authorization code with PKCE, and
   refresh). A reverse proxy has to pass those paths and `/mcp` to the app,
   as it passes everything else.
-- A client may register only Claude's callbacks (claude.ai and claude.com) or
-  a loopback address (a client on your own machine, such as Claude Code).
-  Add another client's exact callback to `MCP_REDIRECT_URIS` to let it in.
+- Any agent may register. It names where the consent page sends the browser
+  back: an `https` web callback, a loopback address (an agent on your own
+  machine), or an app's own link scheme such as `cursor://` (a desktop agent).
+  Schemes that run script or read files (`javascript:`, `data:`, `file:` and
+  the like) and plain `http` off this computer are refused. To serve known
+  agents only, list their exact callbacks in `MCP_REDIRECT_URIS`: then only
+  those, and loopback addresses, are allowed.
 - The URLs those documents name start with `https://<APP_HOSTNAME>`. Set
   `APP_URL` when the web app is served at another origin.
 - Client ids, codes and tokens are values the server signs with a key
@@ -820,7 +829,7 @@ How it signs in:
   way you signed in on the consent page is turned off: password sign-in (for
   a connection made with a password) or single sign-on (for one made through
   it). Changing `SECRET` ends every connection at once.
-- Removing the connector in Claude stops Claude using it. The tokens it held
+- Removing the connector in the agent stops the agent using it. The tokens it held
   are not revoked on their own: they stop working when the connection's
   thirty days run out, or at once when you change your password. A
   connection made through single sign-on also ends when you sign out at the

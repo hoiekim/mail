@@ -8,7 +8,7 @@ use std::sync::{Mutex, OnceLock};
 use base64::Engine;
 use serde_json::{json, Map, Value};
 
-use super::config::{base_url, is_allowed_redirect_uri, resource};
+use super::config::{base_url, is_allowed_redirect_uri, redirect_destination, resource};
 use super::grants::{check_grant_at, extend_grant, new_grant_id, store_grant, SessionsTable};
 use super::page::{render_consent, render_error, ConsentPage};
 use super::token::{
@@ -314,6 +314,16 @@ fn origin_of(uri: &str) -> Option<String> {
     origin.is_tuple().then(|| origin.ascii_serialization())
 }
 
+/// The `form-action` source that lets a form's answer redirect to `uri`: its
+/// origin, or for an app's own scheme (`cursor://…`), the scheme.
+fn form_action_source(uri: &str) -> Option<String> {
+    let parsed = url::Url::parse(uri).ok()?;
+    match parsed.scheme() {
+        "http" | "https" => origin_of(uri),
+        scheme => Some(format!("{scheme}:")),
+    }
+}
+
 /// An HTML page. With `redirect_uri`, its policy lets the form's answer
 /// redirect there: `form-action` governs where a submitted form may end up,
 /// redirects included, and the app's own policy allows only itself.
@@ -327,7 +337,7 @@ fn html_allowing(body: String, status: u16, urls: &[&str]) -> Response {
     let mut response = send(body, status, "text/html; charset=utf-8");
     response.set_header("Cache-Control", "no-store");
     let mut form_action = "'self'".to_string();
-    for origin in urls.iter().filter_map(|url| origin_of(url)) {
+    for origin in urls.iter().filter_map(|url| form_action_source(url)) {
         if !form_action.split(' ').any(|source| source == origin) {
             form_action.push(' ');
             form_action.push_str(&origin);
@@ -361,10 +371,7 @@ async fn consent_response(
         .as_ref()
         .filter(|_| !sso_on && error.is_none())
         .map(|user| user.username.clone());
-    let redirect_host = url::Url::parse(&request.redirect_uri)
-        .ok()
-        .and_then(|url| url.host_str().map(str::to_string))
-        .unwrap_or_default();
+    let redirect_host = redirect_destination(&request.redirect_uri);
     let provider = provider_sign_in_url().await;
     let page = ConsentPage {
         params,
@@ -1071,10 +1078,11 @@ mod tests {
         elsewhere.insert("redirect_uri", "https://claude.com/api/mcp/auth_callback".into());
         assert!(matches!(parse(&elsewhere, &signer), Err(Refusal::Page(_))));
 
-        // A client registered with a URI the configuration no longer allows.
+        // A client registered with a URI the policy does not allow (a client
+        // id signed before the policy was narrowed, say).
         let mut stale = params(&signer);
-        stale.insert("client_id", client_id(&signer, &["https://evil.example/cb"]));
-        stale.insert("redirect_uri", "https://evil.example/cb".into());
+        stale.insert("client_id", client_id(&signer, &["http://agent.example/cb"]));
+        stale.insert("redirect_uri", "http://agent.example/cb".into());
         assert!(matches!(parse(&stale, &signer), Err(Refusal::Page(_))));
     }
 

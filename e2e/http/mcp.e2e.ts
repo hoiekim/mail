@@ -17,9 +17,9 @@ import { sessionCookie, sessionSecret } from "./core-helpers";
 import { newMailbox, type Mailbox } from "./mails-helpers";
 
 /**
- * The Claude connector (src/server/src/mcp): discovery, client registration,
+ * The MCP server for AI agents (src/server/src/mcp): discovery, client registration,
  * the consent page, the token endpoint, and the read-only MCP tools, driven
- * the way a client such as Claude drives them.
+ * the way an agent such as Claude drives them.
  */
 
 let server: TestServer;
@@ -211,16 +211,37 @@ describe("registration", () => {
     });
   });
 
-  test("a redirect URI outside the allowed callbacks is refused", async () => {
-    const { status, body } = await server.client().post("/oauth/register", {
-      client_name: "Phish",
-      redirect_uris: ["https://evil.example/callback"],
-    });
-    expect(status).toBe(400);
-    expect(body).toEqual({
-      error: "invalid_redirect_uri",
-      error_description: "This server does not send authorization codes to that redirect URI.",
-    });
+  test("any agent's web, loopback or app callback registers", async () => {
+    for (const uri of [
+      "https://chatgpt.com/connector_platform_oauth_redirect",
+      "https://agent.example/oauth/callback",
+      "http://127.0.0.1:33418/callback",
+      "cursor://anysphere.cursor-retrieval/oauth/user-mail/callback",
+    ]) {
+      const { status } = await server.client().post("/oauth/register", {
+        client_name: "Agent",
+        redirect_uris: [uri],
+        token_endpoint_auth_method: "none",
+      });
+      expect({ uri, status }).toEqual({ uri, status: 201 });
+    }
+  });
+
+  test("a callback that runs script, reads files or leaves the machine over http is refused", async () => {
+    for (const uri of ["http://agent.example/callback", "javascript:alert(1)", "file:///etc/passwd", "https://agent.example/cb#x"]) {
+      const { status, body } = await server.client().post("/oauth/register", {
+        client_name: "Phish",
+        redirect_uris: [uri],
+      });
+      expect({ uri, status, body }).toEqual({
+        uri,
+        status: 400,
+        body: {
+          error: "invalid_redirect_uri",
+          error_description: "This server does not send authorization codes to that redirect URI.",
+        },
+      });
+    }
   });
 });
 
@@ -234,7 +255,19 @@ describe("the consent page", () => {
     expect(headers.get("content-type")).toBe("text/html; charset=utf-8");
     expect(headers.get("content-security-policy")).toEndWith("form-action 'self' https://claude.ai");
     expect(text).toContain("Allow Claude to read your mail?");
+    expect(text).toContain("Access goes to <strong>claude.ai</strong>. Allow only if you started connecting from there");
     expect(text).toContain('type="password"');
+  });
+
+  test("an app callback is named by its scheme, and the form may lead there", async () => {
+    const client = server.client();
+    const callback = "cursor://anysphere.cursor-retrieval/oauth/user-mail/callback";
+    const registration = await register(client, { client_name: "Cursor", redirect_uris: [callback] });
+    const params = { ...authorizeParams(registration.client_id, pkce().challenge), redirect_uri: callback };
+    const { status, text, headers } = await client.get(`/oauth/authorize?${form(params)}`);
+    expect(status).toBe(200);
+    expect(headers.get("content-security-policy")).toEndWith("form-action 'self' cursor:");
+    expect(text).toContain("Access goes to <strong>the app that opens cursor:// links (cursor://anysphere.cursor-retrieval)</strong>.");
   });
 
   test("an unregistered client is shown an error, not redirected", async () => {

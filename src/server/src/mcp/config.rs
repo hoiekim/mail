@@ -2,10 +2,6 @@
 
 use crate::env;
 
-/// Claude's OAuth callbacks: claude.ai, and claude.com where it is served.
-const CLAUDE_REDIRECT_URIS: [&str; 2] =
-    ["https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback"];
-
 /// The longest redirect URI a client may register.
 pub const MAX_REDIRECT_URI_LENGTH: usize = 2000;
 
@@ -26,18 +22,35 @@ pub fn resource() -> String {
     format!("{}/mcp", base_url())
 }
 
-/// Exact redirect URIs `MCP_REDIRECT_URIS` adds, comma-separated.
+/// `MCP_REDIRECT_URIS`, comma-separated: when set, the only redirect URIs
+/// (besides loopback ones) a client may register.
 fn configured_redirect_uris() -> Vec<String> {
     env::non_empty("MCP_REDIRECT_URIS")
         .map(|list| list.split(',').map(str::trim).filter(|uri| !uri.is_empty()).map(str::to_string).collect())
         .unwrap_or_default()
 }
 
-/// Whether a client may register `uri` to receive authorization codes:
-/// Claude's callbacks, a loopback address on any port (a native client such
-/// as Claude Code, RFC 8252), or one `MCP_REDIRECT_URIS` names. Registration
-/// is open to anyone, so this list is what keeps a code from being sent to a
-/// site that is not a client the user would recognise.
+/// Schemes no client may receive a code through: they run script, read
+/// local files, or are not an app's to claim.
+const REFUSED_SCHEMES: [&str; 15] = [
+    "javascript", "data", "vbscript", "file", "blob", "about", "filesystem", "view-source", "ftp", "ws", "wss",
+    "mailto", "tel", "sms", "intent",
+];
+
+/// Whether a client may register `uri` to receive authorization codes. Any
+/// MCP client may connect, so by default that is:
+///
+/// - an `https` URI: a web client's callback;
+/// - an `http` URI on a loopback address, any port: a client on the user's
+///   own machine (RFC 8252 §7.3);
+/// - a URI in an app's own scheme, such as `cursor://…`: a desktop client
+///   (RFC 8252 §7.1), unless the scheme is one of [`REFUSED_SCHEMES`].
+///
+/// Registration is open, so what keeps a code from reaching someone the user
+/// did not mean to connect is the consent page, which names where the code
+/// goes, and PKCE. `MCP_REDIRECT_URIS` narrows the list to exact URIs (with
+/// loopback ones still allowed) for a server that should serve known
+/// clients only.
 pub fn is_allowed_redirect_uri(uri: &str) -> bool {
     is_allowed_redirect_uri_with(uri, &configured_redirect_uris())
 }
@@ -46,28 +59,51 @@ pub fn is_allowed_redirect_uri_with(uri: &str, configured: &[String]) -> bool {
     if uri.is_empty() || uri.len() > MAX_REDIRECT_URI_LENGTH {
         return false;
     }
-    if CLAUDE_REDIRECT_URIS.contains(&uri) || configured.iter().any(|allowed| allowed == uri) {
-        return true;
-    }
-    is_loopback_redirect_uri(uri)
-}
-
-fn is_loopback_redirect_uri(uri: &str) -> bool {
     let Ok(parsed) = url::Url::parse(uri) else {
         return false;
     };
-    // The parser lower-cases the scheme; the check below the match keeps the
-    // registered spelling lower-case too.
-    if parsed.scheme() != "http" || parsed.fragment().is_some() || !parsed.username().is_empty() || parsed.password().is_some() {
+    // No fragment (RFC 6749 §3.1.2), and nothing that can hide where it goes.
+    if parsed.fragment().is_some() || !parsed.username().is_empty() || parsed.password().is_some() {
         return false;
     }
-    let loopback = matches!(
-        parsed.host(),
-        Some(url::Host::Domain("localhost"))
-            | Some(url::Host::Ipv4(std::net::Ipv4Addr::LOCALHOST))
-            | Some(url::Host::Ipv6(std::net::Ipv6Addr::LOCALHOST))
-    );
-    loopback && uri.starts_with("http://")
+    if is_loopback(&parsed) && uri.starts_with("http://") {
+        return true;
+    }
+    if !configured.is_empty() {
+        return configured.iter().any(|allowed| allowed == uri);
+    }
+    match parsed.scheme() {
+        "https" => parsed.host_str().is_some_and(|host| !host.is_empty()) && uri.starts_with("https://"),
+        "http" => false,
+        scheme => !REFUSED_SCHEMES.contains(&scheme) && uri.starts_with(&format!("{scheme}:")),
+    }
+}
+
+fn is_loopback(parsed: &url::Url) -> bool {
+    parsed.scheme() == "http"
+        && matches!(
+            parsed.host(),
+            Some(url::Host::Domain("localhost"))
+                | Some(url::Host::Ipv4(std::net::Ipv4Addr::LOCALHOST))
+                | Some(url::Host::Ipv6(std::net::Ipv6Addr::LOCALHOST))
+        )
+}
+
+/// Where a redirect URI sends the browser, as the consent page names it:
+/// the host of a web callback, or the app scheme of a desktop one.
+pub fn redirect_destination(uri: &str) -> String {
+    let Ok(parsed) = url::Url::parse(uri) else {
+        return uri.to_string();
+    };
+    match (parsed.scheme(), parsed.host_str()) {
+        ("https", Some(host)) => host.to_string(),
+        ("http", Some(host)) => match parsed.port() {
+            Some(port) => format!("{host}:{port} on this computer"),
+            None => format!("{host} on this computer"),
+        },
+        (scheme, Some(host)) if !host.is_empty() => format!("the app that opens {scheme}:// links ({scheme}://{host})"),
+        (scheme, _) => format!("the app that opens {scheme}: links"),
+    }
 }
 
 #[cfg(test)]
@@ -75,15 +111,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn claude_and_loopback_callbacks_are_allowed() {
+    fn any_web_loopback_or_app_callback_is_allowed() {
         let none: Vec<String> = Vec::new();
         for uri in [
             "https://claude.ai/api/mcp/auth_callback",
-            "https://claude.com/api/mcp/auth_callback",
+            "https://chatgpt.com/connector_platform_oauth_redirect",
+            "https://vscode.dev/redirect",
+            "https://agent.example/oauth/callback?x=1",
             "http://localhost:33418/callback",
             "http://127.0.0.1:8080/",
             "http://[::1]:9000/cb?x=1",
             "http://localhost/callback",
+            "cursor://anysphere.cursor-retrieval/oauth/user-mail/callback",
+            "com.example.agent:/oauth2redirect",
         ] {
             assert!(is_allowed_redirect_uri_with(uri, &none), "{uri}");
         }
@@ -94,27 +134,47 @@ mod tests {
         let none: Vec<String> = Vec::new();
         for uri in [
             "",
-            "https://evil.example/api/mcp/auth_callback",
-            "https://claude.ai/api/mcp/auth_callback/x",
-            "https://claude.ai.evil.example/api/mcp/auth_callback",
-            "https://localhost/callback",
+            "not a uri",
+            "https://user@agent.example/cb",
+            "https://agent.example:pw@evil.example/cb",
+            "https://agent.example/cb#frag",
+            "http://agent.example/cb",
             "http://localhost.evil.example/callback",
             "http://localhost:80@evil.example/",
             "http://user@localhost/cb",
             "http://localhost/cb#frag",
             "http://10.0.0.1/cb",
             "javascript:alert(1)",
-            "claude://callback",
+            "JavaScript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "file:///etc/passwd",
+            "vbscript:msgbox",
+            "ws://localhost/cb",
+            "mailto:someone@example.com",
         ] {
             assert!(!is_allowed_redirect_uri_with(uri, &none), "{uri}");
         }
-        assert!(!is_allowed_redirect_uri_with(&format!("http://localhost/{}", "a".repeat(2000)), &none));
+        assert!(!is_allowed_redirect_uri_with(&format!("https://agent.example/{}", "a".repeat(2000)), &none));
     }
 
     #[test]
-    fn configured_callbacks_match_exactly() {
+    fn a_configured_list_is_the_only_one_besides_loopback() {
         let configured = vec!["https://client.example/cb".to_string()];
         assert!(is_allowed_redirect_uri_with("https://client.example/cb", &configured));
         assert!(!is_allowed_redirect_uri_with("https://client.example/cb2", &configured));
+        assert!(!is_allowed_redirect_uri_with("https://claude.ai/api/mcp/auth_callback", &configured));
+        assert!(!is_allowed_redirect_uri_with("cursor://anysphere.cursor-retrieval/cb", &configured));
+        assert!(is_allowed_redirect_uri_with("http://127.0.0.1:8080/cb", &configured));
+    }
+
+    #[test]
+    fn the_consent_page_names_where_the_code_goes() {
+        assert_eq!(redirect_destination("https://claude.ai/api/mcp/auth_callback"), "claude.ai");
+        assert_eq!(redirect_destination("http://127.0.0.1:8080/cb"), "127.0.0.1:8080 on this computer");
+        assert_eq!(
+            redirect_destination("cursor://anysphere.cursor-retrieval/cb"),
+            "the app that opens cursor:// links (cursor://anysphere.cursor-retrieval)"
+        );
+        assert_eq!(redirect_destination("com.example.agent:/cb"), "the app that opens com.example.agent: links");
     }
 }

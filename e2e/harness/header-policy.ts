@@ -510,7 +510,7 @@ const CONSENT_PAGE_POLICY = new RegExp(
   "^" +
     SECURITY_HEADERS["content-security-policy"]
       .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-      .replace(/form-action 'self'$/, "form-action 'self'( https?://[^\\s;']+){0,2}") +
+      .replace(/form-action 'self'$/, "form-action 'self'( https?://[^\\s;']+| [a-z][a-z0-9+.-]*:){0,2}") +
     "$"
 );
 

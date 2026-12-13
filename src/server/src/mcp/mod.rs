@@ -1,5 +1,6 @@
-//! Claude's custom connector: an MCP server at `/mcp` that reads and searches
-//! a user's mail, and the OAuth 2.1 authorization server it signs in through.
+//! An MCP server at `/mcp` through which any AI agent (Claude, ChatGPT, Cursor,
+//! any MCP client) reads and searches a user's mail, and the OAuth 2.1
+//! authorization server it signs in through.
 //!
 //! The connector is read-only. Its tools are in [`tools`], the JSON-RPC
 //! endpoint in [`server`], and the sign-in in [`oauth`]: discovery

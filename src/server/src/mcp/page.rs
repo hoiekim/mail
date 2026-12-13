@@ -8,7 +8,7 @@ pub struct ConsentPage<'a> {
     /// The authorization request's parameters, carried as hidden fields.
     pub params: &'a [(&'a str, String)],
     pub client_name: &'a str,
-    /// The host the browser goes back to.
+    /// Where the browser goes back to with the code (`config::redirect_destination`).
     pub redirect_host: &'a str,
     /// The account signed in on this browser, when the request carried it.
     pub signed_in_as: Option<&'a str>,
@@ -71,8 +71,11 @@ pub fn render_consent(page: &ConsentPage) -> String {
         "<p>It will be able to list, search and read the mail of your accounts, including domains shared \
          with you. It cannot send, change or delete anything.</p>",
     );
+    // Any app can register and call itself anything; where the access goes
+    // is what the user can check.
     body.push_str(&format!(
-        "<p class=\"muted\">You will be sent back to <strong>{}</strong>.</p>",
+        "<p>Access goes to <strong>{}</strong>. Allow only if you started connecting from there: an app \
+         can give itself any name.</p>",
         escape(page.redirect_host)
     ));
     if let Some(error) = page.error {
