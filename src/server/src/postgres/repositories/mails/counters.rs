@@ -16,14 +16,14 @@ use serde_json::{json, Value};
 
 use super::domain_scope::mail_in_domains_on_side;
 use super::imap_query::{domain_key, domain_modseq_index, on_side};
-use super::table::{run, Record};
+use super::table::{run, run_in, Record};
 use super::views::uses_domain_uid_space;
 use crate::logger;
 use crate::postgres::schema::{
     self, INDEX_MAILS_USER_INBOX_UID, INDEX_MAILS_USER_SENT_MODSEQ, INDEX_MAILS_USER_SENT_UID,
     INDEX_MAIL_MAILBOX_UID_BOX_UID,
 };
-use crate::postgres::{DbError, DbResult, Param};
+use crate::postgres::{DbError, DbResult, Param, Tx};
 
 /// The highest `column` of `rows`, an index range whose last key part is
 /// `column`: read backwards, the first row holds it. NULL without rows.
@@ -177,7 +177,14 @@ fn counter_value(row: Option<&Record>, column: &str) -> i64 {
 }
 
 async fn reserve_next_uid(query: Insert) -> DbResult<i64> {
-    let result = run(query).await?;
+    reserve_next_uid_in(None, query).await
+}
+
+/// Reserves the value the counter `query` names (one of the `build_*_query`
+/// reservations here) in `tx`, or on the pool when `None`. In a transaction
+/// that rolls back, the reservation goes back with it.
+pub async fn reserve_next_uid_in(tx: Option<&Tx>, query: Insert) -> DbResult<i64> {
+    let result = run_in(tx, query).await?;
     Ok(counter_value(result.rows.first(), "next_uid"))
 }
 

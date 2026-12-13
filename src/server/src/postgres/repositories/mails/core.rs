@@ -34,18 +34,19 @@ use serde_json::{json, Value};
 
 use super::core_query::{build_mail_exists_query, build_mark_mail_spam_query};
 use super::counters::{
-    delete_mailbox_uid, get_mailbox_uid_next, get_next_modseq, sync_mailbox_pivot, write_mailbox_uid,
+    build_delete_mailbox_uid_query, build_mailbox_uid_query, build_modseq_query, build_write_mailbox_uid_query,
+    get_next_modseq, reserve_next_uid_in, sync_mailbox_pivot, write_mailbox_uid,
 };
 use super::mapping_decisions::{decide_mapping_writes, MappingScope, MappingWrite, MappingWriteInput};
 use super::model::{
-    mails_table, MailModel, ENVELOPE_TO, MAIL_ID, MESSAGE_ID, MODSEQ, READ, RFC822_SIZE, SAVED, SENT, UID_INBOX,
+    mails_table, MailModel, ENVELOPE_TO, MAIL_ID, MESSAGE_ID, MODSEQ, READ, RFC822_SIZE, SAVED, UID_INBOX,
     UPDATED, USER_ID,
 };
 use super::pivot_decisions::{STARRED_MAILBOX, TRASH_MAILBOX};
 use super::rfc822_size::{compute_full_message_size, MailForSize};
-use super::table::{run, Filter, Record, SelectFilter, SetValue};
+use super::table::{run, run_in, Filter, Record, SelectFilter, SetValue};
 use super::views::INBOX_VIEW;
-use crate::postgres::{pool, schema, DbError, DbResult, Executor, Param};
+use crate::postgres::{schema, with_transaction, DbError, DbResult, Param, Tx};
 use crate::{js, logger};
 
 pub use super::pivot_decisions::{decide_mapped_pivots, MappedPivotDecision};
@@ -516,7 +517,13 @@ async fn merge_into_existing(input: &SaveMailInput) -> Result<Option<SavedMail>>
     // sent mail's id put that mail in its owner's INBOX.
     let received_uid = match received_side_uid(&existing, input) {
         ReceivedUid::Held(uid) => Some(uid),
-        ReceivedUid::Offered(uid) => Some(file_into_inbox(&input.user_id, &existing.mail_id, uid).await?),
+        ReceivedUid::Offered(uid) => {
+            let (user_id, mail_id) = (input.user_id.clone(), existing.mail_id.clone());
+            let filed = with_transaction(move |tx| {
+                Box::pin(async move { file_into_inbox(tx, &user_id, &mail_id, uid).await })
+            });
+            Some(filed.await?.0)
+        }
         ReceivedUid::None => None,
     };
 
@@ -590,63 +597,83 @@ fn received_side_uid(existing: &MailModel, input: &SaveMailInput) -> ReceivedUid
     }
 }
 
-/// Files the sent row `mail_id` into INBOX under `uid`, unless a concurrent
-/// write filed it first, and returns the UID it is filed under. The filing
-/// adds the row to the received side's views, so it advances the
-/// mod-sequence.
-async fn file_into_inbox(user_id: &str, mail_id: &str, uid: i64) -> Result<i64> {
-    renumber_hidden_pivots(user_id, mail_id).await?;
-    let unfiled = [
-        (USER_ID, Filter::from(user_id)),
-        (MAIL_ID, Filter::from(mail_id)),
-        (SENT, Filter::from(true)),
-        (UID_INBOX, Filter::from(0i64)),
-    ];
+/// Files the sent row `mail_id` into INBOX under `uid`, in `tx`. Returns
+/// the UID INBOX shows it under, and whether this call filed it: a row filed
+/// already keeps its UID, and its pivots are left as they are. The check and
+/// the writes are one transaction, so however many writers file one row, it
+/// is filed and renumbered once. The filing adds the row to the received
+/// side's views, so it advances the mod-sequence.
+async fn file_into_inbox(tx: &Tx, user_id: &str, mail_id: &str, uid: i64) -> Result<(i64, bool)> {
+    if uid <= 0 {
+        bail!("a mail is filed into INBOX under a UID above 0, not {uid}");
+    }
+    let this_row = [(MAIL_ID, SelectFilter::from(mail_id)), (USER_ID, SelectFilter::from(user_id))];
+    let row = match run_in(Some(tx), mails_table().prepare_query_one(&this_row, None)?).await?.rows.first() {
+        Some(record) => MailModel::from_record(record)?,
+        None => bail!("the sent mail to file into INBOX is gone"),
+    };
+    if !row.sent {
+        bail!("the mail to file into INBOX is not a sent mail");
+    }
+    if row.uid_inbox > 0 {
+        return Ok((row.uid_inbox, false));
+    }
+    renumber_hidden_pivots(tx, user_id, mail_id).await?;
     let data = [
         (UID_INBOX, SetValue::from(uid)),
-        (MODSEQ, SetValue::from(get_next_modseq(user_id).await?)),
+        (MODSEQ, SetValue::from(reserve_next_uid_in(Some(tx), build_modseq_query(user_id)).await?)),
         (UPDATED, SetValue::DbNow),
     ];
-    if !mails_table().update_where(&unfiled, &data, &[MAIL_ID]).await?.is_empty() {
-        return Ok(uid);
+    let filters = [(USER_ID, Filter::from(user_id)), (MAIL_ID, Filter::from(mail_id))];
+    if let Some(update) = mails_table().prepare_update_where(&filters, &data, &[])? {
+        run_in(Some(tx), update).await?;
     }
-    match get_mail_by_id(user_id, mail_id).await? {
-        Some(row) if row.sent && row.uid_inbox > 0 => Ok(row.uid_inbox),
-        _ => bail!("the sent mail to file into INBOX is gone"),
-    }
+    Ok((uid, true))
 }
 
 /// Gives the `Starred` and `Trash` pivots of the sent row `mail_id`, which is
-/// about to be filed into INBOX, fresh UIDs. Those boxes show the received
-/// side only, so a pivot an unfiled sent row holds is hidden, and the box
-/// may have reported a UIDNEXT past its UID since: shown under that UID once
-/// the row is filed, the mail would sit where a client that synced from
-/// UIDNEXT never looks (RFC 3501 §2.3.1.1). The counters never go back, so
-/// a fresh UID is above any the box has reported.
-async fn renumber_hidden_pivots(user_id: &str, mail_id: &str) -> DbResult<()> {
+/// about to be filed into INBOX, fresh UIDs, in `tx`. Those boxes show the
+/// received side only, so a pivot an unfiled sent row holds is hidden, and
+/// the box may have reported a UIDNEXT past its UID since: shown under that
+/// UID once the row is filed, the mail would sit where a client that synced
+/// from UIDNEXT never looks (RFC 3501 §2.3.1.1). The counters never go back,
+/// so a fresh UID is above any the box has reported.
+async fn renumber_hidden_pivots(tx: &Tx, user_id: &str, mail_id: &str) -> DbResult<()> {
     let pivots = schema::table("mail_mailbox_uid");
     for mailbox in [STARRED_MAILBOX, TRASH_MAILBOX] {
         let held = Query::table("mail_mailbox_uid").key(pivots.key([user_id, mailbox, mail_id]));
-        if pool().first(held).await?.is_none() {
+        if run_in(Some(tx), held).await?.rows.is_empty() {
             continue;
         }
-        delete_mailbox_uid(user_id, mailbox, mail_id).await?;
-        let uid = get_mailbox_uid_next(user_id, mailbox).await?;
-        write_mailbox_uid(user_id, mailbox, mail_id, uid).await?;
+        run_in(Some(tx), build_delete_mailbox_uid_query(user_id, mailbox, mail_id)).await?;
+        let uid = reserve_next_uid_in(Some(tx), build_mailbox_uid_query(user_id, mailbox)).await?;
+        run_in(Some(tx), build_write_mailbox_uid_query(user_id, mailbox, mail_id, uid)).await?;
     }
     Ok(())
 }
 
 /// Files the stored sent row `mail_id`, a mail its owner addressed to one of
 /// their own addresses, into INBOX and the filing's account box, as a send
-/// that met the row would. Returns the UID INBOX shows it under: the
-/// filing's, or the one a concurrent write filed it under first. For the
-/// one-off filing of the mail sent before sends filed it
+/// that met the row would. Returns the UID INBOX shows it under, or `None`
+/// when the row was filed already, which this leaves as it is. One
+/// transaction: the row is filed with its mapping rows or not at all. For
+/// the one-off filing of the mail sent before sends filed it
 /// (`examples/file_sent_to_self.rs`).
-pub async fn file_sent_mail(user_id: &str, mail_id: &str, filing: &InboxFiling) -> Result<i64> {
-    let uid = file_into_inbox(user_id, mail_id, filing.uid).await?;
-    record_mappings(user_id, mail_id, &filing.mapping_writes(uid), filing.mailbox.as_deref()).await?;
-    Ok(uid)
+pub async fn file_sent_mail(user_id: &str, mail_id: &str, filing: &InboxFiling) -> Result<Option<i64>> {
+    let (user_id, mail_id, filing) = (user_id.to_string(), mail_id.to_string(), filing.clone());
+    with_transaction(move |tx| {
+        Box::pin(async move {
+            let (uid, filed) = file_into_inbox(tx, &user_id, &mail_id, filing.uid).await?;
+            if !filed {
+                return Ok(None);
+            }
+            for write in filing.mapping_writes(uid) {
+                run_in(Some(tx), build_write_mailbox_uid_query(&user_id, &write.mailbox, &mail_id, write.uid)).await?;
+            }
+            Ok(Some(uid))
+        })
+    })
+    .await
 }
 
 fn is_unique_violation(error: &anyhow::Error) -> bool {

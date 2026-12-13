@@ -1,11 +1,15 @@
 //! One-off repair: files into INBOX the mail its owner sent to one of their
-//! own addresses before sends filed it (#1254).
+//! own addresses before a send to one's own address filed it there.
 //!
-//! Since #1254 a send to one's own address files the sent row into INBOX
-//! and the account box of that address, under received-side UIDs of their
-//! own. The mail sent before it is a sent row alone, so mail apps show it in
-//! Sent only. This files each such row as a send would file it now:
+//! A send to one's own address files the sent row into INBOX and the account
+//! box of that address, under received-side UIDs of their own. The mail sent
+//! before sends did that is a sent row alone, so mail apps show it in Sent
+//! only. This files each such row as a send would file it now:
 //!
+//! - the copy a send kept: stored under the id the mail went out with,
+//!   wrapped on the sender's domain, with the sender as the envelope's
+//!   ([`stored_by_a_send`]). A mail app's own copy in Sent (APPEND, COPY,
+//!   MOVE) is filed only where the app put it, as the server files it;
 //! - addressed to oneself: a `To`, `Cc` or `Bcc` address on a domain the
 //!   owner owns, the first such address being the account box
 //!   ([`own_recipient`] over [`owned_domain_names`]);
@@ -13,7 +17,7 @@
 //!   mail app sees the mail arrive and nothing it holds is renumbered
 //!   ([`reserve_inbox_filing`], [`file_sent_mail`]), oldest first;
 //! - passed over when the copy Mailgun brought back of it is stored as a
-//!   mail of its own, which INBOX shows already.
+//!   mail of its own outside Junk, which INBOX shows already.
 //!
 //! It is not part of the server: `cargo build --release` does not build it,
 //! and the server never runs it. Run it once, by hand, from a checkout of
@@ -26,12 +30,16 @@
 //! ```
 //!
 //! `--dry-run` counts what it would file and writes nothing. It may run
-//! beside the server: each filing takes fresh UIDs, as a delivery does. A
+//! beside the server: each filing takes fresh UIDs, as a delivery does, and
+//! files the row with its mapping rows in one transaction, or not at all. A
 //! mail app idling on INBOX sees the mail at its next check, as the server
 //! does not hear of it. Run again, it files nothing: a filed row is passed
 //! over. It exits 0 when every owner's mail is filed, 1 when the database
 //! can't be reached or an owner's mail could not be filed (it names them by
 //! user id; run it again), and 2 for an argument it does not know.
+//!
+//! Run it while sends still store their copy under the wrapped id: a send's
+//! copy is told from a mail app's by that id.
 
 use std::process::ExitCode;
 
@@ -88,7 +96,7 @@ pub struct Repair {
     /// The mails filed into INBOX.
     pub filed: usize,
     /// The mails passed over because the copy Mailgun brought back of them
-    /// is stored as a mail of its own.
+    /// is stored as a mail of its own, outside Junk.
     pub returned: usize,
     /// The owners whose mail could not be filed, by user id.
     pub failed_owners: Vec<String>,
@@ -136,48 +144,74 @@ pub async fn file_owner_mail(user_id: &str, dry_run: bool) -> Result<Repair> {
         return Ok(repair);
     }
     for row in pool().rows(unfiled_sent_mail(user_id)).await? {
+        let message_id = row.text("message_id");
+        if !stored_by_a_send(&message_id, row.opt_json("envelope_from")) {
+            continue;
+        }
         let lists = [row.opt_json("to_address"), row.opt_json("cc_address"), row.opt_json("bcc_address")];
         let recipients = stored_recipients(lists);
         let Some(address) = own_recipient(&recipients, &owned) else {
             continue;
         };
-        if returned_copy_is_stored(user_id, &row.text("message_id")).await? {
+        if returned_copy_is_stored(user_id, &message_id).await? {
             repair.returned += 1;
             continue;
         }
-        if !dry_run {
-            let filing = reserve_inbox_filing(user_id, &address).await?;
-            file_sent_mail(user_id, &row.text("mail_id"), &filing).await?;
+        if dry_run {
+            repair.filed += 1;
+            continue;
         }
-        repair.filed += 1;
+        let filing = reserve_inbox_filing(user_id, &address).await?;
+        if file_sent_mail(user_id, &row.text("mail_id"), &filing).await?.is_some() {
+            repair.filed += 1;
+        }
     }
     Ok(repair)
 }
 
 /// The sent mail of `user_id` filed nowhere on the received side, oldest
 /// first: read off the sent side's UID index, with the columns that say
-/// whom it was sent to.
+/// who sent it and whom to.
 pub fn unfiled_sent_mail(user_id: &str) -> Query {
     let mails = schema::table("mails");
     Query::table("mails")
         .index(INDEX_MAILS_USER_SENT_UID, KeyRange::eq([mails.val("user_id", user_id), mails.val("sent", true)]))
         .filter(col("expunged").eq(false))
         .filter(col("uid_inbox").eq(0))
-        .columns(["mail_id", "message_id", "to_address", "cc_address", "bcc_address"])
+        .columns(["mail_id", "message_id", "envelope_from", "to_address", "cc_address", "bcc_address"])
+}
+
+/// Whether the sent row stored as `message_id`, with the envelope sender
+/// `envelope_from`, is the copy a send kept of the mail. A send stores it
+/// under the id the mail went out with, wrapped once more as
+/// `<{id}@{domain}>` on the sender's domain (`sent_copy_message_id`), and
+/// names the sender alone in the envelope. A mail app's own copy in Sent is
+/// stored otherwise: APPEND keeps its id bare and names no envelope sender,
+/// and COPY or MOVE gives it a bare id derived from its source's.
+pub fn stored_by_a_send(message_id: &str, envelope_from: Option<&Value>) -> bool {
+    let [sender] = addresses(envelope_from).collect::<Vec<_>>()[..] else {
+        return false;
+    };
+    let Some((_, sender_domain)) = sender.rsplit_once('@') else {
+        return false;
+    };
+    let Some(wrapped) = message_id.strip_prefix('<').and_then(|id| id.strip_suffix('>')) else {
+        return false;
+    };
+    wrapped.rsplit_once('@').is_some_and(|(id, domain)| !id.is_empty() && domain.eq_ignore_ascii_case(sender_domain))
 }
 
 /// The addresses of a stored mail's `To`, `Cc` and `Bcc` lists, in that
 /// order: the `address` of each entry, none of a list that is NULL or not a
 /// list.
 pub fn stored_recipients(lists: [Option<&Value>; 3]) -> Vec<String> {
-    lists
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_array)
-        .flatten()
-        .filter_map(|entry| entry.get("address")?.as_str())
-        .map(str::to_string)
-        .collect()
+    lists.into_iter().flat_map(addresses).map(str::to_string).collect()
+}
+
+/// The `address` of each entry of a stored address list: none of a list that
+/// is NULL or not a list.
+fn addresses(list: Option<&Value>) -> impl Iterator<Item = &str> {
+    list.and_then(Value::as_array).into_iter().flatten().filter_map(|entry| entry.get("address")?.as_str())
 }
 
 /// The Message-ID a sent copy went out with, when it went out through
@@ -192,12 +226,14 @@ pub fn outgoing_message_id(stored: &str) -> Option<&str> {
 }
 
 /// Whether the copy Mailgun brought back of the sent mail stored as
-/// `message_id` is stored as a mail of its own: one received before a
-/// returned copy was merged into its sent row. INBOX holds the mail already
-/// as that copy, or held it until the user removed it.
+/// `message_id` is stored as a mail of its own outside Junk: one received
+/// before a returned copy was merged into its sent row. INBOX holds the mail
+/// already as that copy, or held it until the user removed it. A copy in
+/// Junk was never in INBOX, so the sent row is filed, as a send today files
+/// it and merges the copy into it.
 pub async fn returned_copy_is_stored(user_id: &str, message_id: &str) -> Result<bool> {
     let Some(outgoing) = outgoing_message_id(message_id) else {
         return Ok(false);
     };
-    Ok(get_mail_by_message_id(user_id, outgoing).await?.is_some_and(|mail| !mail.sent))
+    Ok(get_mail_by_message_id(user_id, outgoing).await?.is_some_and(|mail| !mail.sent && !mail.is_spam))
 }

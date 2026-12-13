@@ -359,8 +359,12 @@ DATABASE_URL=database://mail:<password>@<host>:5454 cargo run --release --locked
 ```
 
 The first counts what it would file and writes nothing; the second files
-it. Each mail gets an INBOX UID above those already there, as a new delivery
-gets, and the repair prints how many it filed. Run again, it files nothing.
+it. It files the copy the server kept of each mail it sent; a mail app's
+own copy in Sent, appended or moved there, stays where the app put it, as
+the server leaves it. Each mail gets an INBOX UID above those already there,
+as a new delivery gets, and is filed with its account box entry in one
+write, or not at all. The repair prints how many it filed. Run again, it
+files nothing.
 It exits 1 when it can't reach the database or can't file an account's
 mail, naming the accounts by user id; run it again.
 

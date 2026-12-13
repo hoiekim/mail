@@ -17,10 +17,11 @@
 //! `mails` differs from Postgres in three columns. It has `uid_inbox`, the
 //! UID a sent mail addressed to its owner holds in INBOX, which came after
 //! the move: the copy from Postgres writes 0, as for a mail not filed into
-//! INBOX, and only a send files one there. It has no `search_vector`:
-//! the full-text index [`INDEX_MAILS_SEARCH`] is kept by the database from
-//! the same four columns. And it has `thread_subject_key`, the digest
-//! ([`thread_subject_key`]) of the normalized subject that
+//! INBOX. A send files one there, and the one-off repair
+//! `examples/file_sent_to_self.rs` the mail sent before sends did. It has
+//! no `search_vector`: the full-text index [`INDEX_MAILS_SEARCH`] is kept by
+//! the database from the same four columns. And it has `thread_subject_key`,
+//! the digest ([`thread_subject_key`]) of the normalized subject that
 //! [`INDEX_MAILS_THREAD_SUBJECT`] finds header-less mails by, which Postgres
 //! computed in an expression index and the database cannot (it has no
 //! regular expressions). Every row has one: the writer of `subject` writes
