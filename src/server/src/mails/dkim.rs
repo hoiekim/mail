@@ -110,7 +110,7 @@ impl DkimKey {
             .filter_map(|wanted| headers.iter().find(|(name, _)| name.eq_ignore_ascii_case(wanted)))
             .collect();
         let names: Vec<&str> = signed.iter().map(|(name, _)| name.as_str()).collect();
-        let body_hash = BASE64.encode(Sha256::digest(relaxed_body(body)));
+        let body_hash = BASE64.encode(relaxed_body_hash(body));
         // Line breaks between tags keep the header's lines short; relaxed
         // canonicalization reads each as the space it unfolds to.
         let head = format!(
@@ -155,41 +155,59 @@ pub fn relaxed_header(name: &str, value: &str) -> String {
 
 /// The body in relaxed canonical form (RFC 6376 §3.4.4): whitespace runs as
 /// one space and none at a line's end, no empty lines at the end, and a
-/// final line break unless the body is empty.
-pub fn relaxed_body(body: &[u8]) -> Vec<u8> {
-    let mut lines: Vec<Vec<u8>> = Vec::new();
+/// final line break unless the body is empty. It is handed to `emit` a line
+/// at a time, so that only the longest line is held besides the body.
+fn canonicalize_body(body: &[u8], mut emit: impl FnMut(&[u8])) {
+    let mut line = Vec::new();
+    // Empty lines are written only once a line with text follows them.
+    let mut empty_lines = 0;
     let mut rest = body;
     loop {
-        let (line, next) = match rest.windows(2).position(|pair| pair == b"\r\n") {
+        let (raw, next) = match rest.windows(2).position(|pair| pair == b"\r\n") {
             Some(end) => (&rest[..end], Some(&rest[end + 2..])),
             None => (rest, None),
         };
-        let mut canonical = Vec::with_capacity(line.len());
-        for &byte in line {
+        line.clear();
+        for &byte in raw {
             let is_space = byte == b' ' || byte == b'\t';
-            if is_space && canonical.last() == Some(&b' ') {
+            if is_space && line.last() == Some(&b' ') {
                 continue;
             }
-            canonical.push(if is_space { b' ' } else { byte });
+            line.push(if is_space { b' ' } else { byte });
         }
-        while canonical.last() == Some(&b' ') {
-            canonical.pop();
+        while line.last() == Some(&b' ') {
+            line.pop();
         }
-        lines.push(canonical);
+        if line.is_empty() {
+            empty_lines += 1;
+        } else {
+            for _ in 0..empty_lines {
+                emit(b"\r\n");
+            }
+            empty_lines = 0;
+            emit(&line);
+            emit(b"\r\n");
+        }
         match next {
             Some(next) => rest = next,
             None => break,
         }
     }
-    while lines.last().is_some_and(Vec::is_empty) {
-        lines.pop();
-    }
+}
+
+/// The body in relaxed canonical form, written out.
+pub fn relaxed_body(body: &[u8]) -> Vec<u8> {
     let mut canonical = Vec::with_capacity(body.len() + 2);
-    for line in lines {
-        canonical.extend_from_slice(&line);
-        canonical.extend_from_slice(b"\r\n");
-    }
+    canonicalize_body(body, |part| canonical.extend_from_slice(part));
     canonical
+}
+
+/// The SHA-256 of the body in relaxed canonical form, hashed as it is
+/// canonicalized rather than from a copy.
+fn relaxed_body_hash(body: &[u8]) -> Vec<u8> {
+    let mut hasher = Sha256::new();
+    canonicalize_body(body, |part| hasher.update(part));
+    hasher.finalize().to_vec()
 }
 
 #[cfg(test)]

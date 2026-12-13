@@ -89,7 +89,7 @@ export const startSmtpSink = async (): Promise<SmtpSink> => {
           return refuse(line, `${verb} without a domain or address literal`, "501 5.5.4 Syntax: EHLO hostname");
         }
         [greeted, transaction] = [true, null];
-        return answer(verb === "EHLO" ? "250-sink.test\r\n250-8BITMIME\r\n250 SIZE 10485760" : "250 sink.test");
+        return answer(verb === "EHLO" ? "250-sink.test\r\n250-8BITMIME\r\n250 SIZE 36700160" : "250 sink.test");
       }
       if (verb === "QUIT") {
         answer("221 Bye");
@@ -134,10 +134,13 @@ export const startSmtpSink = async (): Promise<SmtpSink> => {
     socket.on("error", () => {});
     socket.on("data", (chunk) => {
       buffer += chunk.toString("latin1");
+      // Lines are read from an offset and the rest kept once per chunk, so
+      // a message of many lines is read in one pass.
+      let start = 0;
       let end: number;
-      while ((end = buffer.indexOf("\r\n")) >= 0) {
-        const line = buffer.slice(0, end);
-        buffer = buffer.slice(end + 2);
+      while ((end = buffer.indexOf("\r\n", start)) >= 0) {
+        const line = buffer.slice(start, end);
+        start = end + 2;
         if (/[\r\n]/.test(line)) {
           // A bare CR or LF ends a line for some servers and not others: the
           // way a message smuggles in another (RFC 5321 2.3.8).
@@ -148,6 +151,7 @@ export const startSmtpSink = async (): Promise<SmtpSink> => {
         if (data) takeDataLine(line);
         else takeCommand(line);
       }
+      buffer = buffer.slice(start);
     });
     answer("220 sink.test ESMTP");
   });

@@ -1,8 +1,11 @@
 //! The RFC 5322 message for mail this server delivers itself: what Mailgun
 //! builds from the same fields when it sends.
 
+use std::borrow::Cow;
+
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
+use serde_json::Value;
 use tokio::io::AsyncReadExt;
 
 use super::mailgun::{MailgunAttachment, MailgunMessage};
@@ -60,25 +63,44 @@ const FRAMING_ROOM: usize = 1024;
 /// One attachment's part headers at most, besides its name and type.
 const PART_ROOM: usize = 256;
 
+/// What a mailbox in an address list takes besides twice its length: the
+/// overhead of its display name's encoded words, its address's brackets
+/// and the `,\r\n ` that puts it on a line of its own.
+const MAILBOX_ROOM: usize = 32;
+
+/// `value` as [`js_string`] gives it, without a copy when it is a string.
+fn as_text(value: &Value) -> Cow<'_, str> {
+    match value {
+        Value::String(text) => Cow::Borrowed(text),
+        other => Cow::Owned(js_string(other)),
+    }
+}
+
+/// How long an address list of `entries` comes to at most.
+fn mailbox_list_bound<'a>(entries: impl IntoIterator<Item = &'a str>) -> usize {
+    entries.into_iter().map(|entry| 2 * entry.len() + MAILBOX_ROOM).sum()
+}
+
 /// How long the headers of `message` are at most, signature included.
-/// Encoded words and folding take a field to less than twice its length.
+/// Encoded words, quoting and folding take a field to less than twice its
+/// length, and a little more for each word or mailbox.
 fn header_bound(message: &MailgunMessage) -> usize {
+    let lists = mailbox_list_bound(message.to.iter().map(String::as_str))
+        + mailbox_list_bound(message.cc.as_deref().into_iter().flat_map(|cc| cc.split(',')))
+        + mailbox_list_bound([message.from.as_str()]);
     let fields = [
-        message.from.len(),
-        message.to.iter().map(|to| to.len() + 4).sum(),
-        message.cc.as_deref().map_or(0, str::len),
-        js_string(&message.subject).len(),
+        as_text(&message.subject).len(),
         message.in_reply_to.as_deref().map_or(0, str::len),
         message.references.as_deref().map_or(0, str::len),
     ];
-    SIGNATURE_ROOM + FRAMING_ROOM + 2 * fields.iter().sum::<usize>()
+    SIGNATURE_ROOM + FRAMING_ROOM + lists + 2 * fields.iter().sum::<usize>()
 }
 
 /// How long the body of `message` is at most, from its attachments' sizes
 /// on disk; nothing is read.
 async fn body_bound(message: &MailgunMessage) -> std::io::Result<usize> {
     let text = message.text.as_deref().map_or(0, str::len);
-    let mut bound = FRAMING_ROOM + base64_lines_len(text) + base64_lines_len(js_string(&message.html).len());
+    let mut bound = FRAMING_ROOM + base64_lines_len(text) + base64_lines_len(as_text(&message.html).len());
     for MailgunAttachment { path, filename, content_type } in &message.attachment {
         let size = usize::try_from(tokio::fs::metadata(path).await?.len()).unwrap_or(usize::MAX);
         bound = bound.saturating_add(PART_ROOM + 3 * filename.len() + content_type.len() + base64_lines_len(size));
@@ -201,13 +223,6 @@ fn push_base64_lines(out: &mut Vec<u8>, bytes: &[u8]) {
     }
 }
 
-/// `bytes` in base64, in lines of 76 characters.
-fn base64_lines(bytes: &[u8]) -> String {
-    let mut out = Vec::new();
-    push_base64_lines(&mut out, bytes);
-    String::from_utf8(out).expect("base64 is ASCII")
-}
-
 /// Appends the file at `path` to `out` in base64 lines, read a piece at a
 /// time, so that only its encoding is held.
 async fn push_base64_file(out: &mut Vec<u8>, path: &str) -> std::io::Result<()> {
@@ -261,12 +276,17 @@ fn safe_content_type(content_type: &str) -> &str {
     }
 }
 
-/// A text part, in base64.
-fn text_part(subtype: &str, text: &str) -> String {
-    format!(
-        "Content-Type: text/{subtype}; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{}",
-        base64_lines(text.as_bytes())
-    )
+/// Appends the text and HTML of a mail as alternative parts in base64,
+/// each encoded where it goes.
+fn push_alternatives(out: &mut Vec<u8>, boundary: &str, text: &str, html: &str) {
+    for (subtype, content) in [("plain", text), ("html", html)] {
+        out.extend_from_slice(
+            format!("--{boundary}\r\nContent-Type: text/{subtype}; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")
+                .as_bytes(),
+        );
+        push_base64_lines(out, content.as_bytes());
+    }
+    out.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
 }
 
 /// What composing needs besides the message: its id and date, and the
@@ -289,7 +309,7 @@ pub async fn compose(message: &MailgunMessage, framing: &Framing<'_>) -> std::io
     if !cc.is_empty() {
         headers.push(("Cc".to_string(), mailbox_list(cc)));
     }
-    headers.push(("Subject".to_string(), encode_header_text(&js_string(&message.subject))));
+    headers.push(("Subject".to_string(), encode_header_text(&as_text(&message.subject))));
     headers.push(("Date".to_string(), one_line(framing.date)));
     headers.push(("Message-ID".to_string(), one_line(framing.message_id)));
     if let Some(in_reply_to) = message.in_reply_to.as_deref().filter(|id| !id.is_empty()) {
@@ -302,28 +322,22 @@ pub async fn compose(message: &MailgunMessage, framing: &Framing<'_>) -> std::io
     headers.push(("MIME-Version".to_string(), "1.0".to_string()));
 
     // One buffer, sized once, with room for the head that goes in front
-    // of the body when it is written out.
+    // of the body when it is written out. Every part is written into it
+    // where it goes, the mail's text and HTML included.
     let mut body = Vec::with_capacity(written_bound(message).await?);
     let alternative = format!("{}-alt", framing.boundary);
-    let html = js_string(&message.html);
-    let text = message.text.clone().unwrap_or_default();
-    let alternatives = format!(
-        "--{alternative}\r\n{}--{alternative}\r\n{}--{alternative}--\r\n",
-        text_part("plain", &text),
-        text_part("html", &html)
-    );
+    let html = as_text(&message.html);
+    let text = message.text.as_deref().unwrap_or_default();
     if message.attachment.is_empty() {
         headers.push(("Content-Type".to_string(), format!("multipart/alternative; boundary=\"{alternative}\"")));
-        body.extend_from_slice(alternatives.as_bytes());
+        push_alternatives(&mut body, &alternative, text, &html);
         return Ok(Composed { headers, body });
     }
 
     let mixed = framing.boundary;
     headers.push(("Content-Type".to_string(), format!("multipart/mixed; boundary=\"{mixed}\"")));
-    body.extend_from_slice(
-        format!("--{mixed}\r\nContent-Type: multipart/alternative; boundary=\"{alternative}\"\r\n\r\n{alternatives}")
-            .as_bytes(),
-    );
+    body.extend_from_slice(format!("--{mixed}\r\nContent-Type: multipart/alternative; boundary=\"{alternative}\"\r\n\r\n").as_bytes());
+    push_alternatives(&mut body, &alternative, text, &html);
     for MailgunAttachment { path, filename, content_type } in &message.attachment {
         body.extend_from_slice(
             format!(

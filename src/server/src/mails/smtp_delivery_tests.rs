@@ -9,6 +9,7 @@ use serde_json::json;
 use tokio::net::TcpListener;
 
 use super::*;
+use crate::heap_peak::peak_during;
 use crate::mails::mailgun::MailgunAttachment;
 use crate::tls::{acceptor_for, TlsAcceptor};
 
@@ -553,4 +554,48 @@ async fn a_message_larger_than_mailgun_takes_is_refused_before_any_connection() 
     assert!(log.lock().unwrap().is_empty());
     std::fs::File::create(&path).unwrap().set_len(18 * 1024 * 1024).unwrap();
     assert!(written_bound(&large).await.unwrap() <= MESSAGE_MAX_BYTES, "18 MiB in base64 is under it");
+}
+
+#[test]
+fn the_size_a_mail_is_refused_at_is_rounded_up_never_down_to_the_most() {
+    let reads = |size: usize| {
+        let message = MessageTooLargeError { size }.user_message();
+        let start = message.find("comes to ").unwrap() + "comes to ".len();
+        message[start..message.find(" MB,").unwrap()].to_string()
+    };
+    assert_eq!(reads(MESSAGE_MAX_BYTES + 1), "25.1");
+    assert_eq!(reads(MESSAGE_MAX_BYTES + 50_000), "25.1");
+    assert_eq!(reads(26 * 1024 * 1024), "26.0");
+    assert_eq!(reads(26 * 1024 * 1024 + 1), "26.1");
+    assert_eq!(reads(30 * 1024 * 1024 + 300 * 1024), "30.3");
+    assert!(MessageTooLargeError { size: MESSAGE_MAX_BYTES + 1 }.user_message().contains("and the most is 25 MB."));
+}
+
+#[tokio::test]
+async fn a_large_signed_message_is_held_once_from_composing_to_the_end_of_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("big.bin");
+    std::fs::File::create(&path).unwrap().set_len(6 * 1024 * 1024).unwrap();
+    let mut large = message();
+    // Text and HTML near the most a mail may have, and an attachment.
+    large.text = Some("Plain words, line after line.\r\n".repeat(100_000));
+    large.html = json!("<p>Words in a paragraph.</p>\r\n".repeat(100_000));
+    large.attachment = vec![MailgunAttachment {
+        path: path.to_string_lossy().into_owned(),
+        filename: "big.bin".into(),
+        content_type: "application/octet-stream".into(),
+    }];
+    let pem = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap().private_key_to_pem_pkcs8().unwrap();
+    let key = DkimKey::parse("sel", std::str::from_utf8(&pem).unwrap()).unwrap();
+    let framing = Framing { message_id: "<id@example.com>", date: "Thu, 01 Jan 2026 00:00:00 +0000", boundary: "=_b" };
+
+    let bound = written_bound(&large).await.unwrap();
+    assert!(bound > 14 * 1024 * 1024, "{bound}");
+    let (data, peak) = peak_during(smtp_data(&large, &framing, Some((&key, "example.com", 1_767_225_600)))).await;
+    let data = data.unwrap();
+    assert!(data.starts_with(b"DKIM-Signature: ") && data.ends_with(b"\r\n.\r\n"));
+    assert!(data.len() <= bound, "{} > {bound}", data.len());
+    // The message's own buffer, and little besides: no copy of the body to
+    // sign it, nor of the text and HTML to encode them.
+    assert!(peak < bound + 512 * 1024, "{peak} held for a message of at most {bound}");
 }

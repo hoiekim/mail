@@ -152,10 +152,8 @@ impl DirectDelivery {
         let date = now.to_rfc2822();
         let boundary = format!("=_{id}");
         let framing = Framing { message_id: &message_id, date: &date, boundary: &boundary };
-        let composed = compose(message, &framing).await?;
-        let signature =
-            self.dkim.as_ref().map(|key| key.sign(sending_domain, &composed.headers, &composed.body, now.timestamp()));
-        let data = dot_stuffed(composed.into_bytes(signature.as_deref()));
+        let signing = self.dkim.as_ref().map(|key| (key, sending_domain, now.timestamp()));
+        let data = smtp_data(message, &framing, signing).await?;
 
         let routes = self.routes(recipients);
         let attempts = routes.iter().map(|(domain, recipients)| self.deliver_to_domain(domain, recipients, &sender, &data));
@@ -340,6 +338,20 @@ fn envelope_recipients(message: &MailgunMessage) -> Vec<String> {
     recipients
 }
 
+/// `message` as SMTP's DATA carries it: composed, signed with the key for
+/// the domain at the time when `signing` has them, dot-stuffed and ended.
+/// One buffer holds it from the first part composed to the end of data.
+async fn smtp_data(
+    message: &MailgunMessage,
+    framing: &Framing<'_>,
+    signing: Option<(&DkimKey, &str, i64)>,
+) -> std::io::Result<Vec<u8>> {
+    let composed = compose(message, framing).await?;
+    let signature =
+        signing.map(|(key, domain, timestamp)| key.sign(domain, &composed.headers, &composed.body, timestamp));
+    Ok(dot_stuffed(composed.into_bytes(signature.as_deref())))
+}
+
 /// The message as DATA sends it: a line that starts with a dot gets a
 /// second one (RFC 5321 §4.5.2), and a line with a lone dot ends it.
 fn dot_stuffed(mut message: Vec<u8>) -> Vec<u8> {
@@ -428,12 +440,16 @@ pub struct MessageTooLargeError {
 impl MessageTooLargeError {
     /// What the person sending sees.
     pub fn user_message(&self) -> String {
-        let megabytes = |bytes: usize| bytes as f64 / (1024.0 * 1024.0);
+        const MEGABYTE: usize = 1024 * 1024;
+        // Tenths rounded up, so that a mail just over the most never reads
+        // as the most itself.
+        let tenths = self.size.saturating_mul(10).div_ceil(MEGABYTE);
         format!(
-            "This mail is too large for this server to send: with its attachments encoded it comes to {:.1} MB, \
-             and the most is {:.0} MB. Send it with smaller or fewer attachments.",
-            megabytes(self.size),
-            megabytes(MESSAGE_MAX_BYTES)
+            "This mail is too large for this server to send: with its attachments encoded it comes to {}.{} MB, \
+             and the most is {} MB. Send it with smaller or fewer attachments.",
+            tenths / 10,
+            tenths % 10,
+            MESSAGE_MAX_BYTES / MEGABYTE
         )
     }
 }

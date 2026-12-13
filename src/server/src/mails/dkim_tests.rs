@@ -8,6 +8,7 @@ use openssl::rsa::Rsa;
 use openssl::sign::Verifier;
 
 use super::*;
+use crate::heap_peak::peak_while;
 
 /// One 2048-bit key for every test, as PKCS #8 PEM.
 fn key_pem() -> &'static str {
@@ -184,4 +185,26 @@ fn an_unusable_key_or_selector_is_refused() {
 fn the_key_never_shows_in_debug_output() {
     let shown = format!("{:?}", key());
     assert_eq!(shown, "DkimKey { selector: \"mail\", .. }");
+}
+
+#[test]
+fn a_large_body_is_hashed_as_it_is_canonicalized_without_a_copy() {
+    let key = key();
+    let headers = headers(&[("From", "ann@example.com"), ("Subject", "Large")]);
+    // Base64 lines, as a composed body has, and the edges canonicalization
+    // changes: runs of whitespace, spaces at a line's end, empty lines
+    // between lines and at the end.
+    let mut body = b"  A \t run\r\n\r\n\r\nafter empty lines \r\n".to_vec();
+    while body.len() < 8 * 1024 * 1024 {
+        body.extend_from_slice(&[b'Q'; 76]);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(b"last \t\r\n \r\n\r\n");
+    let (signature, peak) = peak_while(|| key.sign("example.com", &headers, &body, 1_767_225_600));
+    assert!(peak < 256 * 1024, "{peak} held to sign a body of {}", body.len());
+    let canonical = relaxed_body(&body);
+    assert!(canonical.starts_with(b" A run\r\n\r\n\r\nafter empty lines\r\nQQ"));
+    assert!(canonical.ends_with(b"QQ\r\nlast\r\n"));
+    assert_eq!(tag(&tags(&signature), "bh"), BASE64.encode(openssl::sha::sha256(&canonical)));
+    assert!(verifies(&key.record_value(), &headers, &body, &signature));
 }

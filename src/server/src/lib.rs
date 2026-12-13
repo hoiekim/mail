@@ -12,6 +12,8 @@ pub mod concurrency_env;
 pub mod domains;
 pub mod env;
 pub mod fifo_semaphore;
+#[cfg(test)]
+pub mod heap_peak;
 pub mod http;
 pub mod imap;
 pub mod js;

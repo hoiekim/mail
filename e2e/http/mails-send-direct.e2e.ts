@@ -3,7 +3,7 @@
  * message for good, the server delivers it itself, signed, here to a sink
  * that `SMTP_RELAY` names in place of each recipient's mail server.
  */
-import { generateKeyPairSync } from "crypto";
+import { createHash, createPublicKey, generateKeyPairSync, verify } from "crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { DOMAIN, giveDomains, startServer, startSmtpSink, waitFor, type SmtpSink, type TestServer } from "../harness";
 import { countMails, failed, latestMail, multipart, newMailbox, type Mailbox } from "./mails-helpers";
@@ -56,6 +56,44 @@ const MAIL = { sender: "box", to: "friend@remote.example", subject: "Hello", htm
 const header = (data: string, name: string) =>
   new RegExp(`^${name}: (.*(?:\\r\\n[ \\t].*)*)`, "im").exec(data)?.[1]?.replace(/\r\n/g, "");
 
+/** A header in relaxed canonical form (RFC 6376 §3.4.2). */
+const relaxedHeader = (name: string, value: string) =>
+  `${name.trim().toLowerCase()}:${value.replace(/\r\n/g, "").replace(/[ \t]+/g, " ").trim()}\r\n`;
+
+/**
+ * Whether the message's DKIM signature verifies, checked as a receiving
+ * server does (RFC 6376 §6.1.3) and apart from the server's own code: the
+ * body hash over the relaxed body, and the signature over the headers `h=`
+ * names and the signature's own header with its `b=` value emptied.
+ */
+const dkimVerifies = (data: string, publicKey: string) => {
+  const end = data.indexOf("\r\n\r\n");
+  const fields = data
+    .slice(0, end)
+    .split(/\r\n(?![ \t])/)
+    .map((field) => [field.slice(0, field.indexOf(":")), field.slice(field.indexOf(":") + 1)] as const);
+  const lines = data.slice(end + 4).split("\r\n").map((line) => line.replace(/[ \t]+/g, " ").replace(/ $/, ""));
+  while (lines.length && lines.at(-1) === "") lines.pop();
+  const body = lines.length ? `${lines.join("\r\n")}\r\n` : "";
+  const signature = fields.find(([name]) => name.toLowerCase() === "dkim-signature")![1];
+  const tags = new Map(
+    signature
+      .split(";")
+      .filter((tag) => tag.trim())
+      .map((tag) => [tag.slice(0, tag.indexOf("=")).trim(), tag.slice(tag.indexOf("=") + 1).replace(/\s/g, "")])
+  );
+  if (createHash("sha256").update(body, "latin1").digest("base64") !== tags.get("bh")) return false;
+  const signed = tags
+    .get("h")!
+    .split(":")
+    .map((wanted) => fields.find(([name]) => name.toLowerCase() === wanted.toLowerCase())!)
+    .map(([name, value]) => relaxedHeader(name, value))
+    .join("");
+  const emptied = relaxedHeader("DKIM-Signature", signature.replace(/(^|;)(\s*b\s*=)[^;]*$/, "$1$2")).slice(0, -2);
+  const key = createPublicKey({ key: Buffer.from(publicKey, "base64"), format: "der", type: "spki" });
+  return verify("sha256", Buffer.from(signed + emptied, "latin1"), key, Buffer.from(tags.get("b")!, "base64"));
+};
+
 describe("POST /api/mails/send — delivered over SMTP when Mailgun refuses", () => {
   test("a domain Mailgun lacks still sends, signed for that domain, and is kept in Sent", async () => {
     server.mailgun.replyAlways(() => Response.json({ message: "Domain not found" }, { status: 404 }));
@@ -72,6 +110,8 @@ describe("POST /api/mails/send — delivered over SMTP when Mailgun refuses", ()
     expect(signature).toContain(`d=${OWN}; s=e2e;`);
     expect(message!.data.startsWith("DKIM-Signature: ")).toBe(true);
     expect(header(message!.data, "Subject")).toBe("Hello");
+    expect(dkimVerifies(message!.data, publicKey)).toBe(true);
+    expect(dkimVerifies(message!.data.replace("\r\n\r\n", "\r\n\r\nX"), publicKey)).toBe(false);
 
     const messageId = header(message!.data, "Message-ID")!;
     expect(messageId).toMatch(new RegExp(`^<[0-9a-f]{32}@${OWN.replace(/\./g, "\\.")}>$`));
@@ -114,20 +154,39 @@ describe("POST /api/mails/send — delivered over SMTP when Mailgun refuses", ()
     const before = await countMails(server, box.id);
     const form = multipart([
       ...Object.entries({ ...MAIL, senderDomain: OWN }).map(([name, value]) => ({ name, value })),
-      // 19 MiB comes to 26 MB in base64 lines, over the 25 MB this server delivers itself.
+      // 19 MiB comes to just over 26 MB in base64 lines, over the 25 MB this server delivers itself.
       { name: "attachments", filename: "big.bin", value: new Uint8Array(19 * 1024 * 1024), contentType: "application/octet-stream" },
     ]);
     const { body } = await box.client.request("POST", "/api/mails/send", { body: form.body, headers: form.headers });
     expect(body).toEqual({
       status: "failed",
       message: expect.stringMatching(
-        /^This mail is too large for this server to send: with its attachments encoded it comes to 26\.0 MB, and the most is 25 MB\. Send it with smaller or fewer attachments\.$/
+        /^This mail is too large for this server to send: with its attachments encoded it comes to 26\.1 MB, and the most is 25 MB\. Send it with smaller or fewer attachments\.$/
       ),
     });
     expect(server.mailgun.requests.length).toBe(1);
     expect(sink.messages).toEqual([]);
     expect(await countMails(server, box.id)).toBe(before);
   });
+
+  test("mail just under the most is delivered whole, its signature valid over every line", async () => {
+    server.mailgun.replyAlways(() => Response.json({ message: "Domain not found" }, { status: 404 }));
+    const file = new Uint8Array(18 * 1024 * 1024).map((_, i) => (i * 7) % 251);
+    const form = multipart([
+      ...Object.entries({ ...MAIL, senderDomain: OWN }).map(([name, value]) => ({ name, value })),
+      { name: "attachments", filename: "large.bin", value: file, contentType: "application/octet-stream" },
+    ]);
+    const { body } = await box.client.request("POST", "/api/mails/send", { body: form.body, headers: form.headers });
+    expect(body).toEqual({ status: "success" });
+
+    expect(sink.messages.length).toBe(1);
+    const { data } = sink.messages[0]!;
+    expect(data.length).toBeGreaterThan(24 * 1024 * 1024);
+    expect(dkimVerifies(data, publicKey)).toBe(true);
+    const part = data.slice(data.indexOf('filename="large.bin"'));
+    const encoded = part.slice(part.indexOf("\r\n\r\n") + 4, part.indexOf("\r\n--"));
+    expect(Buffer.from(encoded.replace(/\r\n/g, ""), "base64").equals(Buffer.from(file))).toBe(true);
+  }, 60_000);
 
   test("a Mailgun failure that may have sent the mail is not delivered again", async () => {
     server.mailgun.replyAlways(() => new Response("Bad Gateway", { status: 502 }));
