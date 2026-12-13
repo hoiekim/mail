@@ -752,7 +752,9 @@ pub const INDEX_KEY_TEXT_BYTES: usize = 1800;
 /// (`mails_recipient`, `mails_sender`) would take 1,837, but the account
 /// summaries (`schema::account_summary`) hold a group's keys twice, beside
 /// room for its totals: with the user's id, three counts and a maximum, an
-/// address of up to 972 bytes. A real address has at most 254.
+/// address of up to 972 bytes. A real address has at most 254. An address
+/// stored longer than this while the limit was 1,800 is not found by a read
+/// by address, which fits it first.
 pub const ADDRESS_KEY_BYTES: usize = 960;
 
 /// The characters `message_id` and `in_reply_to` hold (`VARCHAR(512)`).

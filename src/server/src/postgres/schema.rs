@@ -320,9 +320,11 @@ pub fn counted_for_accounts(spam_only: bool) -> Expr {
 /// A group's keys are held to the size of an index key: beside the user's
 /// id, three counts and a maximum, an address of up to 972 bytes. Every
 /// address is stored fitted to 960 (`fit_address`). Mail stored while the
-/// limit was 1,800 may hold a longer one, which fails the summary's
-/// creation: `migrate` then stops with the database's error, naming the
-/// summary, and the start fails until that address is fitted.
+/// limit was 1,800 may hold a longer one. Over 972 bytes it fails the
+/// summary's creation: `migrate` then stops with the database's error,
+/// naming the summary, and the start fails until that address is fitted.
+/// From 961 to 972 bytes it is counted whole, but a read by address fits
+/// it first, so its account opens empty.
 fn account_summary(name: &str, addresses: Expr, filter: Expr) -> IndexDef {
     IndexDef::new(name).on(["user_id"]).on_each(addresses).filter(filter).summary(
         ["user_id", "address"],

@@ -674,6 +674,8 @@ pub fn build_search_account_stats_query(user_id: &str, search_term: &str, domain
 
 #[cfg(test)]
 mod tests {
+    use hoie_database_client::Access;
+
     use super::*;
 
     #[test]
@@ -731,6 +733,44 @@ mod tests {
             "Mon, 01 Jun 0000 00:00:00 GMT",
         ] {
             assert_eq!(postgres_time(refused), None, "{refused}");
+        }
+    }
+
+    /// The index `query` reads, which must be the user's own range of it,
+    /// and whether it groups rows.
+    fn reads(query: &Query, user_id: &str) -> (String, bool) {
+        let Access::Index { index, ranges, reverse: false } = &query.access else {
+            panic!("an unexpected way in: {:?}", query.access);
+        };
+        assert_eq!(ranges, &[KeyRange::eq([schema::table("mails").val("user_id", user_id)])], "{index}");
+        (index.clone(), !query.group_by.is_empty())
+    }
+
+    #[test]
+    fn an_unscoped_account_list_reads_its_summary_and_a_scoped_one_the_rows() {
+        let user = "11111111-1111-1111-1111-111111111111";
+        let domains = ["one.mail.test".to_string()];
+        for domain_filter in [None, Some(&domains[..])] {
+            for (sent, spam_only, summary) in [
+                (false, false, INDEX_MAILS_RECEIVED_ACCOUNTS),
+                (true, false, INDEX_MAILS_SENT_ACCOUNTS),
+                (false, true, INDEX_MAILS_SPAM_ACCOUNTS),
+                (true, true, INDEX_MAILS_SPAM_ACCOUNTS),
+            ] {
+                let stats = |scope| build_account_stats_query(user, sent, domain_filter, spam_only, scope);
+                assert_eq!(reads(&stats(None), user), (summary.to_string(), false), "{sent} {spam_only}");
+                assert_eq!(reads(&stats(Some(&domains)), user), (INDEX_MAILS_USER_DATE.to_string(), true));
+                assert_eq!(
+                    stats(Some(&domains)),
+                    build_account_stats_over_rows_query(user, sent, domain_filter, spam_only, Some(&domains))
+                );
+                if spam_only {
+                    continue;
+                }
+                let addresses = |scope| build_account_addresses_query(user, sent, domain_filter, scope);
+                assert_eq!(reads(&addresses(None), user), (summary.to_string(), false), "{sent}");
+                assert_eq!(reads(&addresses(Some(&domains)), user), (INDEX_MAILS_USER_DATE.to_string(), true));
+            }
         }
     }
 
