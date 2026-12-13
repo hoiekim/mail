@@ -946,7 +946,7 @@ mod tests {
                 "detail": text,
                 "key": "send.mailgun_bypassed:custom.example.org",
                 "fields": { "domain": "custom.example.org", "status": 401 },
-                "notify": true,
+                "threshold": ">0",
             })
         );
         assert_eq!(alarm.webhook_description(), text);
