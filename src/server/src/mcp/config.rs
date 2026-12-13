@@ -97,10 +97,19 @@ pub fn redirect_destination(uri: &str) -> String {
     };
     match (parsed.scheme(), parsed.host_str()) {
         ("https", Some(host)) => host.to_string(),
-        ("http", Some(host)) => match parsed.port() {
-            Some(port) => format!("{host}:{port} on this computer"),
-            None => format!("{host} on this computer"),
-        },
+        ("http", Some(host)) => {
+            let place = match parsed.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host.to_string(),
+            };
+            // Only a loopback address is this computer; another `http` host is
+            // one `MCP_REDIRECT_URIS` let in.
+            if is_loopback(&parsed) {
+                format!("{place} on this computer")
+            } else {
+                place
+            }
+        }
         (scheme, Some(host)) if !host.is_empty() => format!("the app that opens {scheme}:// links ({scheme}://{host})"),
         (scheme, _) => format!("the app that opens {scheme}: links"),
     }
@@ -171,6 +180,8 @@ mod tests {
     fn the_consent_page_names_where_the_code_goes() {
         assert_eq!(redirect_destination("https://claude.ai/api/mcp/auth_callback"), "claude.ai");
         assert_eq!(redirect_destination("http://127.0.0.1:8080/cb"), "127.0.0.1:8080 on this computer");
+        assert_eq!(redirect_destination("http://localhost/cb"), "localhost on this computer");
+        assert_eq!(redirect_destination("http://agent.internal:8080/cb"), "agent.internal:8080");
         assert_eq!(
             redirect_destination("cursor://anysphere.cursor-retrieval/cb"),
             "the app that opens cursor:// links (cursor://anysphere.cursor-retrieval)"
