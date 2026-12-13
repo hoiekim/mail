@@ -637,6 +637,18 @@ async fn renumber_hidden_pivots(user_id: &str, mail_id: &str) -> DbResult<()> {
     Ok(())
 }
 
+/// Files the stored sent row `mail_id`, a mail its owner addressed to one of
+/// their own addresses, into INBOX and the filing's account box, as a send
+/// that met the row would. Returns the UID INBOX shows it under: the
+/// filing's, or the one a concurrent write filed it under first. For the
+/// one-off filing of the mail sent before sends filed it
+/// (`examples/file_sent_to_self.rs`).
+pub async fn file_sent_mail(user_id: &str, mail_id: &str, filing: &InboxFiling) -> Result<i64> {
+    let uid = file_into_inbox(user_id, mail_id, filing.uid).await?;
+    record_mappings(user_id, mail_id, &filing.mapping_writes(uid), filing.mailbox.as_deref()).await?;
+    Ok(uid)
+}
+
 fn is_unique_violation(error: &anyhow::Error) -> bool {
     error.downcast_ref::<DbError>().is_some_and(DbError::is_unique_violation)
 }

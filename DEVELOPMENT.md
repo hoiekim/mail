@@ -353,7 +353,7 @@ Key functions:
 - A mail to the bare served zone never leaves the server. One sent through Mailgun to another of the sender's domains comes back under Mailgun's id, while the sent copy is stored as `<{mailgun id}@{domain}>`; the delivery takes the copy's id when that copy is filed into INBOX, and is merged into it (`adopt_sent_copy_id` in `mails/receive.rs`).
 - Filing a row that already has `Starred` or `Trash` pivots gives them fresh UIDs: those boxes show the received side only, so the pivots were hidden, and their old UIDs may be below the UIDNEXT the box has reported.
 - A login scoped to some domains (a viewer's, or one signed in as `<user>@<domain>`) sees a filed row on the received side only when both its sender and the address it was delivered to are on those domains, so it never reads a sent mail, Bcc list included, that it could not read in Sent.
-- Mail sent to oneself before this change is not filed: it stays in Sent alone over IMAP.
+- Mail sent to oneself before this change is not filed: it stays in Sent alone over IMAP until the one-off repair `src/server/examples/file_sent_to_self.rs` files it, run by hand once (`docs/how_to_setup.md`). The server never runs it.
 
 ### IMAP Mailbox Hierarchy
 

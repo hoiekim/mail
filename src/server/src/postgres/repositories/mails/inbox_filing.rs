@@ -18,8 +18,9 @@
 //!
 //! A send files the mail as it saves it; a delivery never does, since its
 //! sender chose its Message-ID. The mail sent to oneself before sends filed
-//! it stays in Sent alone: filing it is a one-off repair, not part of this
-//! module.
+//! it stays in Sent alone until the one-off repair
+//! `examples/file_sent_to_self.rs`, run by hand, files it; the server never
+//! does.
 //!
 //! ```ignore
 //! if let Some(address) = own_recipient(&recipients, &owned) {
