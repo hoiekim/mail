@@ -80,6 +80,10 @@ pub struct Code {
     /// The row a [`VIA_SSO`] grant keeps its provider sign-in in (`grants`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gid: Option<String>,
+    /// The authorization request named `redirect_uri`, so redeeming the code
+    /// must name it too (RFC 6749 §4.1.3).
+    #[serde(default)]
+    pub redirect_given: bool,
 }
 
 /// An access or refresh token.
@@ -114,6 +118,10 @@ pub struct Pending {
     pub redirect_uri: String,
     pub challenge: String,
     pub state: Option<String>,
+    pub redirect_given: bool,
+    /// The `state` of the provider sign-in started for this consent: only
+    /// that sign-in's callback finishes it.
+    pub login_state: String,
     pub exp: i64,
 }
 

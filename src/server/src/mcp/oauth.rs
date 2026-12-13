@@ -16,11 +16,12 @@ use super::token::{
     ACCESS_LIFETIME, CODE_LIFETIME, MAX_TOKEN_LENGTH, REFRESH_LIFETIME, TYP_ACCESS, TYP_CLIENT, TYP_CODE,
     TYP_PENDING, TYP_REFRESH, VIA_PASSWORD, VIA_SSO,
 };
+use crate::alarm::Alarm;
 use crate::auth_client::{login_return_to, Prompt, StartLoginOptions};
 use crate::http::session::read_cookie;
 use crate::sso::sign_in::{report_start_failure, sso_error_of, CompletedSignIn, SignInRedirect, SsoErrorCode};
 use crate::http::rate_limit::{get_client_ip, login_limiter};
-use crate::http::request::{read_text_body, HttpRequest, Query};
+use crate::http::request::{read_text_body, HttpRequest, Query, QueryValue};
 use crate::http::respond::{json as json_response, redirect, send, Response};
 use crate::http::sso_hooks::is_local_login_allowed;
 use crate::models::SignedUser;
@@ -197,6 +198,8 @@ struct AuthorizeRequest {
     redirect_uri: String,
     state: Option<String>,
     code_challenge: String,
+    /// The request named its redirect URI, rather than leaving the client's only one.
+    redirect_given: bool,
 }
 
 /// Why an authorization request is refused.
@@ -213,6 +216,12 @@ enum Refusal {
 const AUTHORIZE_PARAMS: [&str; 8] =
     ["response_type", "client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "scope", "resource"];
 
+/// The first of `names` that `query` carries more than once (RFC 6749 §3.1:
+/// a parameter must not be repeated).
+fn repeated<'a>(query: &Query, names: &[&'a str]) -> Option<&'a str> {
+    names.iter().copied().find(|name| matches!(query.get(name), Some(QueryValue::Many(_))))
+}
+
 fn without_trailing_slash(value: &str) -> &str {
     value.strip_suffix('/').unwrap_or(value)
 }
@@ -224,7 +233,9 @@ fn parse_authorize(get: &dyn Fn(&str) -> Option<String>, signer: &Signer) -> Res
     let Some(client) = signer.open::<Client>(&client_id, TYP_CLIENT) else {
         return Err(Refusal::Page("This client is not registered here. Remove the connector and add it again.".into()));
     };
-    let redirect_uri = match get("redirect_uri").filter(|uri| !uri.is_empty()) {
+    let given = get("redirect_uri").filter(|uri| !uri.is_empty());
+    let redirect_given = given.is_some();
+    let redirect_uri = match given {
         Some(uri) => uri,
         None if client.redirect_uris.len() == 1 => client.redirect_uris[0].clone(),
         None => return Err(Refusal::Page("The request names no redirect URI.".into())),
@@ -258,7 +269,7 @@ fn parse_authorize(get: &dyn Fn(&str) -> Option<String>, signer: &Signer) -> Res
             return refuse("invalid_target", "This server issues tokens for its own MCP endpoint only.");
         }
     }
-    Ok(AuthorizeRequest { client_id, client, redirect_uri, state, code_challenge: challenge })
+    Ok(AuthorizeRequest { client_id, client, redirect_uri, state, code_challenge: challenge, redirect_given })
 }
 
 /// `redirect_uri` with `pairs` added to its query.
@@ -340,7 +351,16 @@ async fn consent_response(
     error: Option<&str>,
     status: u16,
 ) -> Response {
-    let signed_in_as = req.session.user.as_ref().map(|user| user.username.clone());
+    let sso_on = crate::sso::get_sso().is_some();
+    // The browser's session is what Allow uses only while single sign-on is
+    // off and the fields are left empty; after a failed attempt, the fields
+    // stay so it can be tried again.
+    let signed_in_as = req
+        .session
+        .user
+        .as_ref()
+        .filter(|_| !sso_on && error.is_none())
+        .map(|user| user.username.clone());
     let redirect_host = url::Url::parse(&request.redirect_uri)
         .ok()
         .and_then(|url| url.host_str().map(str::to_string))
@@ -352,7 +372,7 @@ async fn consent_response(
         redirect_host: &redirect_host,
         signed_in_as: signed_in_as.as_deref(),
         password_form: is_local_login_allowed(),
-        sso: crate::sso::get_sso().is_some() && !(req.session.user.is_some() && req.session.auth.is_none()),
+        sso: sso_on,
         error,
     };
     // Allowing with single sign-on goes through the provider's sign-in page.
@@ -372,6 +392,9 @@ fn carried_params(get: &dyn Fn(&str) -> Option<String>) -> Vec<(&'static str, St
 /// request does carry the cookie.
 pub async fn authorize_page(req: &mut HttpRequest) -> anyhow::Result<Response> {
     let query = req.query.clone();
+    if let Some(name) = repeated(&query, &AUTHORIZE_PARAMS) {
+        return Ok(refusal_response(Refusal::Page(format!("The request repeats {name}."))));
+    }
     let get = |name: &str| query.get(name).and_then(|value| value.as_str()).map(str::to_string);
     let request = match parse_authorize(&get, &Signer::current()) {
         Ok(request) => request,
@@ -451,6 +474,9 @@ pub async fn authorize_decision(req: &mut HttpRequest) -> anyhow::Result<Respons
         Ok(form) => form,
         Err(refused) => return Ok(refused),
     };
+    if let Some(name) = repeated(&form, &AUTHORIZE_PARAMS) {
+        return Ok(refusal_response(Refusal::Page(format!("The request repeats {name}."))));
+    }
     let get = |name: &str| form.get(name).and_then(|value| value.as_str()).map(str::to_string);
     let signer = Signer::current();
     let request = match parse_authorize(&get, &signer) {
@@ -474,9 +500,9 @@ pub async fn authorize_decision(req: &mut HttpRequest) -> anyhow::Result<Respons
 
     let username = get("username").filter(|value| !js::trim(value).is_empty());
     let password = get("password").filter(|value| !value.is_empty());
-    // A browser session from single sign-on is never used as it is: the
-    // grant gets a provider sign-in of its own below.
-    let password_session = req.session.user.clone().filter(|_| req.session.auth.is_none());
+    // What the page says: filled-in fields sign in with a password; empty
+    // ones mean single sign-on while it is on, and otherwise the browser's
+    // password session.
     let user = match (username, password) {
         (Some(username), Some(password)) if is_local_login_allowed() => {
             match sign_in_with_password(req, &username, &password).await? {
@@ -490,14 +516,16 @@ pub async fn authorize_decision(req: &mut HttpRequest) -> anyhow::Result<Respons
                 }
             }
         }
-        _ => match password_session {
-            // A browser session started with a password.
+        (Some(_), None) | (None, Some(_)) if is_local_login_allowed() => {
+            let message = "Enter both your username and password.";
+            return Ok(consent_response(req, &request, &params, Some(message), 401).await);
+        }
+        // A sign-in at the provider made for this grant alone, whether or not
+        // this browser is signed in.
+        _ if crate::sso::get_sso().is_some() => return start_sso_consent(req, &signer, &request, &params).await,
+        // A browser session started with a password.
+        _ => match req.session.user.clone().filter(|_| req.session.auth.is_none()) {
             Some(user) => user,
-            // Otherwise single sign-on: a sign-in at the provider made for
-            // this grant alone, whether or not this browser is signed in.
-            None if crate::sso::get_sso().is_some() => {
-                return start_sso_consent(req, &signer, &request, &params).await;
-            }
             None => {
                 let message = if is_local_login_allowed() {
                     "Sign in to continue: enter your username and password."
@@ -522,6 +550,7 @@ pub async fn authorize_decision(req: &mut HttpRequest) -> anyhow::Result<Respons
         auth_time: now(),
         via: VIA_PASSWORD.into(),
         gid: None,
+        redirect_given: request.redirect_given,
     });
     logger::info("MCP connector authorized", json!({ "user_id": user.id, "client": request.client.name, "via": VIA_PASSWORD }));
     Ok(redirect_to(&code_redirect(&request.redirect_uri, &code, request.state.as_deref())))
@@ -553,6 +582,25 @@ async fn start_sso_consent(
     let Some(sso) = crate::sso::get_sso() else {
         return Ok(consent_response(req, request, params, Some("Sign in to continue."), 401).await);
     };
+    // A fresh sign-in, never a silent one, so the provider's page confirms the
+    // account the connection is for.
+    let options =
+        StartLoginOptions { return_to: Some(SSO_RETURN_PATH.into()), prompt: Some(Prompt::Login), ..Default::default() };
+    let started = match sso.client.start_login(&options).await {
+        Ok(started) => started,
+        Err(error) => {
+            let message = if report_start_failure(&error) == SsoErrorCode::Unavailable {
+                "The sign-in service cannot be reached. Try again later."
+            } else {
+                "Single sign-on failed. Try again later."
+            };
+            return Ok(consent_response(req, request, params, Some(message), 503).await);
+        }
+    };
+    let login_state = url::Url::parse(&started.redirect_url)
+        .ok()
+        .and_then(|url| url.query_pairs().find(|(name, _)| name == "state").map(|(_, value)| value.into_owned()))
+        .unwrap_or_default();
     let pending = signer.seal(&Pending {
         typ: TYP_PENDING.into(),
         cid: client_digest(&request.client_id),
@@ -560,6 +608,8 @@ async fn start_sso_consent(
         redirect_uri: request.redirect_uri.clone(),
         challenge: request.code_challenge.clone(),
         state: request.state.clone(),
+        redirect_given: request.redirect_given,
+        login_state,
         exp: now() + CODE_LIFETIME,
     });
     if pending.len() > MAX_CONSENT_COOKIE_VALUE {
@@ -570,29 +620,43 @@ async fn start_sso_consent(
             description: "The redirect URI and state are too long to sign in with single sign-on.",
         }));
     }
-    // A fresh sign-in, never a silent one, so the provider's page confirms the
-    // account the connection is for.
-    let options =
-        StartLoginOptions { return_to: Some(SSO_RETURN_PATH.into()), prompt: Some(Prompt::Login), ..Default::default() };
-    match sso.client.start_login(&options).await {
-        Ok(started) => {
-            let cookies = [started.login_cookie, consent_cookie(&pending, CODE_LIFETIME)];
-            Ok(redirect(&started.redirect_url, &cookies))
-        }
-        Err(error) => {
-            let message = if report_start_failure(&error) == SsoErrorCode::Unavailable {
-                "The sign-in service cannot be reached. Try again later."
-            } else {
-                "Single sign-on failed. Try again later."
-            };
-            Ok(consent_response(req, request, params, Some(message), 503).await)
-        }
+    let cookies = [started.login_cookie, consent_cookie(&pending, CODE_LIFETIME)];
+    Ok(redirect(&started.redirect_url, &cookies))
+}
+
+/// Whether `return_to`, as a sign-in carries it, is the connector's return
+/// path. A browser sign-in may not ask for it (`GET /api/auth/login`).
+pub fn is_connector_return_path(return_to: &str) -> bool {
+    let path = return_to.split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase();
+    without_trailing_slash(&path) == SSO_RETURN_PATH
+}
+
+/// The consent waiting in this browser for the provider sign-in this
+/// callback finishes: its cookie opens, its redirect URI is still allowed,
+/// and it was made for the sign-in whose `state` the callback carries.
+fn pending_consent(req: &HttpRequest) -> Option<Pending> {
+    let pending = read_cookie(req.header("cookie"), CONSENT_COOKIE)
+        .and_then(|value| Signer::current().open::<Pending>(&value, TYP_PENDING))?;
+    let state = req.query.get("state").and_then(QueryValue::as_str)?;
+    (is_allowed_redirect_uri(&pending.redirect_uri) && !pending.login_state.is_empty() && pending.login_state == state)
+        .then_some(pending)
+}
+
+/// Sends the browser back to a waiting consent's client with an error (RFC
+/// 6749 §4.1.2.1, with `iss` as RFC 9207 has it), setting `cookies`.
+fn consent_error(pending: &Pending, error: &str, description: &str, cookies: &[String]) -> Response {
+    let iss = base_url();
+    let mut pairs = vec![("error", error), ("error_description", description)];
+    if let Some(state) = &pending.state {
+        pairs.push(("state", state));
     }
+    pairs.push(("iss", &iss));
+    redirect(&with_query(&pending.redirect_uri, &pairs), cookies)
 }
 
 /// Whether a completed provider sign-in was made for a connector's consent.
 pub fn is_connector_sign_in(done: &CompletedSignIn) -> bool {
-    done.return_to == SSO_RETURN_PATH
+    is_connector_return_path(&done.return_to)
 }
 
 /// `GET /api/auth/callback` for a sign-in [`start_sso_consent`] started that
@@ -601,67 +665,55 @@ pub fn is_connector_sign_in(done: &CompletedSignIn) -> bool {
 /// §4.1.2.1 has it, when the consent it was for is still waiting; `None`
 /// for any other sign-in, or a consent that has expired.
 pub fn fail_sso_consent(req: &HttpRequest, refused: &SignInRedirect) -> Option<Response> {
-    let cookie_header = req.header("cookie");
-    if login_return_to(cookie_header).as_deref() != Some(SSO_RETURN_PATH) {
+    if !login_return_to(req.header("cookie")).is_some_and(|path| is_connector_return_path(&path)) {
         return None;
     }
-    let pending = read_cookie(cookie_header, CONSENT_COOKIE)
-        .and_then(|value| Signer::current().open::<Pending>(&value, TYP_PENDING))
-        .filter(|pending| is_allowed_redirect_uri(&pending.redirect_uri))?;
+    let pending = pending_consent(req)?;
     let (error, description) = match sso_error_of(&refused.location) {
         Some("unavailable") => ("temporarily_unavailable", "The sign-in service cannot be reached."),
         Some("failed" | "invalid_token") | None => ("server_error", "Single sign-on failed."),
         Some(_) => ("access_denied", "Single sign-on did not sign in an account that can connect."),
     };
     logger::info("A connector's single sign-on did not complete", json!({ "component": "mcp", "reason": error }));
-    let iss = base_url();
-    let mut pairs = vec![("error", error), ("error_description", description)];
-    if let Some(state) = &pending.state {
-        pairs.push(("state", state));
-    }
-    pairs.push(("iss", &iss));
     let mut cookies = refused.cookies.clone();
     cookies.push(consent_cookie("", 0));
-    Some(redirect(&with_query(&pending.redirect_uri, &pairs), &cookies))
+    Some(consent_error(&pending, error, description, &cookies))
 }
 
 /// `GET /api/auth/callback` for a sign-in [`start_sso_consent`] started:
 /// keeps what the provider gave in the grant's own row, and sends the browser
 /// back to the client with a code. The browser's own session, if any, is
-/// left as it was.
+/// left as it was. A sign-in that is not the one a waiting consent started
+/// finishes nothing.
 pub async fn finish_sso_consent(req: &HttpRequest, done: &CompletedSignIn) -> anyhow::Result<Response> {
     let clear = [done.clear_cookie.clone(), consent_cookie("", 0)];
-    let page = |message: &str, status: u16| {
-        let mut response = html(render_error(message), status, None);
+    let Some(pending) = pending_consent(req) else {
+        let mut response = html(
+            render_error("The connection request has expired. Start connecting again from the app you were connecting."),
+            400,
+            None,
+        );
         for cookie in &clear {
             response.append_header("Set-Cookie", cookie.clone());
         }
-        response
+        return Ok(response);
     };
-    let signer = Signer::current();
-    let pending = read_cookie(req.header("cookie"), CONSENT_COOKIE)
-        .and_then(|value| signer.open::<Pending>(&value, TYP_PENDING));
-    let Some(pending) = pending else {
-        return Ok(page("The connection request has expired. Start connecting again from the app you were connecting.", 400));
-    };
-    if !is_allowed_redirect_uri(&pending.redirect_uri) {
-        return Ok(page("The redirect URI is not one this client registered.", 400));
-    }
-    let back = |location: String| redirect(&location, &clear);
     if done.auth.refresh_token.as_deref().is_none_or(str::is_empty) {
         logger::warn("A connector's single sign-on came back without a refresh token", json!({ "component": "mcp" }));
         let description = "The sign-in service gave nothing to keep access checked with.";
-        let mut pairs = vec![("error", "server_error"), ("error_description", description)];
-        if let Some(state) = &pending.state {
-            pairs.push(("state", state));
-        }
-        return Ok(back(with_query(&pending.redirect_uri, &pairs)));
+        return Ok(consent_error(&pending, "server_error", description, &clear));
     }
 
     let consented = now();
     let gid = new_grant_id();
-    store_grant(&gid, &done.user, &done.auth, (consented + CODE_LIFETIME) * 1000).await?;
-    let code = signer.seal(&Code {
+    if let Err(error) = store_grant(&gid, &done.user, &done.auth, (consented + CODE_LIFETIME) * 1000).await {
+        logger::error_with("Storing a connector grant failed", json!({ "component": "mcp", "user_id": done.user.id }), &error);
+        Alarm::error("mcp.grant_store_failed", "Connector grant failed", format!("**Error:** {error}"))
+            .detail(error.to_string())
+            .spawn();
+        return Ok(consent_error(&pending, "server_error", "The connection could not be saved. Try again later.", &clear));
+    }
+    let code = Signer::current().seal(&Code {
         typ: TYP_CODE.into(),
         sub: done.user.id.clone(),
         pv: done.user.password_version.unwrap_or(1),
@@ -674,12 +726,13 @@ pub async fn finish_sso_consent(req: &HttpRequest, done: &CompletedSignIn) -> an
         auth_time: consented,
         via: VIA_SSO.into(),
         gid: Some(gid),
+        redirect_given: pending.redirect_given,
     });
     logger::info(
         "MCP connector authorized",
         json!({ "user_id": done.user.id, "client": pending.client_name, "via": VIA_SSO }),
     );
-    Ok(back(code_redirect(&pending.redirect_uri, &code, pending.state.as_deref())))
+    Ok(redirect(&code_redirect(&pending.redirect_uri, &code, pending.state.as_deref()), &clear))
 }
 
 /// Codes already redeemed, until they expire: a code is good once. Kept in
@@ -822,6 +875,11 @@ pub async fn token(req: &mut HttpRequest) -> anyhow::Result<Response> {
         Ok(form) => form,
         Err(refused) => return Ok(refused),
     };
+    const TOKEN_PARAMS: [&str; 7] =
+        ["grant_type", "code", "redirect_uri", "code_verifier", "refresh_token", "client_id", "client_secret"];
+    if let Some(name) = repeated(&form, &TOKEN_PARAMS) {
+        return Ok(oauth_error(400, "invalid_request", &format!("{name} must not be repeated.")));
+    }
     let field = |name: &str| form.get(name).and_then(|value| value.as_str()).map(str::to_string);
     let Ok((client_id, client_secret, basic)) = client_credentials(req, &form) else {
         return Ok(invalid_client(true));
@@ -847,8 +905,14 @@ pub async fn token(req: &mut HttpRequest) -> anyhow::Result<Response> {
             if code.cid != cid {
                 return Ok(invalid_grant("The code was issued to another client."));
             }
-            if field("redirect_uri").is_some_and(|uri| uri != code.redirect_uri) {
-                return Ok(invalid_grant("redirect_uri does not match the authorization request."));
+            match field("redirect_uri") {
+                Some(uri) if uri != code.redirect_uri => {
+                    return Ok(invalid_grant("redirect_uri does not match the authorization request."));
+                }
+                None if code.redirect_given => {
+                    return Ok(invalid_grant("redirect_uri is required: the authorization request named one."));
+                }
+                _ => {}
             }
             let verifier = field("code_verifier").unwrap_or_default();
             if !is_valid_verifier(&verifier) || s256_challenge(&verifier) != code.challenge {
@@ -1058,6 +1122,23 @@ mod tests {
     }
 
     #[test]
+    fn only_the_connector_return_path_is_one() {
+        for path in [SSO_RETURN_PATH, "/oauth/authorize/sso/", "/OAuth/Authorize/SSO", "/oauth/authorize/sso?x=1"] {
+            assert!(is_connector_return_path(path), "{path}");
+        }
+        for path in ["/", "/oauth/authorize", "/oauth/authorize/ssox", "/x/oauth/authorize/sso"] {
+            assert!(!is_connector_return_path(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_repeated_parameter_is_found() {
+        let query = Query::parse("scope=mail.read&scope=mail.send&state=a");
+        assert_eq!(repeated(&query, &AUTHORIZE_PARAMS), Some("scope"));
+        assert_eq!(repeated(&Query::parse("scope=mail.read&state=a"), &AUTHORIZE_PARAMS), None);
+    }
+
+    #[test]
     fn a_code_is_redeemed_once() {
         let code = Code {
             typ: TYP_CODE.into(),
@@ -1072,6 +1153,7 @@ mod tests {
             auth_time: now(),
             via: VIA_PASSWORD.into(),
             gid: None,
+            redirect_given: true,
         };
         assert!(redeem(&code));
         assert!(!redeem(&code));

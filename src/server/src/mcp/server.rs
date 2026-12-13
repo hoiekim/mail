@@ -116,6 +116,11 @@ async fn answer(user: &SignedUser, message: Value) -> Response {
                 Ok(None) => rpc_error(&id, INVALID_PARAMS, &format!("Unknown tool: {name}")),
                 Err(error) => {
                     crate::logger::error_with("MCP tool failed", json!({ "tool": name, "user_id": user.id }), &error);
+                    // Argument and access errors are answers; an `Err` is a fault, as a route's is.
+                    crate::alarm::Alarm::error("mcp.tool_failed", format!("MCP tool failed: {name}"), format!("**Error:** {error}"))
+                        .detail(error.to_string())
+                        .field("tool", name.to_string())
+                        .spawn();
                     rpc_error(&id, INTERNAL_ERROR, "The tool failed. Try again later.")
                 }
             }

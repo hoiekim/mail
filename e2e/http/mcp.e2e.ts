@@ -4,7 +4,15 @@ import { addr, startServer, type TestServer } from "../harness";
 import { type ApiClient } from "../harness/client";
 import { createUser, giveDomains } from "../harness/fixtures";
 import { minutes, now } from "../harness/database";
-import { person, signIn, startIssuer, type FakeIssuer, type Identity } from "../harness/issuer";
+import {
+  LOGIN_COOKIE,
+  decodeLoginCookie,
+  person,
+  signIn,
+  startIssuer,
+  type FakeIssuer,
+  type Identity,
+} from "../harness/issuer";
 import { sessionCookie, sessionSecret } from "./core-helpers";
 import { newMailbox, type Mailbox } from "./mails-helpers";
 
@@ -288,9 +296,45 @@ describe("the consent page", () => {
     expect(wrong.status).toBe(401);
     expect(wrong.text).toContain("Invalid credentials.");
 
+    const halves: Record<string, string>[] = [{ username: user.username }, { password: user.password }];
+    for (const half of halves) {
+      const partial = await decide(client, params, half);
+      expect({ half, status: partial.status }).toEqual({ half, status: 401 });
+      expect(partial.text).toContain("Enter both your username and password.");
+    }
+
     const right = await decide(client, params, { username: user.username, password: user.password });
     expect(right.status).toBe(302);
     expect(codeOf(right.headers.get("location")!)).toStartWith("mcp1.");
+  });
+
+  test("filled-in fields never fall back to the browser's session", async () => {
+    const box = await newMailbox(server);
+    const other = await createUser(server, "consentother");
+    const registration = await register(box.client);
+    const params = authorizeParams(registration.client_id, pkce().challenge);
+
+    // Half-filled: refused, not taken as the session's account.
+    const partial = await decide(box.client, params, { username: other.username });
+    expect(partial.status).toBe(401);
+    expect(partial.text).toContain("Enter both your username and password.");
+
+    // A wrong password keeps the fields, so it can be tried again.
+    const wrong = await decide(box.client, params, { username: other.username, password: "not-the-password" });
+    expect(wrong.status).toBe(401);
+    expect(wrong.text).toContain('type="password"');
+    expect(wrong.text).not.toContain("Signed in as");
+  });
+
+  test("a repeated parameter is refused", async () => {
+    const client = server.client();
+    const registration = await register(client);
+    const params = authorizeParams(registration.client_id, pkce().challenge);
+    for (const extra of ["scope=mail.send", `resource=${encodeURIComponent("https://other.example/mcp")}`, `redirect_uri=${encodeURIComponent(CALLBACK)}`]) {
+      const page = await client.get(`/oauth/authorize?${form(params)}&${extra}`);
+      expect({ extra, status: page.status, location: page.headers.get("location") }).toEqual({ extra, status: 400, location: null });
+      expect(page.text).toContain("The request repeats");
+    }
   });
 
   test("a post from another site is refused", async () => {
@@ -353,6 +397,30 @@ describe("the token endpoint", () => {
     });
     expect(status).toBe(400);
     expect(body.error).toBe("invalid_grant");
+  });
+
+  test("a code must name the redirect URI its request named, once", async () => {
+    const box = await newMailbox(server);
+    const registration = await register(box.client);
+    const { verifier, challenge } = pkce();
+    const consent = await decide(box.client, authorizeParams(registration.client_id, challenge));
+    const code = codeOf(consent.headers.get("location")!);
+    const fields = { grant_type: "authorization_code", code, client_id: registration.client_id, code_verifier: verifier };
+
+    const twice = await box.client.request("POST", "/oauth/token", {
+      body: `${form({ ...fields, redirect_uri: CALLBACK })}&redirect_uri=${encodeURIComponent("https://claude.com/api/mcp/auth_callback")}`,
+      headers: FORM,
+    });
+    expect({ status: twice.status, body: twice.body }).toEqual({
+      status: 400,
+      body: { error: "invalid_request", error_description: "redirect_uri must not be repeated." },
+    });
+
+    const without = await redeem(box.client, fields);
+    expect({ status: without.status, body: without.body }).toEqual({
+      status: 400,
+      body: { error: "invalid_grant", error_description: "redirect_uri is required: the authorization request named one." },
+    });
   });
 
   test("a refresh token gets a new access token", async () => {
@@ -636,11 +704,20 @@ describe("the sign-in mode", () => {
       const tokens = await redeem(client, {
         grant_type: "authorization_code",
         code: codeOf(consent.headers.get("location")!),
+        redirect_uri: CALLBACK,
         client_id: registration.client_id,
         code_verifier: verifier,
       });
       expect(tokens.status).toBe(200);
       expect((await rpc(sso.client(), tokens.body.access_token, "ping")).status).toBe(200);
+
+      // Fields left empty mean single sign-on, as the page says, even from a
+      // browser signed in with a password.
+      const browser = sso.client();
+      expect((await browser.login(user.username, user.password)).status).toBe(200);
+      const empty = await decide(browser, params);
+      expect(empty.status).toBe(302);
+      expect(new URL(empty.headers.get("location")!).origin).toBe(issuer.issuer);
 
       await sso.restart({ AUTH_LOCAL_LOGIN: "false" });
 
@@ -877,6 +954,25 @@ describe("a grant made through single sign-on", () => {
     const [grant] = await grantRows();
     expect(grant!.cookie_expires!.getTime()).toBeGreaterThanOrEqual(before + 5 * MINUTE - 1000);
     expect(grant!.cookie_expires!.getTime()).toBeLessThanOrEqual(Date.now() + 5 * MINUTE);
+  });
+
+  test("a browser sign-in never finishes a waiting consent, whatever it asks to return to", async () => {
+    const client = sso.client();
+    const registration = await register(client);
+    const sent = await decide(client, authorizeParams(registration.client_id, pkce().challenge));
+    expect(client.cookies.get("__Host-mcp-consent")).toBeDefined();
+
+    for (const returnTo of ["/oauth/authorize/sso", "/OAUTH/authorize/sso/", "/oauth/authorize/sso?x=1"]) {
+      const started = await client.get(`/api/auth/login?returnTo=${encodeURIComponent(returnTo)}`);
+      expect(started.status).toBe(302);
+      expect({ returnTo, kept: decodeLoginCookie(client.cookies.get(LOGIN_COOKIE)!).returnTo }).toEqual({ returnTo, kept: "/" });
+    }
+    // Signed in that way, the browser gets a session of its own and the consent stays waiting.
+    const { done } = await signIn(client, issuer, { who: alice, returnTo: "/oauth/authorize/sso" });
+    expect(done.headers.get("location")).toBe("/");
+    expect(client.cookies.get("connect.sid")).toBeDefined();
+    expect(await grantRows()).toEqual([]);
+    expect(sent.status).toBe(302);
   });
 
   test("a provider sign-in that does not complete sends the client its error", async () => {

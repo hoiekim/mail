@@ -27,7 +27,13 @@ fn answer(target: SignInRedirect) -> Reply {
 /// Starts a single sign-on: sends the browser to the provider.
 async fn get_login(req: &mut HttpRequest) -> anyhow::Result<Reply> {
     let sso = require_sso()?;
-    let return_to = req.query.get("returnTo").and_then(|value| value.first()).map(str::to_string);
+    // The connector's return path finishes a consent, never a browser sign-in.
+    let return_to = req
+        .query
+        .get("returnTo")
+        .and_then(|value| value.first())
+        .filter(|path| !crate::mcp::oauth::is_connector_return_path(path))
+        .map(str::to_string);
     Ok(answer(start_sign_in(&sso, return_to.as_deref()).await))
 }
 

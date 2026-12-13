@@ -74,7 +74,8 @@ pub struct GrantRow {
 /// Where grant rows are kept. The database's `sessions` table, or a map in tests.
 pub trait GrantStore: Sync {
     fn load(&self, id: &str) -> impl Future<Output = Result<Option<GrantRow>>> + Send;
-    fn save_auth(&self, id: &str, auth: &SsoSession) -> impl Future<Output = Result<()>> + Send;
+    /// Writes the row's provider fields. `false` when the row is gone.
+    fn save_auth(&self, id: &str, auth: &SsoSession) -> impl Future<Output = Result<bool>> + Send;
     fn delete(&self, id: &str) -> impl Future<Output = Result<()>> + Send;
 }
 
@@ -108,9 +109,8 @@ impl GrantStore for SessionsTable {
         Ok(Some(GrantRow { user_id: model.session_user_id, auth, expires: model.cookie_expires }))
     }
 
-    async fn save_auth(&self, id: &str, auth: &SsoSession) -> Result<()> {
-        update_session_auth(id, auth).await?;
-        Ok(())
+    async fn save_auth(&self, id: &str, auth: &SsoSession) -> Result<bool> {
+        Ok(update_session_auth(id, auth).await?)
     }
 
     async fn delete(&self, id: &str) -> Result<()> {
@@ -215,8 +215,9 @@ pub async fn check_grant_at<S: GrantStore, R: Refresher>(
                 refresh_token: Some(refresh_token),
                 recheck_at: time_at(now + RECHECK_INTERVAL_MS),
             };
-            store.save_auth(id, &auth).await?;
-            Ok(true)
+            // The row may have been deleted while the provider answered (a
+            // `session.ended`, or the account revoked): the grant is over.
+            store.save_auth(id, &auth).await
         }
         Err(AuthError::InvalidGrant(_)) => {
             // Another copy of the server may have rotated the token meanwhile.
@@ -279,11 +280,14 @@ mod tests {
             Ok(self.rows.lock().unwrap().get(id).cloned())
         }
 
-        async fn save_auth(&self, id: &str, auth: &SsoSession) -> Result<()> {
-            if let Some(row) = self.rows.lock().unwrap().get_mut(id) {
-                row.auth = Some(auth.clone());
-            }
-            Ok(())
+        async fn save_auth(&self, id: &str, auth: &SsoSession) -> Result<bool> {
+            Ok(match self.rows.lock().unwrap().get_mut(id) {
+                Some(row) => {
+                    row.auth = Some(auth.clone());
+                    true
+                }
+                None => false,
+            })
         }
 
         async fn delete(&self, id: &str) -> Result<()> {
@@ -299,11 +303,13 @@ mod tests {
         answer: Result<Option<String>, AuthError>,
         calls: Mutex<Vec<String>>,
         rotate_stored: Option<&'a MemoryStore>,
+        /// Stands for a `session.ended` that deletes the row mid-refresh.
+        delete_stored: Option<&'a MemoryStore>,
     }
 
     impl<'a> Provider<'a> {
         fn answering(answer: Result<Option<String>, AuthError>) -> Provider<'a> {
-            Provider { answer, calls: Mutex::new(Vec::new()), rotate_stored: None }
+            Provider { answer, calls: Mutex::new(Vec::new()), rotate_stored: None, delete_stored: None }
         }
 
         fn calls(&self) -> Vec<String> {
@@ -318,6 +324,9 @@ mod tests {
                 let mut auth = store.row().unwrap().auth.unwrap();
                 auth.refresh_token = Some("rotated-elsewhere".into());
                 store.save_auth(ID, &auth).await.unwrap();
+            }
+            if let Some(store) = self.delete_stored {
+                store.delete(ID).await.unwrap();
             }
             self.answer.clone()
         }
@@ -363,6 +372,15 @@ mod tests {
         let store = MemoryStore::with(row(-1));
         assert!(check(&store, Some(&Provider::answering(Ok(None)))).await);
         assert_eq!(store.row().unwrap().auth.unwrap().refresh_token.as_deref(), Some("rt1"));
+    }
+
+    #[tokio::test]
+    async fn a_grant_deleted_while_its_refresh_was_answered_has_ended() {
+        let store = MemoryStore::with(row(-1));
+        let mut provider = Provider::answering(Ok(Some("rt2".into())));
+        provider.delete_stored = Some(&store);
+        assert!(!check(&store, Some(&provider)).await);
+        assert_eq!(store.row(), None);
     }
 
     #[tokio::test]
