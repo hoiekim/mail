@@ -742,13 +742,18 @@ pub fn without_nul(input: &SaveMailInput) -> SaveMailInput {
     input
 }
 
-/// The most bytes of text a Message-ID or an address may put in an index
-/// key. The database refuses a key over 1,900 bytes (`54000`), and the key
-/// holds more than the text: measured, the Message-ID indexes
-/// (`mails_user_message_unique`, `mails_user_in_reply_to`, `mails_reference`)
-/// take 1,863 bytes of it and the address indexes (`mails_recipient`,
-/// `mails_sender`) 1,837.
+/// The most bytes of text a Message-ID may put in an index key. The database
+/// refuses a key over 1,900 bytes (`54000`), and the key holds more than the
+/// text: measured, the Message-ID indexes (`mails_user_message_unique`,
+/// `mails_user_in_reply_to`, `mails_reference`) take 1,863 bytes of it.
 pub const INDEX_KEY_TEXT_BYTES: usize = 1800;
+
+/// The most bytes an address may put in an index key. The address indexes
+/// (`mails_recipient`, `mails_sender`) would take 1,837, but the account
+/// summaries (`schema::account_summary`) hold a group's keys twice, beside
+/// room for its totals: with the user's id, three counts and a maximum, an
+/// address of up to 972 bytes. A real address has at most 254.
+pub const ADDRESS_KEY_BYTES: usize = 960;
 
 /// The characters `message_id` and `in_reply_to` hold (`VARCHAR(512)`).
 const MESSAGE_ID_CHARS: usize = 512;
@@ -792,29 +797,33 @@ pub fn fit_message_id(id: &str) -> String {
     format!("{open}{}{close}", digest_and_tail(inner, max_bytes, max_chars))
 }
 
-/// An address as the address indexes hold it: unchanged when it fits, else
-/// [`digest_and_tail`]'s form. The tail keeps the domain, so the mail still
-/// belongs to it (`domain_scope`). Every writer of an address list, and
-/// every read of those indexes by address, goes through this.
+/// An address as the address indexes hold it: unchanged when it fits
+/// [`ADDRESS_KEY_BYTES`], else [`digest_and_tail`]'s form. The tail keeps the
+/// domain, so the mail still belongs to it (`domain_scope`). Every writer of
+/// an address list, and every read of those indexes by address, goes
+/// through this. The result fits, so a second pass leaves it as it is.
 pub fn fit_address(address: &str) -> String {
-    if address.len() <= INDEX_KEY_TEXT_BYTES {
+    if address.len() <= ADDRESS_KEY_BYTES {
         return address.to_string();
     }
-    digest_and_tail(address, INDEX_KEY_TEXT_BYTES, usize::MAX)
+    digest_and_tail(address, ADDRESS_KEY_BYTES, usize::MAX)
 }
 
 /// Each `address` of an address list, fitted ([`fit_address`]). Only a list's
-/// entries are indexed, so nothing else is touched.
-fn fit_addresses(document: &mut Value) {
+/// entries are indexed, so nothing else is touched. Whether any changed.
+pub fn fit_addresses(document: &mut Value) -> bool {
+    let mut changed = false;
     if let Value::Array(entries) = document {
         for entry in entries {
             if let Some(Value::String(address)) = entry.get_mut("address") {
-                if address.len() > INDEX_KEY_TEXT_BYTES {
+                if address.len() > ADDRESS_KEY_BYTES {
                     *address = fit_address(address);
+                    changed = true;
                 }
             }
         }
     }
+    changed
 }
 
 /// `input` with every value an index key holds fitted to it, so that no mail
@@ -825,8 +834,8 @@ fn fit_addresses(document: &mut Value) {
 ///
 /// Only values over the limit change, and nothing a reader matches on is
 /// lost: a Message-ID and every reference to it change alike, as do an
-/// address and its lookups. What is lost is the exact text of a value over
-/// about 1.8 KB.
+/// address and its lookups. What is lost is the exact text of a Message-ID
+/// over about 1.8 KB, or of an address over 960 bytes.
 pub fn fitted_to_index_keys(input: &SaveMailInput) -> SaveMailInput {
     let mut input = input.clone();
     for id in [Some(&mut input.message_id), input.in_reply_to.as_mut()].into_iter().flatten() {
@@ -838,7 +847,9 @@ pub fn fitted_to_index_keys(input: &SaveMailInput) -> SaveMailInput {
         *id = fit_message_id(id);
     }
     let lists = [&mut input.from_address, &mut input.to_address, &mut input.cc_address, &mut input.bcc_address, &mut input.envelope_to];
-    lists.into_iter().flatten().for_each(fit_addresses);
+    for list in lists.into_iter().flatten() {
+        fit_addresses(list);
+    }
     input
 }
 
@@ -1323,8 +1334,14 @@ mod tests {
 
         let address = format!("{}@example.com", "\u{fc}".repeat(1000));
         let fitted = fit_address(&address);
-        assert!(fitted.len() <= INDEX_KEY_TEXT_BYTES && fitted.ends_with("\u{fc}@example.com"));
+        assert!(fitted.len() <= ADDRESS_KEY_BYTES && fitted.ends_with("\u{fc}@example.com"));
         assert_eq!(fit_address(&fitted), fitted);
+        // An address of the limit is kept whole; one byte more is fitted.
+        let at_limit = format!("{}@example.com", "a".repeat(ADDRESS_KEY_BYTES - "@example.com".len()));
+        assert_eq!(fit_address(&at_limit), at_limit);
+        let over = format!("b{at_limit}");
+        assert_ne!(fit_address(&over), over);
+        assert!(fit_address(&over).len() <= ADDRESS_KEY_BYTES);
 
         let input = SaveMailInput {
             message_id: format!("<{inner}>"),

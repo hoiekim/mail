@@ -104,7 +104,7 @@ If you want to use this app only for receiving mails, skip this step.
    command (the password is the database's own):
 
    ```
-   docker run -d --name mail-database -p 127.0.0.1:5454:5454 -e DATABASE_ADMIN_PASSWORD=inbox_admin hoie/database:0.1.5
+   docker run -d --name mail-database -p 127.0.0.1:5454:5454 -e DATABASE_ADMIN_PASSWORD=inbox_admin hoie/database:0.1.7
    docker exec -e DATABASE_PASSWORD=inbox mail-database database create --if-not-exists mail
    ```
 

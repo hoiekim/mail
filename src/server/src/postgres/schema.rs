@@ -31,7 +31,8 @@
 use std::sync::LazyLock;
 
 use hoie_database_client::{
-    call, col, val, when, ColumnDef, Expr, Func, IndexDef, Insert, OnDelete, TableDef, TextConfig, Type, Update, Value,
+    call, col, count, max, val, when, ColumnDef, Expr, Func, IndexDef, Insert, OnDelete, TableDef, TextConfig, Type,
+    Update, Value,
 };
 use md5::{Digest, Md5};
 
@@ -70,6 +71,18 @@ pub const INDEX_MAILS_REFERENCE: &str = "mails_reference";
 pub const INDEX_MAILS_THREAD_SUBJECT: &str = "mails_thread_subject";
 /// The words of subject, body, sender and recipients, per user.
 pub const INDEX_MAILS_SEARCH: &str = "mails_search";
+/// The received accounts: one entry per user and recipient address, with
+/// the counts and the newest date of the mails [`counted_for_accounts`]
+/// keeps, a mail counted once under each address it names (a summary index,
+/// kept by the database as mails change; see [`account_summary`]).
+pub const INDEX_MAILS_RECEIVED_ACCOUNTS: &str = "mails_received_accounts";
+/// The sent accounts: the same per sender address.
+pub const INDEX_MAILS_SENT_ACCOUNTS: &str = "mails_sent_accounts";
+/// The spam accounts: the same per recipient address, over received spam.
+pub const INDEX_MAILS_SPAM_ACCOUNTS: &str = "mails_spam_accounts";
+/// The three account summaries.
+pub const ACCOUNT_SUMMARIES: [&str; 3] =
+    [INDEX_MAILS_RECEIVED_ACCOUNTS, INDEX_MAILS_SENT_ACCOUNTS, INDEX_MAILS_SPAM_ACCOUNTS];
 
 pub const INDEX_USERS_USERNAME: &str = "users_username_key";
 pub const INDEX_USERS_AUTH_SUB: &str = "users_auth_sub_key";
@@ -288,6 +301,41 @@ pub fn headerless() -> Expr {
     col("in_reply_to").is_null().and(col("reference_ids").is_null())
 }
 
+/// The mails the account statements count: neither expunged nor drafts,
+/// and not spam, or (`spam_only`) received spam. Unqualified columns, as an
+/// index filter names them.
+pub fn counted_for_accounts(spam_only: bool) -> Expr {
+    let kept = col("expunged").eq(false).and(col("draft").eq(false));
+    if spam_only {
+        kept.and(col("is_spam").eq(true)).and(col("sent").eq(false))
+    } else {
+        kept.and(col("is_spam").eq(false))
+    }
+}
+
+/// A summary index of the account statement over the mails `filter` keeps,
+/// under each distinct address of `addresses`: one entry per user and
+/// address, read as the columns `user_id`, `address`, `count`, `unread`,
+/// `saved_count` and `latest`. The database keeps it in the transaction of
+/// every write to `mails`, so a read gives what the grouped statement over
+/// the rows would, without reading them.
+///
+/// A group's keys are held to the size of an index key: beside the user's
+/// id, three counts and a maximum, an address of up to 972 bytes. Every
+/// address is stored fitted to 960 (`fit_address`), and `migrate` fits any
+/// stored before then ahead of making a summary.
+fn account_summary(name: &str, addresses: Expr, filter: Expr) -> IndexDef {
+    IndexDef::new(name).on(["user_id"]).on_each(addresses).filter(filter).summary(
+        ["user_id", "address"],
+        [
+            ("count", count()),
+            ("unread", count().filter(col("read").eq(false))),
+            ("saved_count", count().filter(col("saved").eq(true))),
+            ("latest", max(col("date"))),
+        ],
+    )
+}
+
 fn mails() -> TableDef {
     let mut table = TableDef::new("mails")
         .column(uuid_key("mail_id"))
@@ -351,6 +399,9 @@ fn mails() -> TableDef {
             IndexDef::new(INDEX_MAILS_SENDER).on(["user_id"]).on_each(sender_addresses()).on_desc("date").on_desc("mail_id"),
         )
         .index(IndexDef::new(INDEX_MAILS_REFERENCE).on(["user_id"]).on_each(reference_ids()))
+        .index(account_summary(INDEX_MAILS_RECEIVED_ACCOUNTS, recipient_addresses(), counted_for_accounts(false)))
+        .index(account_summary(INDEX_MAILS_SENT_ACCOUNTS, sender_addresses(), counted_for_accounts(false)))
+        .index(account_summary(INDEX_MAILS_SPAM_ACCOUNTS, recipient_addresses(), counted_for_accounts(true)))
         .index(
             IndexDef::new(INDEX_MAILS_THREAD_SUBJECT)
                 .on(["user_id", "thread_subject_key"])

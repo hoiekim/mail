@@ -25,7 +25,7 @@ jobs:
     services:
       # The database-backed tests make a database of their own, as the administrator.
       database:
-        image: hoie/database:0.1.5
+        image: hoie/database:0.1.7
         env:
           DATABASE_ADMIN_PASSWORD: admin
         ports:

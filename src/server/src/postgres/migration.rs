@@ -12,13 +12,14 @@
 use std::time::{Duration, Instant};
 
 use hoie_database_client as hoie;
-use hoie_database_client::{count, ColumnDef, Db, IndexDef, Query, TableDef, Type, Value};
+use hoie_database_client::{col, count, now, val, ColumnDef, Db, IndexDef, Query, TableDef, Type, Update, Value};
 use serde_json::json;
 
 use super::error::DbError;
 use super::pool::{configure_pool, pool, Lock};
+use super::repositories::mails::core::{fit_addresses, ADDRESS_KEY_BYTES};
 use super::schema;
-use super::values::to_json;
+use super::values::{to_json, Param};
 use crate::logger;
 
 /// The named lock one process holds while it changes the schema.
@@ -156,6 +157,46 @@ fn mismatches(declared: &[TableDef], found: &[TableDef]) -> Vec<String> {
     problems
 }
 
+/// The address lists of a mail, each fitted on write (`fit_addresses`).
+const ADDRESS_LISTS: [&str; 5] = ["from_address", "to_address", "cc_address", "bcc_address", "envelope_to"];
+
+/// Fits every stored address over [`ADDRESS_KEY_BYTES`] to it, as a write
+/// fits one now, and gives the number of mails changed. Mail stored before
+/// the account summaries holds addresses of up to 1,800 bytes, which a
+/// summary's group could not: one would fail the summary's creation. A
+/// changed mail's `updated` moves, so a client reading changes gets it again.
+async fn fit_stored_addresses<D: Db>(db: &D) -> anyhow::Result<usize> {
+    let long = Query::table("mails")
+        .whole()
+        .each("address", schema::recipient_addresses().list_concat(schema::sender_addresses()))
+        .filter(col("address").octet_length().gt(ADDRESS_KEY_BYTES as i64))
+        .columns(["mail_id"])
+        .distinct();
+    let ids = db.query(long).await.map_err(DbError::from)?;
+    let mails = schema::table("mails");
+    let mut changed = 0;
+    for row in ids.into_vec() {
+        let id = row.value("mail_id").map_err(DbError::from)?.clone();
+        let Some(mail) = db.get("mails", [val(id.clone())]).await.map_err(DbError::from)? else {
+            continue;
+        };
+        let mut update = Update::table("mails").key([val(id)]);
+        let mut fitted = false;
+        for column in ADDRESS_LISTS {
+            let mut list = to_json(mail.value(column).map_err(DbError::from)?.clone());
+            if fit_addresses(&mut list) {
+                update = update.set(column, mails.val(column, Param::Json(list)));
+                fitted = true;
+            }
+        }
+        if fitted {
+            db.update(update.set("updated", now())).await.map_err(DbError::from)?;
+            changed += 1;
+        }
+    }
+    Ok(changed)
+}
+
 /// Brings `db` up to the declared schema. The caller holds [`MIGRATE_LOCK`].
 /// Each table, column and index is its own statement, so a failure leaves
 /// what was added before it, and the next run carries on from there.
@@ -170,6 +211,7 @@ async fn bring_up_to_date<D: Db>(db: &D) -> anyhow::Result<Migration> {
     let mut migration = Migration::default();
     let mut added = |line: String| migration.added.push(line);
     let mut warnings = Vec::new();
+    let mut addresses_fitted = false;
     for table in declared {
         let Some(existing) = found.iter().find(|t| t.name == table.name) else {
             let name = table.name.clone();
@@ -194,6 +236,13 @@ async fn bring_up_to_date<D: Db>(db: &D) -> anyhow::Result<Migration> {
             }
             if index.unique {
                 refuse_duplicate_keys(db, &table.name, index).await?;
+            }
+            if schema::ACCOUNT_SUMMARIES.contains(&index.name.as_str()) && !addresses_fitted {
+                let changed = fit_stored_addresses(db).await?;
+                if changed > 0 {
+                    added(format!("addresses fitted to {ADDRESS_KEY_BYTES} bytes in mails: {changed}"));
+                }
+                addresses_fitted = true;
             }
             db.create_index(&table.name, index.clone()).await.map_err(DbError::from)?;
             added(format!("index {} created on {}", index.name, table.name));
@@ -288,10 +337,11 @@ pub fn command() -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use hoie_database_client::Insert;
+    use hoie_database_client::{Insert, KeyRange};
 
     use super::*;
     use crate::postgres::pool::test_database;
+    use crate::postgres::repositories::mails::core::fit_address;
 
     #[test]
     fn a_column_of_another_type_stops_the_migration() {
@@ -350,6 +400,77 @@ mod tests {
             let row = client.query_one(Query::table("users")).await.unwrap();
             assert_eq!(row.get::<i64>("password_version").unwrap(), 1);
             assert!(!row.get::<bool>("is_deleted").unwrap());
+        })
+    }
+
+    /// Mail stored before the account summaries may name an address too
+    /// long for one: it is fitted first, the summaries are made, and the mail
+    /// is counted under the fitted address.
+    #[test]
+    fn fits_stored_addresses_before_making_the_account_summaries() {
+        test_database::run(async {
+            let Some(client) = scratch_client().await else {
+                return;
+            };
+            bring_up_to_date(&client).await.expect("the schema is created");
+            for name in schema::ACCOUNT_SUMMARIES {
+                client.drop_index("mails", name).await.unwrap();
+            }
+            let ann = client.insert(Insert::into("users").set("username", "ann").returning(["user_id"])).await.unwrap();
+            let user = ann.one().unwrap().value("user_id").unwrap().clone();
+            let long = format!("{}@one.mail.test", "a".repeat(1500));
+            let mails = schema::table("mails");
+            let addresses = |list: serde_json::Value| mails.val("to_address", Param::Json(list));
+            let insert = Insert::into("mails")
+                .set("user_id", val(user.clone()))
+                .set("message_id", "<long@one.mail.test>")
+                .set("thread_subject_key", schema::thread_subject_key(""))
+                .set("from_address", addresses(json!([{ "address": long }])))
+                .set("to_address", addresses(json!([{ "address": long }, { "address": "b@one.mail.test" }])));
+            client.insert(insert).await.unwrap();
+            let short = client
+                .insert(
+                    Insert::into("mails")
+                        .set("user_id", val(user.clone()))
+                        .set("message_id", "<short@one.mail.test>")
+                        .set("thread_subject_key", schema::thread_subject_key(""))
+                        .set("to_address", addresses(json!([{ "address": "b@one.mail.test" }])))
+                        .returning(["updated"]),
+                )
+                .await
+                .unwrap();
+            let short_updated = short.one().unwrap().value("updated").unwrap().clone();
+
+            let migration = bring_up_to_date(&client).await.expect("the summaries are made");
+            assert!(migration.added.contains(&"addresses fitted to 960 bytes in mails: 1".to_string()), "{:?}", migration.added);
+            for name in schema::ACCOUNT_SUMMARIES {
+                assert!(migration.added.contains(&format!("index {name} created on mails")), "{:?}", migration.added);
+            }
+            let fitted = fit_address(&long);
+            let stored = client.query_one(Query::table("mails").filter(col("message_id").eq("<long@one.mail.test>"))).await.unwrap();
+            let column = |name: &str| to_json(stored.value(name).unwrap().clone());
+            assert_eq!(column("from_address"), json!([{ "address": fitted }]));
+            assert_eq!(column("to_address"), json!([{ "address": fitted }, { "address": "b@one.mail.test" }]));
+            // The other mail is left as it was.
+            let other = client.query_one(Query::table("mails").filter(col("message_id").eq("<short@one.mail.test>"))).await.unwrap();
+            assert_eq!(other.value("updated").unwrap(), &short_updated);
+
+            let accounts = Query::table("mails")
+                .index(schema::INDEX_MAILS_RECEIVED_ACCOUNTS, KeyRange::eq([val(user)]))
+                .columns(["address", "count"]);
+            let counted: Vec<(String, i64)> = client
+                .query(accounts)
+                .await
+                .unwrap()
+                .into_vec()
+                .into_iter()
+                .map(|row| (row.get("address").unwrap(), row.get("count").unwrap()))
+                .collect();
+            let mut expected = vec![("b@one.mail.test".to_string(), 2), (fitted, 1)];
+            expected.sort();
+            assert_eq!(counted, expected);
+            let again = bring_up_to_date(&client).await.expect("the schema is checked");
+            assert!(again.added.is_empty(), "{again:?}");
         })
     }
 

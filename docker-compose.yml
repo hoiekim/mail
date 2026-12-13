@@ -42,7 +42,7 @@ services:
       - SMTP_PORT=2525
 
   database:
-    image: hoie/database:0.1.5
+    image: hoie/database:0.1.7
     environment:
       - DATABASE_ADMIN_PASSWORD=inbox_admin
     restart: always
@@ -51,7 +51,7 @@ services:
 
   # Makes mail's database on the first start, and nothing after.
   database-setup:
-    image: hoie/database:0.1.5
+    image: hoie/database:0.1.7
     environment:
       - DATABASE_HOST=database
       - DATABASE_ADMIN_PASSWORD=inbox_admin
