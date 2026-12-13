@@ -13,14 +13,14 @@ use std::time::Duration;
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
+use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::timeout;
 
 use super::dkim::DkimKey;
 use super::mailgun::{split_addresses, MailgunMessage, MailgunResponse};
-use super::outgoing_mime::{compose, split_mailbox, Framing};
+use super::outgoing_mime::{compose, split_mailbox, written_bound, Framing};
 use crate::alarm::Alarm;
 use crate::domains::{domain_of_address, mail_exchangers, mail_servers_of, normalize_domain_name, served_zone};
-use crate::fifo_semaphore::FifoSemaphore;
 use crate::{env, logger};
 
 const SMTP_PORT: u16 = 25;
@@ -31,10 +31,17 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the reply to the end of the message may take: the server checks
 /// the whole message before it answers.
 const DATA_END_TIMEOUT: Duration = Duration::from_secs(60);
-/// How many messages this server delivers itself at once. Each is held
-/// whole, attachments and all, until every recipient's server has answered,
-/// which can take minutes: the rest wait their turn.
-const CONCURRENT_DELIVERIES: usize = 4;
+/// The largest message this server delivers itself, as written out with
+/// its attachments in base64: Mailgun's own limit, so the fallback carries
+/// no mail Mailgun wouldn't have.
+pub const MESSAGE_MAX_BYTES: usize = 25 * 1024 * 1024;
+/// How much of the messages it delivers itself this server holds at once,
+/// in KiB. Each is held whole until every recipient's server has answered,
+/// which can take minutes, so this is one message of the largest size or
+/// many smaller ones; the rest wait their turn. The server's memory is
+/// small (128 MB in the stack it runs in), and the SMTP server may hold
+/// incoming messages at the same time.
+const HELD_BUDGET_KIB: usize = MESSAGE_MAX_BYTES / 1024;
 /// How long a message waits for its turn before its send fails.
 const DELIVERY_WAIT: Duration = Duration::from_secs(30);
 /// The longest reply line read. RFC 5321 §4.5.3.1.5 sets 512 octets.
@@ -134,7 +141,11 @@ impl DirectDelivery {
             undelivered.extend(recipients.into_iter().map(|address| Undelivered { address, reason: reason.clone() }));
             return Err(DirectDeliveryError { undelivered }.into());
         }
-        let _slot = Slot::take(delivery_slots(), DELIVERY_WAIT).await?;
+        let size = written_bound(message).await?;
+        if size > MESSAGE_MAX_BYTES {
+            return Err(MessageTooLargeError { size }.into());
+        }
+        let _held = hold(held_budget(), size, DELIVERY_WAIT).await?;
         let id = uuid::Uuid::new_v4().simple().to_string();
         let message_id = format!("<{id}@{sending_domain}>");
         let now = chrono::Utc::now();
@@ -387,34 +398,53 @@ impl std::fmt::Display for Undelivered {
     }
 }
 
-/// The turns of [`CONCURRENT_DELIVERIES`].
-fn delivery_slots() -> &'static FifoSemaphore {
-    static SLOTS: OnceLock<FifoSemaphore> = OnceLock::new();
-    SLOTS.get_or_init(|| FifoSemaphore::new(CONCURRENT_DELIVERIES))
+/// The KiB of [`HELD_BUDGET_KIB`] not held now. Tokio's semaphore grants
+/// in order of asking, a large request included, so a large message is
+/// never passed over by smaller ones forever.
+fn held_budget() -> &'static Semaphore {
+    static BUDGET: OnceLock<Semaphore> = OnceLock::new();
+    BUDGET.get_or_init(|| Semaphore::new(HELD_BUDGET_KIB))
 }
 
-/// A turn to deliver, given back when dropped, however the delivery ends.
-struct Slot<'a>(&'a FifoSemaphore);
-
-impl<'a> Slot<'a> {
-    /// Waits up to `wait` for one of `slots`; fails when none came free.
-    async fn take(slots: &'a FifoSemaphore, wait: Duration) -> anyhow::Result<Slot<'a>> {
-        match slots.acquire_within(wait).await {
-            Some(_) => Ok(Slot(slots)),
-            None => anyhow::bail!(
-                "{} other messages were being delivered over SMTP for {}s",
-                slots.capacity(),
-                wait.as_secs()
-            ),
-        }
+/// Holds `size` bytes of `budget` (whole KiB, at least one) until the permit
+/// is dropped, however the delivery ends. Waits up to `wait` for them; a
+/// message larger than the whole budget must be refused before this.
+async fn hold(budget: &Semaphore, size: usize, wait: Duration) -> anyhow::Result<SemaphorePermit<'_>> {
+    let kib = u32::try_from(size.div_ceil(1024).max(1)).unwrap_or(u32::MAX);
+    match timeout(wait, budget.acquire_many(kib)).await {
+        Ok(Ok(permit)) => Ok(permit),
+        Ok(Err(closed)) => Err(closed.into()),
+        Err(_) => anyhow::bail!("other mail delivered over SMTP took the memory this message needs for {}s", wait.as_secs()),
     }
 }
 
-impl Drop for Slot<'_> {
-    fn drop(&mut self) {
-        self.0.release();
+/// The message is larger than this server delivers itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MessageTooLargeError {
+    /// How many bytes it comes to written out, at most.
+    pub size: usize,
+}
+
+impl MessageTooLargeError {
+    /// What the person sending sees.
+    pub fn user_message(&self) -> String {
+        let megabytes = |bytes: usize| bytes as f64 / (1024.0 * 1024.0);
+        format!(
+            "This mail is too large for this server to send: with its attachments encoded it comes to {:.1} MB, \
+             and the most is {:.0} MB. Send it with smaller or fewer attachments.",
+            megabytes(self.size),
+            megabytes(MESSAGE_MAX_BYTES)
+        )
     }
 }
+
+impl std::fmt::Display for MessageTooLargeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.user_message())
+    }
+}
+
+impl std::error::Error for MessageTooLargeError {}
 
 /// What a delivery that reached `delivered` recipients comes to: when none,
 /// the error naming each and why; otherwise the send's response, and when

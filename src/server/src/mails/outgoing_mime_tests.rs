@@ -165,6 +165,38 @@ fn the_signature_goes_first_and_an_empty_line_ends_the_headers() {
     assert_eq!(composed.clone().into_bytes(None), b"Subject: Hi\r\n\r\nbody\r\n");
 }
 
+#[test]
+fn writing_out_moves_the_body_into_its_room_rather_than_copying_it() {
+    let mut body = Vec::with_capacity(1024);
+    body.extend_from_slice(b"body\r\n");
+    let at = body.as_ptr();
+    let written = Composed { headers: vec![("Subject".into(), "Hi".into())], body }.into_bytes(Some("v=1; b=x"));
+    assert_eq!(written.as_ptr(), at, "the same buffer");
+    assert!(written.capacity() - written.len() >= b"\r\n.\r\n".len(), "room for the end of data");
+}
+
+#[tokio::test]
+async fn the_size_bound_holds_the_message_written_out_and_signed_and_is_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("report");
+    std::fs::write(&file, [7u8; 100_000]).unwrap();
+    let mut with_files = message();
+    with_files.subject = json!("Ünïcödé ".repeat(40));
+    with_files.attachment = vec![MailgunAttachment {
+        path: file.to_string_lossy().into_owned(),
+        filename: "résumé.pdf".into(),
+        content_type: "application/pdf".into(),
+    }];
+    for message in [message(), with_files] {
+        let bound = written_bound(&message).await.unwrap();
+        let composed = compose(&message, &FRAMING).await.unwrap();
+        assert!(composed.body.capacity() >= bound, "one buffer, sized once");
+        let written = composed.into_bytes(Some(&"x".repeat(SIGNATURE_ROOM - 20))).len() + END_OF_DATA;
+        assert!(written <= bound, "{written} > {bound}");
+        assert!(bound - written < 8 * 1024, "{bound} is far above {written}");
+    }
+}
+
 /// Base64 the plain way: all of it, then cut into lines.
 fn base64_whole_then_cut(bytes: &[u8]) -> String {
     let encoded = BASE64.encode(bytes);

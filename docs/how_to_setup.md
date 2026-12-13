@@ -507,10 +507,14 @@ queue. A host that can't be reached, or that defers the session (a 4xx answer
 before any recipient is named), gives way to the domain's next MX host. Mail
 fails for every recipient when the last host has failed or one refuses the
 session outright (a 5xx), and for one recipient when the server defers or
-refuses that recipient. The sender reads each server's answer. Each message
-is held whole until its servers have answered, so at most four are delivered
-this way at once; another waits up to 30 seconds for its turn, then fails as
-"Mail Send Failed".
+refuses that recipient. The sender reads each server's answer.
+
+A message can be at most 25 MB written out, its attachments in base64:
+Mailgun's own limit. A larger one is refused before any connection, and the
+sender is told to send smaller or fewer attachments. Each message is held
+whole until its servers have answered, so the server holds at most 25 MB of
+them at once: one of the largest size, or many smaller ones side by side.
+Another waits up to 30 seconds for its turn, then fails as "Mail Send Failed".
 
 | Setting | |
 |---|---|

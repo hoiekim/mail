@@ -6,7 +6,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use serde_json::{json, Map, Value};
 
 use super::mailgun::{send_mailgun_mail, MailgunApiError, MailgunResponse};
-use super::smtp_delivery::DirectDeliveryError;
+use super::smtp_delivery::{DirectDeliveryError, MessageTooLargeError};
 use super::receive::{save_buffer, save_mail, Attachment, AttachmentContent, Mail, MailAddress, MailAddressValue, MailUid};
 use super::threading::{bare_message_id, stored_id_forms};
 use super::util::get_text;
@@ -360,6 +360,11 @@ fn failure_alarm(
 fn sending_failure(error: &anyhow::Error, domain: &str) -> MailSendingError {
     if let Some(direct) = error.downcast_ref::<DirectDeliveryError>() {
         return undelivered_failure(direct, domain);
+    }
+    if let Some(too_large) = error.downcast_ref::<MessageTooLargeError>() {
+        // The sender's to change, and Mailgun's refusal has alarmed already.
+        logger::warn("Mail too large to deliver over SMTP", json!({ "domain": domain, "size": too_large.size }));
+        return MailSendingError(too_large.user_message());
     }
     let status = error.downcast_ref::<MailgunApiError>().map(|api| api.status);
     let failure = classify_failure(status, is_in_served_zone(domain));
@@ -1009,6 +1014,16 @@ mod tests {
         assert!(fallback_alarm(&missing, "new.example.org", SendingFailure::DomainNotAdded, &mut alarmed, 1_000).is_none());
         // ...nor does it count towards the day.
         assert!(fallback_alarm(&revoked, "new.example.org", SendingFailure::DomainNotAllowed, &mut alarmed, 2_000).is_some());
+    }
+
+    #[test]
+    fn mail_too_large_to_deliver_itself_is_the_senders_to_trim() {
+        let error = anyhow::Error::new(MessageTooLargeError { size: 30 * 1024 * 1024 + 300 * 1024 });
+        assert_eq!(
+            sending_failure(&error, "custom.example.org").0,
+            "This mail is too large for this server to send: with its attachments encoded it comes to 30.3 MB, \
+             and the most is 25 MB. Send it with smaller or fewer attachments."
+        );
     }
 
     #[test]

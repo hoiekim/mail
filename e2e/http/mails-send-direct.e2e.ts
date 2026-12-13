@@ -6,7 +6,7 @@
 import { generateKeyPairSync } from "crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { DOMAIN, giveDomains, startServer, startSmtpSink, waitFor, type SmtpSink, type TestServer } from "../harness";
-import { countMails, failed, latestMail, newMailbox, type Mailbox } from "./mails-helpers";
+import { countMails, failed, latestMail, multipart, newMailbox, type Mailbox } from "./mails-helpers";
 
 const OWN = "direct.example.org";
 const HELO = "out.direct.test";
@@ -107,6 +107,26 @@ describe("POST /api/mails/send — delivered over SMTP when Mailgun refuses", ()
         "added and verified in Mailgun and that `MAILGUN_KEY` can send for it: mail this server sends itself is " +
         "likelier to land in spam. This alarm repeats at most once a day per domain."
     );
+  });
+
+  test("mail larger than Mailgun takes is refused before any connection, in words the sender can act on", async () => {
+    server.mailgun.replyAlways(() => Response.json({ message: "Domain not found" }, { status: 404 }));
+    const before = await countMails(server, box.id);
+    const form = multipart([
+      ...Object.entries({ ...MAIL, senderDomain: OWN }).map(([name, value]) => ({ name, value })),
+      // 19 MiB comes to 26 MB in base64 lines, over the 25 MB this server delivers itself.
+      { name: "attachments", filename: "big.bin", value: new Uint8Array(19 * 1024 * 1024), contentType: "application/octet-stream" },
+    ]);
+    const { body } = await box.client.request("POST", "/api/mails/send", { body: form.body, headers: form.headers });
+    expect(body).toEqual({
+      status: "failed",
+      message: expect.stringMatching(
+        /^This mail is too large for this server to send: with its attachments encoded it comes to 26\.0 MB, and the most is 25 MB\. Send it with smaller or fewer attachments\.$/
+      ),
+    });
+    expect(server.mailgun.requests.length).toBe(1);
+    expect(sink.messages).toEqual([]);
+    expect(await countMails(server, box.id)).toBe(before);
   });
 
   test("a Mailgun failure that may have sent the mail is not delivered again", async () => {

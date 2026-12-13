@@ -9,6 +9,7 @@ use serde_json::json;
 use tokio::net::TcpListener;
 
 use super::*;
+use crate::mails::mailgun::MailgunAttachment;
 use crate::tls::{acceptor_for, TlsAcceptor};
 
 /// A server's certificate, made once: the client takes any.
@@ -513,21 +514,43 @@ fn the_spf_term_names_where_mail_leaves_from() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_delivery_waits_its_turn_and_gives_it_back_however_it_ends() {
-    let slots = FifoSemaphore::new(1);
-    let first = Slot::take(&slots, DELIVERY_WAIT).await.unwrap();
-    let Err(error) = Slot::take(&slots, DELIVERY_WAIT).await else { panic!("the only turn is taken") };
-    assert_eq!(error.to_string(), "1 other messages were being delivered over SMTP for 30s");
-    assert_eq!(slots.in_flight(), 1, "a send that gave up holds nothing");
-    drop(first);
-    assert_eq!(slots.in_flight(), 0);
+async fn large_messages_take_turns_and_give_their_memory_back_however_they_end() {
+    let budget = Semaphore::new(100);
+    let large = hold(&budget, 80 * 1024, DELIVERY_WAIT).await.unwrap();
+    let small = hold(&budget, 1, DELIVERY_WAIT).await.expect("a small one fits beside it");
+    let Err(error) = hold(&budget, 30 * 1024, DELIVERY_WAIT).await else { panic!("19 KiB are left") };
+    assert_eq!(error.to_string(), "other mail delivered over SMTP took the memory this message needs for 30s");
+    assert_eq!(budget.available_permits(), 19, "a send that gave up holds nothing");
+    drop((large, small));
+    assert_eq!(budget.available_permits(), 100);
 
     let failed: anyhow::Result<()> = async {
-        let _slot = Slot::take(&slots, DELIVERY_WAIT).await?;
+        let _held = hold(&budget, 100 * 1024, DELIVERY_WAIT).await?;
         anyhow::bail!("no recipient took it")
     }
     .await;
     assert!(failed.is_err());
-    assert_eq!(slots.in_flight(), 0, "a failed delivery gives its turn back");
-    assert_eq!(delivery_slots().capacity(), CONCURRENT_DELIVERIES);
+    assert_eq!(budget.available_permits(), 100, "a failed delivery gives its memory back");
+    assert_eq!(HELD_BUDGET_KIB * 1024, MESSAGE_MAX_BYTES, "one message of the largest size");
+}
+
+#[tokio::test]
+async fn a_message_larger_than_mailgun_takes_is_refused_before_any_connection() {
+    let (port, log) = fake_server(Script::default()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("big.bin");
+    // Sparse: only its size is read.
+    std::fs::File::create(&path).unwrap().set_len(19 * 1024 * 1024).unwrap();
+    let mut large = message();
+    large.attachment = vec![MailgunAttachment {
+        path: path.to_string_lossy().into_owned(),
+        filename: "big.bin".into(),
+        content_type: "application/octet-stream".into(),
+    }];
+    let error = through(port).deliver("example.com", &large).await.unwrap_err();
+    let too_large = error.downcast_ref::<MessageTooLargeError>().expect("too large");
+    assert!(too_large.size > MESSAGE_MAX_BYTES, "19 MiB in base64 is over 25 MiB: {}", too_large.size);
+    assert!(log.lock().unwrap().is_empty());
+    std::fs::File::create(&path).unwrap().set_len(18 * 1024 * 1024).unwrap();
+    assert!(written_bound(&large).await.unwrap() <= MESSAGE_MAX_BYTES, "18 MiB in base64 is under it");
 }
