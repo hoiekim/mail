@@ -48,6 +48,7 @@ use hoie_database_client::{col, KeyRange, Query};
 use serde_json::Value;
 
 use mail_server::domains::owned_domain_names;
+use mail_server::mails::send::parse_address_list;
 use mail_server::postgres::pool::configure_pool;
 use mail_server::postgres::repositories::mails::core::{file_sent_mail, get_mail_by_message_id};
 use mail_server::postgres::repositories::mails::inbox_filing::{own_recipient, reserve_inbox_filing};
@@ -202,10 +203,12 @@ pub fn stored_by_a_send(message_id: &str, envelope_from: Option<&Value>) -> bool
 }
 
 /// The addresses of a stored mail's `To`, `Cc` and `Bcc` lists, in that
-/// order: the `address` of each entry, none of a list that is NULL or not a
-/// list.
+/// order: the `address` of each entry, split as a send splits what it is
+/// given ([`parse_address_list`]), none of a list that is NULL or not a list.
+/// A send before 2026-03-30 stored each list as one entry holding the whole
+/// comma-separated string.
 pub fn stored_recipients(lists: [Option<&Value>; 3]) -> Vec<String> {
-    lists.into_iter().flat_map(addresses).map(str::to_string).collect()
+    lists.into_iter().flat_map(addresses).flat_map(parse_address_list).map(|recipient| recipient.address).collect()
 }
 
 /// The `address` of each entry of a stored address list: none of a list that
@@ -228,8 +231,8 @@ pub fn outgoing_message_id(stored: &str) -> Option<&str> {
 /// Whether the copy Mailgun brought back of the sent mail stored as
 /// `message_id` is stored as a mail of its own outside Junk: one received
 /// before a returned copy was merged into its sent row. INBOX holds the mail
-/// already as that copy, or held it until the user removed it. A copy in
-/// Junk was never in INBOX, so the sent row is filed, as a send today files
+/// already as that copy, or held it until the user removed it. INBOX does
+/// not show a copy in Junk, so the sent row is filed, as a send today files
 /// it and merges the copy into it.
 pub async fn returned_copy_is_stored(user_id: &str, message_id: &str) -> Result<bool> {
     let Some(outgoing) = outgoing_message_id(message_id) else {

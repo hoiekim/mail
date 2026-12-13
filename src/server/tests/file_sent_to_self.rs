@@ -339,6 +339,39 @@ fn the_recipients_of_a_stored_mail_are_to_then_cc_then_bcc() {
     let bcc = json!([{ "address": "c@x.test" }]);
     assert_eq!(stored_recipients([Some(&to), Some(&cc), Some(&bcc)]), ["a@x.test", "c@x.test"]);
     assert!(stored_recipients([None, None, None]).is_empty());
+    // A send before 2026-03-30 stored each list as one entry holding the
+    // whole string: split, trimmed and lower-cased, as a send splits it.
+    let joined = json!([{ "address": "a@x.test, B@X.test,, " }]);
+    assert_eq!(stored_recipients([Some(&joined), None, Some(&bcc)]), ["a@x.test", "b@x.test", "c@x.test"]);
+}
+
+#[test]
+fn a_recipient_list_stored_whole_is_split_as_a_send_splits_it() {
+    with_database(|| async {
+        let user = new_owner("joined.test").await;
+        let me = "me@joined.test";
+        let account_box = account_to_box(me);
+        let in_box = || get_all_uids(&user, Some(&account_box), false, None);
+        receive(&user, "<earlier@outside.test>", me).await;
+        // Sent before sends split the list: one entry holding it whole.
+        send(&user, "<j1@joined.test>", me, "you@outside.test, me@joined.test", None, false).await;
+        send(&user, "<j2@joined.test>", me, "me@joined.test, you@outside.test", None, false).await;
+        send(&user, "<j3@joined.test>", me, "Me@Joined.test, hello@joined.test", None, false).await;
+
+        assert_eq!(file_owner_mail(&user, false).await.unwrap(), repaired(3, 0));
+        for id in ["<j1@joined.test>", "<j2@joined.test>", "<j3@joined.test>"] {
+            assert!(uid_inbox(&user, id).await > 0, "{id}");
+        }
+        // Each in the box of the owner's own address, under that box's own
+        // sequence, and none in a box named after another recipient.
+        assert!(get_all_uids(&user, Some(&account_to_box("you@outside.test")), false, None).await.is_empty());
+        let filed = in_box().await;
+        assert_eq!(filed.len(), 4);
+        // A delivery to the address after the run takes the next UID there.
+        let next = receive(&user, "<later@outside.test>", me).await.uid_mailbox.unwrap();
+        assert!(next > *filed.last().unwrap());
+        assert_eq!(in_box().await, [filed, vec![next]].concat());
+    })
 }
 
 #[test]
