@@ -1,6 +1,6 @@
 //! `/api/mails/*`.
 
-mod headers;
+pub mod headers;
 pub mod list_page;
 mod read;
 pub mod reader;

@@ -59,7 +59,8 @@ fn decode_base64_lenient(value: &str) -> Vec<u8> {
     out
 }
 
-fn decode_list_cursor(value: &str) -> Option<ListCursor> {
+/// The cursor a client passed back, or `None` for one this server did not issue.
+pub fn decode_list_cursor(value: &str) -> Option<ListCursor> {
     let text = String::from_utf8_lossy(&decode_base64_lenient(value)).into_owned();
     let parsed = js::json_parse(&text)?;
     // Any object passes this point, a list included; its fields decide.

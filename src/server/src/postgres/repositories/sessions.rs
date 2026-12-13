@@ -1,7 +1,7 @@
 //! The `sessions` table and the session store built on it.
 
 use chrono::{DateTime, Utc};
-use hoie_database_client::{now, Bound, Delete, KeyRange, Query, PRIMARY};
+use hoie_database_client::{now, Bound, Delete, KeyRange, Query, Update, PRIMARY};
 use serde_json::json;
 
 use crate::models::{RuntimeCookie, RuntimeSession, SignedUser, SsoSession};
@@ -9,6 +9,12 @@ use crate::postgres::repositories::users::find_user_model_by_id;
 use crate::postgres::schema::{self, INDEX_SESSIONS_AUTH_SID, INDEX_SESSIONS_COOKIE_EXPIRES, INDEX_SESSIONS_USER};
 use crate::postgres::{pool, DbError, Executor, Param, Row};
 use crate::{js, logger};
+
+/// The id prefix of a row that holds a connector grant's single sign-on
+/// (`mcp::grants`) rather than a browser's session. Browser session ids never
+/// contain a colon, and the store refuses such a row to a cookie, so a
+/// connector row can never be used as a web session.
+pub const CONNECTOR_SESSION_PREFIX: &str = "connector:";
 
 /// A row of `sessions`.
 #[derive(Debug, Clone)]
@@ -128,6 +134,35 @@ pub async fn update_session(session_id: &str, session: &RuntimeSession) -> Resul
     Ok(())
 }
 
+/// Writes a row's single sign-on fields, and nothing else. Returns whether
+/// the row exists.
+pub async fn update_session_auth(session_id: &str, auth: &SsoSession) -> Result<bool, DbError> {
+    let sessions = schema::table("sessions");
+    let update = sessions
+        .assign(
+            Update::table("sessions").key(sessions.key([session_id])),
+            &[
+                ("auth_sid", Param::from(auth.sid.clone())),
+                ("auth_refresh_token", Param::from(auth.refresh_token.clone())),
+                ("auth_recheck_at", Param::from(auth.recheck_at)),
+            ],
+        )
+        .set("updated", now());
+    Ok(pool().update(update).await?.any())
+}
+
+/// Moves a row's expiry, and nothing else. Returns whether the row exists.
+pub async fn update_session_expiry(session_id: &str, expires: DateTime<Utc>) -> Result<bool, DbError> {
+    let sessions = schema::table("sessions");
+    let update = sessions
+        .assign(
+            Update::table("sessions").key(sessions.key([session_id])),
+            &[("cookie_expires", Param::from(expires))],
+        )
+        .set("updated", now());
+    Ok(pool().update(update).await?.any())
+}
+
 /// Returns whether a row was deleted.
 pub async fn delete_session(session_id: &str) -> Result<bool, DbError> {
     let sessions = schema::table("sessions");
@@ -182,8 +217,11 @@ impl PostgresSessionStore {
 
     /// The live session with this id. An expired row, one whose user is gone,
     /// or one minted before the user's credential was last rotated, is
-    /// deleted and reads as absent.
+    /// deleted and reads as absent. A connector's row reads as absent too.
     pub async fn get(&self, session_id: &str) -> Result<Option<RuntimeSession>, DbError> {
+        if session_id.starts_with(CONNECTOR_SESSION_PREFIX) {
+            return Ok(None);
+        }
         let Some(model) = search_session(session_id).await? else {
             return Ok(None);
         };

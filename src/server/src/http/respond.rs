@@ -82,6 +82,11 @@ impl Response {
         self.set_header(name, value);
         self
     }
+
+    pub fn with_status(mut self, status: u16) -> Response {
+        self.status = status;
+        self
+    }
 }
 
 fn etag_of(byte_length: u64, sha1: &[u8]) -> String {

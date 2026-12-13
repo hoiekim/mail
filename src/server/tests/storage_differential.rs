@@ -21,8 +21,8 @@
 //! timestamp is `22P02` rather than `22007`, and `mails` has no
 //! `search_vector` column (search is the `mails_search` index). The steps'
 //! `sql` inserts are read into the schema's inserts ([`scenario_insert`]),
-//! a `mails` row with the `thread_subject_key` the copy from Postgres gives
-//! a row it brings over.
+//! a `mails` row with the `thread_subject_key` the copy from Postgres gave
+//! a row it brought over.
 
 mod common;
 
@@ -845,7 +845,7 @@ async fn table(query: Query) -> Vec<Value> {
 
 /// Every mail carries its subject's threading key: the ones the
 /// repositories wrote, and the ones the scenario inserted itself, as the
-/// copy from Postgres leaves the rows an old server wrote.
+/// copy from Postgres left the rows an old server wrote.
 async fn subject_keys_are_written_with_the_subject() {
     let rows = pool()
         .rows(Query::table("mails").whole().columns(["message_id", "subject", "thread_subject_key"]))

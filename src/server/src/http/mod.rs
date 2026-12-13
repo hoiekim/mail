@@ -46,13 +46,12 @@ use crate::{env, logger};
 
 type WireBody = BoxBody<Bytes, std::io::Error>;
 
-/// Security response headers, applied to every response. This is the single
-/// place they are defined.
-fn security_headers() -> Vec<(&'static str, String)> {
-    vec![
-        (
-            "Content-Security-Policy",
-            [
+/// The Content Security Policy every page is served with, its `form-action`
+/// given. Every response carries it with `'self'`; the connector's consent
+/// page adds the one origin its form sends the browser back to
+/// (`mcp::oauth`).
+pub fn content_security_policy(form_action: &str) -> String {
+    [
                 "default-src 'self'",
                 "script-src 'self'",
                 // 'unsafe-inline' for styles is required by React.
@@ -65,10 +64,16 @@ fn security_headers() -> Vec<(&'static str, String)> {
                 "font-src 'self' data:",
                 "object-src 'none'",
                 "base-uri 'self'",
-                "form-action 'self'",
+                &format!("form-action {form_action}"),
             ]
-            .join("; "),
-        ),
+            .join("; ")
+}
+
+/// Security response headers, applied to every response. This is the single
+/// place they are defined.
+fn security_headers() -> Vec<(&'static str, String)> {
+    vec![
+        ("Content-Security-Policy", content_security_policy("'self'")),
         ("X-Content-Type-Options", "nosniff".to_string()),
         ("X-Frame-Options", "DENY".to_string()),
         ("Referrer-Policy", "strict-origin-when-cross-origin".to_string()),
@@ -138,6 +143,11 @@ impl HttpApp {
         let path = req.path.clone();
         if let Some(api_path) = mounted_path(&path, "/api") {
             return routes::handle_api(req, api_path).await;
+        }
+        if crate::mcp::is_mcp_path(&path) {
+            if let Some(response) = crate::mcp::handle(req).await? {
+                return Ok(response);
+            }
         }
         if req.method != "GET" && req.method != "HEAD" {
             return Ok(text("Not Found", 404));
@@ -239,6 +249,11 @@ impl HttpApp {
 
     fn finish(&self, method: &str, request_headers: &http::HeaderMap, mut response: Response) -> Response {
         for (name, value) in &self.headers {
+            // A page that built its own policy from `content_security_policy`
+            // keeps it: the connector's consent page widens `form-action`.
+            if *name == "Content-Security-Policy" && response.header(name).is_some() {
+                continue;
+            }
             response.set_header(name, value.clone());
         }
         conditional(method, request_headers, response)

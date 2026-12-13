@@ -27,7 +27,13 @@ fn answer(target: SignInRedirect) -> Reply {
 /// Starts a single sign-on: sends the browser to the provider.
 async fn get_login(req: &mut HttpRequest) -> anyhow::Result<Reply> {
     let sso = require_sso()?;
-    let return_to = req.query.get("returnTo").and_then(|value| value.first()).map(str::to_string);
+    // The connector's return path finishes a consent, never a browser sign-in.
+    let return_to = req
+        .query
+        .get("returnTo")
+        .and_then(|value| value.first())
+        .filter(|path| !crate::mcp::oauth::is_connector_return_path(path))
+        .map(str::to_string);
     Ok(answer(start_sign_in(&sso, return_to.as_deref()).await))
 }
 
@@ -47,8 +53,21 @@ async fn get_callback(req: &mut HttpRequest) -> anyhow::Result<Reply> {
     let cookie_header = req.header("cookie").map(str::to_string);
     let done = match finish_sign_in(&sso, &req.url, cookie_header.as_deref()).await {
         Ok(done) => done,
-        Err(refused) => return Ok(answer(refused)),
+        Err(refused) => {
+            return Ok(match crate::mcp::oauth::fail_sso_consent(req, &refused) {
+                Some(response) => response.into(),
+                None => answer(refused),
+            })
+        }
     };
+    // A sign-in a connector's consent started grants the connector, and
+    // starts no browser session.
+    if crate::mcp::oauth::is_connector_sign_in(&done) {
+        return Ok(match crate::mcp::oauth::finish_sso_consent(req, &done).await {
+            Ok(response) => response.into(),
+            Err(error) => answer(sign_in_failure(&error)),
+        });
+    }
     Ok(match start_session(req, &done).await {
         Ok(()) => answer(done.redirect()),
         Err(error) => answer(sign_in_failure(&error)),

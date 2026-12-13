@@ -230,102 +230,10 @@ and no longer loads `.env.local` by itself: run it as
 ### Moving from PostgreSQL
 
 The server ran on PostgreSQL up to the release that moved it to
-hoie-database. A deployment moves its data across once, with
-`scripts/migrate-from-postgres.ts`, in two phases: it copies everything
-while the server still runs on Postgres, then, with the server stopped,
-copies only what changed since. So the server is down for the second phase,
-not for the whole copy. Postgres is only read, so going back is the previous
-image with the previous settings.
-
-1. Make the database (see "From source" above for the `database create`
-   command), then its schema with the new image. `mail-server migrate`
-   makes the tables and indexes and exits, without starting the server:
-
-   ```
-   DATABASE_URL=database://mail:<password>@<host>:5454 mail-server migrate
-   ```
-
-2. With the server still serving on Postgres, copy every table, from a
-   checkout of this repository after `bun install`, with the URL of the
-   Postgres database the server uses (its `POSTGRES_*` settings) and the new
-   database's:
-
-   ```
-   SOURCE_POSTGRES_URL=postgres://<user>:<password>@<host>:5432/<database> \
-   TARGET_DATABASE_URL=database://mail:<password>@<host>:5454 \
-   bun scripts/migrate-from-postgres.ts live <state file>
-   ```
-
-   It reads Postgres as of one moment, copies every table, then checks each:
-   the same number of rows on both sides, and the same values. When every
-   table matches, and only then, it writes the state file: each row's key and
-   the version of it that was copied, which step 4 reads. The file holds
-   every row's key (user ids, session ids, mailbox names), so only its owner
-   can read it; delete it once the move is done. Its time follows the size of
-   the mail bodies more than the number of mails.
-
-   It keeps a few megabytes in the database at a time, so it can run beside
-   other applications on a database with a small memory limit, such as
-   192M. A mail larger than that is written and read alone, and while it is
-   written the database holds about four times its size: about 110 MB for a
-   25 MB mail, on top of the 40 to 50 MB it holds itself. On a database
-   limited to 192M, a mail much over 30 MB would not fit; this gives the
-   largest, in bytes:
-
-   ```
-   SELECT max(octet_length(html) + octet_length(text)) FROM mails;
-   ```
-
-   It copies nothing when the Postgres database lacks a foreign key the new
-   schema has, because step 4 relies on Postgres having removed every row
-   under a removed one, as hoie-database does. A database the server made
-   has them all.
-3. Stop every copy of the server, so nothing changes in Postgres from here
-   on. Mail servers that send meanwhile can't deliver and try again later,
-   as they do for any outage.
-4. Copy what Postgres added, changed or removed since step 2, with the same
-   settings and state file:
-
-   ```
-   SOURCE_POSTGRES_URL=postgres://<user>:<password>@<host>:5432/<database> \
-   TARGET_DATABASE_URL=database://mail:<password>@<host>:5454 \
-   bun scripts/migrate-from-postgres.ts sync <state file>
-   ```
-
-   It prints, for each table, how many rows are new, changed and removed. It
-   reads every row's key in Postgres but reads in full only the new and
-   changed rows, writes those, and removes the rows Postgres removed. Then it
-   checks every table: the same keys on both sides, and the same values in
-   the rows it wrote. Its time follows the number of rows, and the size of
-   the changed ones.
-5. Replace the `POSTGRES_*` settings with `DATABASE_URL`, and start the
-   server.
-
-The script exits 0 when every table matches; 1 when one doesn't, or a row
-can't be copied or its change applied (it names each); and 2 when it can't
-start: its settings or arguments, a state file that is missing, unreadable
-or from another schema, a schema that differs, or a foreign key Postgres
-lacks. Postgres is only read, so when step 2 or 4 fails the server can
-serve on Postgres again (or go on doing so) while you drop the new database
-and start over from step 1.
-
-Run with no argument, the script copies and checks every table at once,
-with the server stopped for the whole copy and no state file: steps 2 to 4
-in one. A run of it that stopped part way can be run again.
-
-Two things differ from a copy as it is:
-
-- A value too long to index (an address, a Message-ID or a `References`
-  entry of more than about 1.8 KB) is shortened to a digest and its end, as
-  the server now stores one it receives. The script lists the mails it
-  shortens before it copies.
-- Each mail gets the subject key that threading by subject finds it by,
-  which Postgres computed itself. The script writes it as the server writes
-  it for a mail it receives, and checks it with the rest, so threading by
-  subject finds the copied mails from the first start.
-
-Once no deployment needs to go back, Postgres can go, and with it the script
-and `scripts/postgres-schema.sql`, which its test uses.
+hoie-database (commit 3ac109e, pull request #1235). A deployment still on
+Postgres moves its data with that release: it upgrades to it, and copies its
+data with that release's `scripts/migrate-from-postgres.ts`, following this
+guide as of that commit. Upgrade further only once the move is done.
 
 ### Upgrading to a version that shows mail sent to oneself in INBOX
 
@@ -808,3 +716,70 @@ that single sign-on created have no password anyone knows: they set one with
 **Forgot your password?**, which mails a link to the account's address (for an
 account created without an email address from the provider, that is its own
 mailbox, which its owner cannot read until they can sign in again).
+
+## Connect an AI agent (optional)
+
+Mail is an MCP server, so any agent that speaks the Model Context Protocol
+(Claude, ChatGPT, Cursor, VS Code, Claude Code, and others) can read and search
+your mail. Nothing needs turning on: the server answers at `/mcp`, and agents
+register themselves.
+
+Give the agent `https://<APP_HOSTNAME>/mcp` (for example
+`https://mail.example.com/mcp`) as a remote MCP server: in Claude, **Settings →
+Connectors → Add custom connector**; in Claude Code,
+`claude mcp add --transport http mail https://mail.example.com/mcp`; elsewhere,
+wherever the agent adds an HTTP (Streamable HTTP) MCP server with OAuth. The
+agent opens Mail's consent page, which names where the access will go: allow
+only if you started connecting from there. With single sign-on on, leave any
+username and password fields empty and press **Allow**: it asks you to sign in
+at the provider, even if you are signed in there already, to confirm the
+account the connection is for. Otherwise, enter your username and password and
+press **Allow**, or leave them empty to connect the account this browser is
+signed in to Mail as.
+
+The connector reads only. Its tools search mail, list a folder's messages
+(all accounts, or one address), read a message's text and the names of its
+attachments, follow its conversation, and list the accounts with their counts.
+It sees what you see in the web app, domains shared with you included. It
+cannot send, delete, move or flag anything, and reading a message through it
+leaves the message unread.
+
+How it signs in:
+
+- Discovery is at `/.well-known/oauth-protected-resource` and
+  `/.well-known/oauth-authorization-server`; clients register themselves at
+  `/oauth/register`, and the consent page and tokens are at
+  `/oauth/authorize` and `/oauth/token` (authorization code with PKCE, and
+  refresh). A reverse proxy has to pass those paths and `/mcp` to the app,
+  as it passes everything else.
+- Any agent may register. It names where the consent page sends the browser
+  back: an `https` web callback, a loopback address (an agent on your own
+  machine), or an app's own link scheme such as `cursor://` (a desktop agent).
+  Schemes that run script or read files (`javascript:`, `data:`, `file:` and
+  the like) and plain `http` off this computer are refused. To serve known
+  agents only, list their exact callbacks in `MCP_REDIRECT_URIS`: then only
+  those, and loopback addresses, are allowed.
+- The URLs those documents name start with `https://<APP_HOSTNAME>`. Set
+  `APP_URL` when the web app is served at another origin.
+- Client ids, codes and tokens are values the server signs with a key
+  derived from `SECRET`. An access token lasts an hour. A connection lasts
+  thirty days from the moment you press **Allow**, however often the client
+  refreshes it; then connect again.
+- A connection made through single sign-on gets a provider sign-in of its
+  own, separate from your browser's: signing out of Mail in the browser
+  leaves it connected. The server keeps that sign-in in the `sessions` table
+  under an id starting `connector:`, and re-checks it with the provider every
+  ten minutes, as it does a web session. A refused re-check ends the
+  connection; while the provider cannot be reached, the connection keeps
+  working for up to an hour past the due re-check. The provider ending that
+  sign-in (`session.ended`) ends the connection too.
+- A connection ends early, as a web session would, when you change your
+  password, when the provider removes you under single sign-on, or when the
+  way you signed in on the consent page is turned off: password sign-in (for
+  a connection made with a password) or single sign-on (for one made through
+  it). Changing `SECRET` ends every connection at once.
+- Removing the connector in the agent stops the agent using it. The tokens it held
+  are not revoked on their own: they stop working when the connection's
+  thirty days run out, or at once when you change your password. A
+  connection made through single sign-on also ends when you sign out at the
+  provider.

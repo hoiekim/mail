@@ -8,6 +8,7 @@ Here's how Mail works, assuming domain name is `domain.com`.
 * Users can add domains of their own, proved by a DNS record, and receive and send mail for them
 * An owner can share a domain read-only with other users
 * All users can send emails using Mailgun (requires `MAILGUN_KEY` env var).
+* AI agents (Claude, ChatGPT, Cursor and any other MCP client) can read and search a user's mail, at `https://<APP_HOSTNAME>/mcp`.
 
 Following is an example of running Mail as a web service.
 * https://mail.hoie.kim
@@ -16,3 +17,4 @@ Following is an example of running Mail as a web service.
 
 - [How To Setup](docs/how_to_setup.md)
 - [Single sign-on (optional)](docs/how_to_setup.md#single-sign-on-optional)
+- [Connect an AI agent (optional)](docs/how_to_setup.md#connect-an-ai-agent-optional)

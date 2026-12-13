@@ -868,6 +868,11 @@ impl AuthClient {
         })
     }
 
+    /// Where [`AuthClient::start_login`] sends the browser, without its query.
+    pub async fn authorization_endpoint(&self) -> Result<String, AuthError> {
+        Ok(self.inner.discover().await?.authorization_endpoint.clone())
+    }
+
     /// Completes a sign-in at the callback. `request_url` is the URL the
     /// provider sent the browser back to, absolute or just path and query;
     /// `cookie_header` is the request's `Cookie` header.
@@ -1286,6 +1291,14 @@ fn parse_segment(segment: &str) -> Result<Map<String, Value>, AuthError> {
         Ok(Value::Object(object)) => Ok(object),
         _ => Err(AuthError::invalid_token("malformed segment")),
     }
+}
+
+/// The local path a sign-in started with [`AuthClient::start_login`] returns
+/// to, read from the login cookie in `cookie_header`, whatever becomes of the
+/// sign-in. `None` without a readable login cookie.
+pub fn login_return_to(cookie_header: Option<&str>) -> Option<String> {
+    let login = parse_segment(read_cookie(cookie_header, LOGIN_COOKIE)?).ok()?;
+    login.get("returnTo").and_then(Value::as_str).map(str::to_string)
 }
 
 /// The value of the first cookie called `name`, as sent: not unquoted, not decoded.
