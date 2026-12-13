@@ -80,9 +80,6 @@ pub const INDEX_MAILS_RECEIVED_ACCOUNTS: &str = "mails_received_accounts";
 pub const INDEX_MAILS_SENT_ACCOUNTS: &str = "mails_sent_accounts";
 /// The spam accounts: the same per recipient address, over received spam.
 pub const INDEX_MAILS_SPAM_ACCOUNTS: &str = "mails_spam_accounts";
-/// The three account summaries.
-pub const ACCOUNT_SUMMARIES: [&str; 3] =
-    [INDEX_MAILS_RECEIVED_ACCOUNTS, INDEX_MAILS_SENT_ACCOUNTS, INDEX_MAILS_SPAM_ACCOUNTS];
 
 pub const INDEX_USERS_USERNAME: &str = "users_username_key";
 pub const INDEX_USERS_AUTH_SUB: &str = "users_auth_sub_key";
@@ -322,8 +319,10 @@ pub fn counted_for_accounts(spam_only: bool) -> Expr {
 ///
 /// A group's keys are held to the size of an index key: beside the user's
 /// id, three counts and a maximum, an address of up to 972 bytes. Every
-/// address is stored fitted to 960 (`fit_address`), and `migrate` fits any
-/// stored before then ahead of making a summary.
+/// address is stored fitted to 960 (`fit_address`). Mail stored while the
+/// limit was 1,800 may hold a longer one, which fails the summary's
+/// creation: `migrate` then stops with the database's error, naming the
+/// summary, and the start fails until that address is fitted.
 fn account_summary(name: &str, addresses: Expr, filter: Expr) -> IndexDef {
     IndexDef::new(name).on(["user_id"]).on_each(addresses).filter(filter).summary(
         ["user_id", "address"],

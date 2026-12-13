@@ -810,20 +810,17 @@ pub fn fit_address(address: &str) -> String {
 }
 
 /// Each `address` of an address list, fitted ([`fit_address`]). Only a list's
-/// entries are indexed, so nothing else is touched. Whether any changed.
-pub fn fit_addresses(document: &mut Value) -> bool {
-    let mut changed = false;
+/// entries are indexed, so nothing else is touched.
+fn fit_addresses(document: &mut Value) {
     if let Value::Array(entries) = document {
         for entry in entries {
             if let Some(Value::String(address)) = entry.get_mut("address") {
                 if address.len() > ADDRESS_KEY_BYTES {
                     *address = fit_address(address);
-                    changed = true;
                 }
             }
         }
     }
-    changed
 }
 
 /// `input` with every value an index key holds fitted to it, so that no mail
@@ -847,9 +844,7 @@ pub fn fitted_to_index_keys(input: &SaveMailInput) -> SaveMailInput {
         *id = fit_message_id(id);
     }
     let lists = [&mut input.from_address, &mut input.to_address, &mut input.cc_address, &mut input.bcc_address, &mut input.envelope_to];
-    for list in lists.into_iter().flatten() {
-        fit_addresses(list);
-    }
+    lists.into_iter().flatten().for_each(fit_addresses);
     input
 }
 
