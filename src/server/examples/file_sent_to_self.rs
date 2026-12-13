@@ -249,9 +249,10 @@ pub fn outgoing_message_id(stored: &str) -> Option<&str> {
 /// Message-ID, and the mail came back under a Message-ID it made, which the
 /// stored id doesn't name: a mail addressed to its sender came back as a mail
 /// of its own that INBOX shows, and the repair can't find it. A copy stored
-/// under a UUID went out under no provider's id: a send whose recipients
-/// are all on the served zone, which stays on the server and leaves nothing
-/// to come back.
+/// under a UUID went out under no provider's id: mostly a send whose
+/// recipients are all on the served zone, which stays on the server and
+/// leaves nothing to come back, and rarely a send Mailgun took without
+/// answering an id.
 pub fn went_out_through_an_earlier_provider(stored: &str) -> bool {
     wrapped_id(stored).is_some_and(|id| outgoing_message_id(stored).is_none() && uuid::Uuid::parse_str(id).is_err())
 }

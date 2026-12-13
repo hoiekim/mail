@@ -408,8 +408,9 @@ fn a_sent_copy_tells_how_it_went_out_by_the_id_it_wraps() {
     assert!(!went_out_through_an_earlier_provider(&sent_copy_message_id("<a.b@mailgun.test>", "alice.example")));
     // No provider's id: a UUID of its own.
     assert!(!went_out_through_an_earlier_provider("<0B7C8F1E-3C2A-4E1B-9F6D-2A5B8C9D0E1F@alice.example>"));
-    // The earlier provider: its bare id.
+    // The earlier provider: its bare id, which may hold `-` and `_`.
     assert!(went_out_through_an_earlier_provider("<9Xa6kB0wQZ2mYc1Mxf1Z1A@alice.example>"));
+    assert!(went_out_through_an_earlier_provider("<9Xa6kB0w-Z2mYc1Mxf1Z_A@alice.example>"));
     // Not a send's wrapped id at all.
     assert!(!went_out_through_an_earlier_provider("app-id@alice.example"));
     assert!(!went_out_through_an_earlier_provider("<@alice.example>"));
