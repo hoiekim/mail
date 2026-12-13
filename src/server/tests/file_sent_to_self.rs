@@ -36,7 +36,7 @@ use mail_server::postgres::repositories::mails::inbox_filing::{own_recipient, re
 use mail_server::postgres::repositories::mails::pivot_decisions::STARRED_MAILBOX;
 use mail_server::postgres::repositories::mails::{
     file_sent_mail, get_account_uid_next, get_domain_uid_next, get_mail_by_message_id, get_uid_next, save_mail,
-    sync_mailbox_pivot, InboxFiling, SaveMailInput, SavedMail, UidScope, INBOX_VIEW,
+    sync_mailbox_pivot, write_mailbox_uid, InboxFiling, SaveMailInput, SavedMail, UidScope, INBOX_VIEW,
 };
 use mail_server::postgres::schema::{self, INDEX_MAILS_USER_SENT_UID};
 use mail_server::postgres::{pool, Executor};
@@ -322,8 +322,9 @@ fn a_run_files_every_owner_and_passes_over_the_rest() {
         // To another owner's address: not the sender's own.
         send(&first, &sent_id("f2", "first.test"), "me@first.test", "me@second.test", None, false).await;
         send(&second, &sent_id("s1", "second.test"), "me@second.test", "me@second.test", None, false).await;
-        // Every other test leaves nothing of its own unfiled but a mail whose
-        // returned copy is stored, which a run passes over.
+        // Every other test leaves nothing of its own unfiled but mail a run
+        // passes over: a mail app's copy, one whose returned copy is stored,
+        // or one sent through the earlier provider.
         let dry = file_sent_to_self(true).await.unwrap();
         assert_eq!((dry.filed, dry.failed_owners.len()), (2, 0));
         assert_eq!(uid_inbox(&first, &sent_id("f1", "first.test")).await, 0);
@@ -334,6 +335,37 @@ fn a_run_files_every_owner_and_passes_over_the_rest() {
         assert_eq!(uid_inbox(&first, &sent_id("f2", "first.test")).await, 0);
         assert!(uid_inbox(&second, &sent_id("s1", "second.test")).await > 0);
         assert_eq!(file_sent_to_self(false).await.unwrap().filed, 0);
+    })
+}
+
+/// An owner whose mail could not be filed is named, and the other owners'
+/// mail is filed all the same. The failed filing leaves nothing behind, and
+/// the next run files the mail under UIDs of its own.
+#[test]
+fn an_owner_whose_mail_could_not_be_filed_is_named_and_the_next_run_files_it() {
+    with_database(|| async {
+        let stuck = new_owner("stuck.test").await;
+        let fine = new_owner("fine.test").await;
+        let stuck_id = sent_id("k1", "stuck.test");
+        send(&stuck, &stuck_id, "me@stuck.test", "me@stuck.test", None, false).await;
+        send(&fine, &sent_id("n1", "fine.test"), "me@fine.test", "me@fine.test", None, false).await;
+        // Another mail already holds the INBOX UID the filing will reserve.
+        let outgoing = send(&stuck, "<out@stuck.test>", "me@stuck.test", "you@outside.test", None, false).await;
+        let taken = get_uid_next(&stuck, &UidScope::Domain { sent: false }).await.unwrap();
+        write_mailbox_uid(&stuck, INBOX_VIEW, &outgoing.id, taken).await.unwrap();
+
+        let run = file_sent_to_self(false).await.unwrap();
+        assert_eq!((run.filed, run.failed_owners.clone()), (1, vec![stuck.clone()]));
+        assert!(uid_inbox(&fine, &sent_id("n1", "fine.test")).await > 0);
+        assert_eq!(uid_inbox(&stuck, &stuck_id).await, 0);
+        let me = account_to_box("me@stuck.test");
+        assert_eq!(get_all_uids(&stuck, Some(&me), false, None).await, Vec::<i64>::new());
+
+        let again = file_sent_to_self(false).await.unwrap();
+        assert_eq!((again.filed, again.failed_owners.len()), (1, 0));
+        let filed = uid_inbox(&stuck, &stuck_id).await;
+        assert!(filed > taken, "{filed} after {taken}");
+        assert_eq!(get_all_uids(&stuck, Some(&me), false, None).await.len(), 1);
     })
 }
 
