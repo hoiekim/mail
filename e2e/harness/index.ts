@@ -10,3 +10,4 @@ export * from "./deliver";
 export type { HeaderPolicyExemption } from "./header-policy";
 export { expectViolation } from "./contract";
 export * from "./push-service";
+export * from "./smtp-sink";

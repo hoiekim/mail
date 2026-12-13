@@ -6,6 +6,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use serde_json::{json, Map, Value};
 
 use super::mailgun::{send_mailgun_mail, MailgunApiError, MailgunResponse};
+use super::smtp_delivery::DirectDeliveryError;
 use super::receive::{save_buffer, save_mail, Attachment, AttachmentContent, Mail, MailAddress, MailAddressValue, MailUid};
 use super::threading::{bare_message_id, stored_id_forms};
 use super::util::get_text;
@@ -284,10 +285,9 @@ fn failure_detail(error: &anyhow::Error, domain: &str) -> String {
     detail
 }
 
-/// The "Mail Domain Can't Send" alarm's whole text: the domain, what Mailgun
-/// answered and what to check. The monitor and the webhook each carry one
-/// text of an alarm (its detail and its description), so both get this one.
-fn domain_refused_text(error: &anyhow::Error, domain: &str) -> String {
+/// The domain and what Mailgun answered, one line each, as an alarm's text
+/// starts.
+fn refusal_text(error: &anyhow::Error, domain: &str) -> String {
     let api = error.downcast_ref::<MailgunApiError>();
     let mut text = format!("**Domain:** {domain}\n**Error:** ");
     if let Some(api) = api {
@@ -297,12 +297,17 @@ fn domain_refused_text(error: &anyhow::Error, domain: &str) -> String {
     if let Some(api) = api.filter(|api| !api.details.is_empty()) {
         text.push_str(&format!("\n**Details:** {}", js::utf16_truncate(&api.details, FAILURE_DETAILS_MAX)));
     }
-    text.push_str(
-        "\nMailgun refused to send for this domain. Add and verify it in Mailgun, and check that \
-         `MAILGUN_KEY` can send for it: a domain sending key sends for its own domain only. \
-         This alarm repeats at most once a day per domain.",
-    );
     text
+}
+
+/// The "Mail Domain Can't Send" alarm's whole text: the domain, what Mailgun
+/// answered and what to check. The monitor and the webhook each carry one
+/// text of an alarm (its detail and its description), so both get this one.
+fn domain_refused_text(error: &anyhow::Error, domain: &str) -> String {
+    refusal_text(error, domain)
+        + "\nMailgun refused to send for this domain. Add and verify it in Mailgun, and check that \
+           `MAILGUN_KEY` can send for it: a domain sending key sends for its own domain only. \
+           This alarm repeats at most once a day per domain."
 }
 
 /// The alarm a failed send raises, if any. `alarmed` holds when each refused
@@ -351,6 +356,9 @@ fn failure_alarm(
 /// Every failure for the served zone alarms as an error, as does any other
 /// failure.
 fn sending_failure(error: &anyhow::Error, domain: &str) -> MailSendingError {
+    if let Some(direct) = error.downcast_ref::<DirectDeliveryError>() {
+        return undelivered_failure(direct, domain);
+    }
     let status = error.downcast_ref::<MailgunApiError>().map(|api| api.status);
     let failure = classify_failure(status, is_in_served_zone(domain));
     let context = failure_context(error, domain);
@@ -374,9 +382,97 @@ fn sending_failure(error: &anyhow::Error, domain: &str) -> MailSendingError {
     }
 }
 
+/// The alarm for mail that Mailgun refused and this server is delivering
+/// itself (`SMTP_FALLBACK`), at most once a day per domain. The mail goes
+/// out, but what made Mailgun refuse it (a revoked key, a domain dropped from
+/// the account) is still the operator's to fix, and mail this server sends
+/// itself is likelier to land in spam. A custom domain Mailgun doesn't have
+/// alarms no more than when nothing delivers it ([`sending_failure`]); a
+/// refusal for the served zone is an error, as it is there.
+fn fallback_alarm(
+    error: &anyhow::Error,
+    domain: &str,
+    failure: SendingFailure,
+    alarmed: &mut HashMap<String, i64>,
+    now_ms: i64,
+) -> Option<Alarm> {
+    if failure == SendingFailure::DomainNotAdded || !domain_alarm_due(alarmed, &format!("fallback:{domain}"), now_ms) {
+        return None;
+    }
+    let text = refusal_text(error, domain)
+        + "\nMailgun refused this mail, so this server is delivering it over SMTP itself. Check that the \
+           domain is added and verified in Mailgun and that `MAILGUN_KEY` can send for it: mail this server \
+           sends itself is likelier to land in spam. This alarm repeats at most once a day per domain.";
+    let (title, kind) = ("Mail Sent Without Mailgun", "send.mailgun_bypassed");
+    let alarm = match failure {
+        SendingFailure::Fault => Alarm::error(kind, title, text.as_str()),
+        _ => Alarm::warning(kind, title, text.as_str()),
+    };
+    let status = error.downcast_ref::<MailgunApiError>().map(|api| api.status);
+    Some(alarm.key(format!("{kind}:{domain}")).detail(text).field("domain", domain).field("status", status))
+}
+
+/// Alarms that Mailgun refused `error` for good and this server is about to
+/// deliver the mail itself; see [`fallback_alarm`]. The caller logs it.
+pub(crate) fn alarm_fallback(error: &anyhow::Error, domain: &str) {
+    let status = error.downcast_ref::<MailgunApiError>().map(|api| api.status);
+    let failure = classify_failure(status, is_in_served_zone(domain));
+    let alarm = {
+        let mut alarmed = domain_alarms().lock().unwrap_or_else(PoisonError::into_inner);
+        fallback_alarm(error, domain, failure, &mut alarmed, js::now_ms())
+    };
+    if let Some(alarm) = alarm {
+        alarm.spawn();
+    }
+}
+
+/// The alarm for mail that Mailgun refused and no recipient's server took
+/// either, at most once a day per domain: a server that turns this one away
+/// may be the operator's DNS to fix, but a mistyped address is the sender's.
+fn undelivered_alarm(
+    direct: &DirectDeliveryError,
+    domain: &str,
+    alarmed: &mut HashMap<String, i64>,
+    now_ms: i64,
+) -> Option<Alarm> {
+    if !domain_alarm_due(alarmed, &format!("direct:{domain}"), now_ms) {
+        return None;
+    }
+    let reasons: Vec<String> = direct.undelivered.iter().map(ToString::to_string).collect();
+    let text = format!(
+        "**Domain:** {domain}\n**Undelivered:**\n{}\nMailgun refused this mail and this server delivered it \
+         itself, but no recipient's server took it. Check the server's PTR record, and the SPF and DKIM \
+         records under Settings › Domains. This alarm repeats at most once a day per domain.",
+        reasons.join("\n")
+    );
+    let alarm = Alarm::warning("send.direct_undelivered", "Mail Not Delivered", text.as_str())
+        .key(format!("send.direct_undelivered:{domain}"))
+        .detail(text)
+        .field("domain", domain)
+        .field("count", direct.undelivered.len());
+    Some(alarm)
+}
+
+/// Logs and alarms mail that no recipient's server took, and words it with
+/// what each server answered: the sender may have mistyped an address.
+fn undelivered_failure(direct: &DirectDeliveryError, domain: &str) -> MailSendingError {
+    logger::warn(
+        "No recipient's server took mail delivered over SMTP",
+        json!({ "domain": domain, "count": direct.undelivered.len() }),
+    );
+    let alarm = {
+        let mut alarmed = domain_alarms().lock().unwrap_or_else(PoisonError::into_inner);
+        undelivered_alarm(direct, domain, &mut alarmed, js::now_ms())
+    };
+    if let Some(alarm) = alarm {
+        alarm.spawn();
+    }
+    MailSendingError(direct.user_message())
+}
+
 /// What the sender sees when their domain isn't set up in Mailgun yet.
 fn domain_not_ready_message(domain: &str) -> String {
-    format!("This server can't send from {domain} yet. Ask its operator to set the domain up in Mailgun.")
+    format!("This server can't send from {domain} yet. Finish its sending setup in Settings › Domains.")
 }
 
 /// Sends mail from this server itself rather than from a user: the sign-up
@@ -802,6 +898,85 @@ mod tests {
         assert!(alarm(&mut alarmed, 1_000 + DOMAIN_ALARM_EVERY_MS));
     }
 
+    #[tokio::test]
+    async fn mail_no_recipient_took_is_worded_with_each_answer_and_alarms_once_a_day() {
+        use super::super::smtp_delivery::Undelivered;
+        let direct = DirectDeliveryError {
+            undelivered: vec![Undelivered { address: "a@x.example".into(), reason: "mx.x.example answered 550 No".into() }],
+        };
+        let error = anyhow::Error::new(direct.clone());
+        assert_eq!(sending_failure(&error, "never.example.org").0, "Couldn't deliver this mail to a@x.example: mx.x.example answered 550 No");
+
+        let mut alarmed = HashMap::new();
+        let event = undelivered_alarm(&direct, "custom.example.org", &mut alarmed, 1_000).expect("the first alarms").event_json();
+        assert_eq!(
+            (event["kind"].as_str(), event["severity"].as_str(), event["key"].as_str()),
+            (Some("send.direct_undelivered"), Some("warning"), Some("send.direct_undelivered:custom.example.org"))
+        );
+        assert!(event["detail"].as_str().unwrap().starts_with(
+            "**Domain:** custom.example.org\n**Undelivered:**\na@x.example: mx.x.example answered 550 No\n"
+        ));
+        assert!(undelivered_alarm(&direct, "custom.example.org", &mut alarmed, 2_000).is_none());
+        // A Mailgun refusal of the same domain keeps a day of its own.
+        assert!(domain_alarm_due(&mut alarmed, "custom.example.org", 2_000));
+        assert!(undelivered_alarm(&direct, "custom.example.org", &mut alarmed, 1_000 + DOMAIN_ALARM_EVERY_MS).is_some());
+    }
+
+    const FALLBACK: &str = "Mailgun refused this mail, so this server is delivering it over SMTP itself. Check \
+                            that the domain is added and verified in Mailgun and that `MAILGUN_KEY` can send for \
+                            it: mail this server sends itself is likelier to land in spam. This alarm repeats at \
+                            most once a day per domain.";
+
+    #[test]
+    fn mail_delivered_without_mailgun_alarms_whole_once_a_day_per_domain() {
+        let error = api_error(401, "Unauthorized", "Invalid private key");
+        let mut alarmed = HashMap::new();
+        let alarm = fallback_alarm(&error, "custom.example.org", SendingFailure::DomainNotAllowed, &mut alarmed, 1_000)
+            .expect("the first alarms");
+        let text = format!(
+            "**Domain:** custom.example.org\n**Error:** 401 Unauthorized\n**Details:** Invalid private key\n{FALLBACK}"
+        );
+        assert_eq!(
+            alarm.event_json(),
+            json!({
+                "id": "test",
+                "kind": "send.mailgun_bypassed",
+                "severity": "warning",
+                "title": "Mail Sent Without Mailgun",
+                "detail": text,
+                "key": "send.mailgun_bypassed:custom.example.org",
+                "fields": { "domain": "custom.example.org", "status": 401 },
+                "notify": true,
+            })
+        );
+        assert_eq!(alarm.webhook_description(), text);
+        let again = |alarmed: &mut HashMap<String, i64>, now_ms| {
+            fallback_alarm(&error, "custom.example.org", SendingFailure::DomainNotAllowed, alarmed, now_ms).is_some()
+        };
+        assert!(!again(&mut alarmed, 1_000 + DOMAIN_ALARM_EVERY_MS - 1), "just short of a day later");
+        // Mailgun refusing outright, and nobody taking it, keep days of their own.
+        assert!(domain_alarm_due(&mut alarmed, "custom.example.org", 2_000));
+        assert!(domain_alarm_due(&mut alarmed, "direct:custom.example.org", 2_000));
+        assert!(again(&mut alarmed, 1_000 + DOMAIN_ALARM_EVERY_MS));
+    }
+
+    #[test]
+    fn mail_for_the_zone_delivered_without_mailgun_is_an_error_and_a_domain_mailgun_lacks_none() {
+        let mut alarmed = HashMap::new();
+        let revoked = api_error(401, "Unauthorized", "");
+        let event = fallback_alarm(&revoked, "mydomain", SendingFailure::Fault, &mut alarmed, 1_000)
+            .expect("a revoked key alarms")
+            .event_json();
+        assert_eq!((event["kind"].as_str(), event["severity"].as_str()), (Some("send.mailgun_bypassed"), Some("error")));
+        assert_eq!(event["fields"], json!({ "domain": "mydomain", "status": 401 }));
+        assert_eq!(event["detail"], format!("**Domain:** mydomain\n**Error:** 401 Unauthorized\n{FALLBACK}"));
+
+        let missing = api_error(404, "Not Found", "Domain not found");
+        assert!(fallback_alarm(&missing, "new.example.org", SendingFailure::DomainNotAdded, &mut alarmed, 1_000).is_none());
+        // ...nor does it count towards the day.
+        assert!(fallback_alarm(&revoked, "new.example.org", SendingFailure::DomainNotAllowed, &mut alarmed, 2_000).is_some());
+    }
+
     #[test]
     fn a_custom_domain_mailgun_lacks_never_alarms_nor_counts_towards_the_day() {
         let mut alarmed = HashMap::new();
@@ -834,7 +1009,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_custom_domain_mailgun_refuses_is_worded_as_not_set_up_and_only_401_and_403_alarm() {
-        let not_ready = |domain: &str| format!("This server can't send from {domain} yet. Ask its operator to set the domain up in Mailgun.");
+        let not_ready = |domain: &str| format!("This server can't send from {domain} yet. Finish its sending setup in Settings › Domains.");
         for (status, domain) in [(401, "unauthorized.custom-domain.example"), (403, "forbidden.custom-domain.example"), (404, "absent.custom-domain.example")] {
             let failure = sending_failure(&api_error(status, "refused", ""), domain);
             assert_eq!(failure.0, not_ready(domain), "{status}");

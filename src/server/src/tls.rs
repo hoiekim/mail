@@ -63,8 +63,10 @@ pub fn is_tls_available() -> bool {
     matches!(get_tls_credentials(), TlsCredentials::Available { .. })
 }
 
-/// A TLS client that accepts any certificate, for probing this server's own
-/// listeners over loopback.
+/// A TLS client that accepts any certificate: for probing this server's own
+/// listeners over loopback, and for STARTTLS with the mail servers it
+/// delivers to, where encrypting unchecked beats sending in the clear
+/// (RFC 7435).
 pub fn insecure_connector() -> tokio_rustls::TlsConnector {
     use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
     use rustls::pki_types::{CertificateDer, ServerName, UnixTime};

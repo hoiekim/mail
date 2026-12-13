@@ -183,7 +183,7 @@ describe("POST /api/mails/send — Mailgun refuses a domain the user added", () 
     "Mailgun refused to send for this domain. Add and verify it in Mailgun, and check that `MAILGUN_KEY` can send for it: " +
     "a domain sending key sends for its own domain only. This alarm repeats at most once a day per domain.";
   const notReady = (domain: string) =>
-    failed(`This server can't send from ${domain} yet. Ask its operator to set the domain up in Mailgun.`);
+    failed(`This server can't send from ${domain} yet. Finish its sending setup in Settings › Domains.`);
   const fromDomain = (senderDomain: string) => ({ ...BASE, senderDomain });
   const naming = (domain: string) => server.alarms.alarms.filter((alarm) => alarm.description.includes(domain));
 
