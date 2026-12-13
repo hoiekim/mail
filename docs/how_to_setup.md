@@ -255,7 +255,7 @@ Don't run it beside a running server: writes to `mails` wait while the
 indexes are built.
 
 To file the mail sent to oneself before the upgrade, run the one-off repair
-once, from a checkout of this repository at the release it came with,
+once, from a checkout of this repository at the release the server runs,
 against the server's database. It may run beside the server. It builds with
 Rust's `cargo`, as the server does from source (`src/server/README.md` lists
 what that needs):

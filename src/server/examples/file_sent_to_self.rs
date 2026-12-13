@@ -24,7 +24,9 @@
 //!
 //! It is not part of the server: `cargo build --release` does not build it,
 //! and the server never runs it. Run it once, by hand, from a checkout of
-//! the release it came with, against the server's database:
+//! the release the server runs, against the server's database: a release
+//! that takes UIDs from other counters than the server's would hand out
+//! UIDs the server has handed out.
 //!
 //! ```bash
 //! cd src/server

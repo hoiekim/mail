@@ -237,7 +237,7 @@ describe("several recipients", () => {
     // NOTE: the per-address mailbox is taken from the FIRST envelope recipient
     // for every user, so the second user's copy is filed under the first
     // user's local part ("first") rather than the address it was sent to
-    // ("second"), and its UID counter is keyed by the first user's address.
+    // ("second"), and its UID counter is keyed by that local part.
     expect(await mappingsOf(server, a.mail_id)).toEqual([
       { mailbox: "INBOX", uid: 1 },
       { mailbox: "INBOX/accounts/first", uid: 1 },
