@@ -223,7 +223,7 @@ describe("a submission to an outside address", () => {
     // Filed under the sender's Sent box only, numbered in the sent sequences.
     expect(await mappingsOf(server, mail_id)).toEqual([{ mailbox: "Sent Messages/accounts/me", uid: 1 }]);
     expect(await countersOf(server, user.username)).toEqual([
-      { kind: "account", scope: at("me"), sent: true, last: 1 },
+      { kind: "account", scope: "me", sent: true, last: 1 },
       { kind: "domain", scope: "", sent: true, last: 1 },
       { kind: "modseq", scope: "", sent: false, last: 1 },
     ]);
@@ -248,8 +248,8 @@ describe("a submission to an outside address", () => {
       { mailbox: "Sent Messages/accounts/me", uid: 1 },
     ]);
     expect(await countersOf(server, user.username)).toEqual([
-      { kind: "account", scope: at("hello"), sent: false, last: 1 },
-      { kind: "account", scope: at("me"), sent: true, last: 1 },
+      { kind: "account", scope: "hello", sent: false, last: 1 },
+      { kind: "account", scope: "me", sent: true, last: 1 },
       { kind: "domain", scope: "", sent: false, last: 1 },
       { kind: "domain", scope: "", sent: true, last: 1 },
       { kind: "modseq", scope: "", sent: false, last: 1 },

@@ -1602,7 +1602,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_per_account_counter_keyed_by_address_not_the_box_path() {
+    fn reads_the_per_account_counter_by_an_address_not_the_box_path() {
         let domain = format!("alice.{}", get_domain());
         assert_eq!(
             scope_for("INBOX/accounts/bob"),

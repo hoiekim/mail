@@ -31,7 +31,7 @@ use mail_server::mails::thread::{get_thread, own_addresses_of};
 use mail_server::mime::parser::{parse_message, ParseOptions};
 use mail_server::models::SignedUser;
 use mail_server::postgres::repositories::mails::core::{fit_address, fit_message_id};
-use mail_server::postgres::schema::{self, INDEX_MAILS_USER_DATE, INDEX_MAIL_MAILBOX_UID_MAIL};
+use mail_server::postgres::schema::{self, INDEX_MAILS_USER_DATE, INDEX_MAIL_MAILBOX_UID_BOX_UID, INDEX_MAIL_MAILBOX_UID_MAIL};
 use mail_server::postgres::{pool, Executor, Row};
 
 async fn rows(query: Query) -> Vec<Row> {
@@ -190,6 +190,7 @@ async fn scenario(attachment_dir: &std::path::Path) {
     assert_eq!(save_mail_handler(&nowhere, &options).await.unwrap(), 0);
 
     hostile_mail_is_stored_and_threads(&bob, attachment_dir).await;
+    one_local_part_on_two_domains_files_into_one_box(&bob, attachment_dir).await;
 
     // The sender's copy of a sent mail lands in its Sent account.
     let sender = MailAddressValue::new("box@bob.mail.test", Some(json!("Box")));
@@ -270,6 +271,32 @@ async fn hostile_mail_is_stored_and_threads(bob: &str, attachment_dir: &std::pat
     let both = vec![hostile.text("mail_id"), reply.text("mail_id")];
     assert_eq!(thread_of(bob, &hostile.text("mail_id")).await, both);
     assert_eq!(thread_of(bob, &reply.text("mail_id")).await, both);
+}
+
+/// Mail to one local part on two of its owner's domains lands in the one
+/// box the local part names, `INBOX/accounts/me`, each under a UID of its
+/// own: the second domain's first delivery is not handed the UID the first
+/// domain's took.
+async fn one_local_part_on_two_domains_files_into_one_box(bob: &str, attachment_dir: &std::path::Path) {
+    let insert = schema::table("domains").insert(&[("name", "bob.example.test".into()), ("user_id", bob.into())]);
+    pool().insert(insert).await.expect("the second domain is bob's");
+    let options = SaveMailHandlerOptions { remote_address: Some("127.0.0.1".into()) };
+    for (number, to) in ["me@bob.mail.test", "me@bob.example.test", "me@bob.mail.test"].into_iter().enumerate() {
+        let message = format!("From: a@remote.example\r\nTo: {to}\r\nSubject: Me {number}\r\nMessage-ID: <me{number}@remote.example>\r\n\r\nx\r\n");
+        let mut mail = parse(&message, attachment_dir).await;
+        envelope(&mut mail, Some("a@remote.example"), &[to]);
+        assert_eq!(save_mail_handler(&mail, &options).await.expect("the delivery is stored"), 1, "{to}");
+    }
+    let mappings = schema::table("mail_mailbox_uid");
+    let me = account_to_box("me@bob.example.test");
+    assert_eq!(me, account_to_box("me@bob.mail.test"));
+    let range = KeyRange::eq([mappings.val("user_id", bob), mappings.val("mailbox", me.as_str())]);
+    let uids: Vec<i64> = rows(Query::table("mail_mailbox_uid").index(INDEX_MAIL_MAILBOX_UID_BOX_UID, range).columns(["uid"]))
+        .await
+        .iter()
+        .map(|row| row.i64("uid"))
+        .collect();
+    assert_eq!(uids, vec![1, 2, 3]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

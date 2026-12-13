@@ -5531,35 +5531,35 @@
    {
     "user_id": "a0000000-0000-4000-8000-000000000001",
     "uid_kind": "account",
-    "uid_scope": "Archive@example.com",
+    "uid_scope": "Archive",
     "sent": false,
     "last_uid": 3
    },
    {
     "user_id": "a0000000-0000-4000-8000-000000000001",
     "uid_kind": "account",
-    "uid_scope": "INBOX@example.com",
+    "uid_scope": "INBOX",
     "sent": false,
     "last_uid": 9
    },
    {
     "user_id": "a0000000-0000-4000-8000-000000000001",
     "uid_kind": "account",
-    "uid_scope": "admin@example.com",
+    "uid_scope": "admin",
     "sent": false,
     "last_uid": 6
    },
    {
     "user_id": "a0000000-0000-4000-8000-000000000001",
     "uid_kind": "account",
-    "uid_scope": "admin@example.com",
+    "uid_scope": "admin",
     "sent": true,
     "last_uid": 2
    },
    {
     "user_id": "a0000000-0000-4000-8000-000000000001",
     "uid_kind": "account",
-    "uid_scope": "sales@example.com",
+    "uid_scope": "sales",
     "sent": false,
     "last_uid": 3
    },
@@ -5601,7 +5601,7 @@
    {
     "user_id": "a0000000-0000-4000-8000-000000000002",
     "uid_kind": "account",
-    "uid_scope": "bob@bob.example.com",
+    "uid_scope": "bob",
     "sent": false,
     "last_uid": 27
    },
@@ -5629,14 +5629,14 @@
    {
     "user_id": "a0000000-0000-4000-8000-000000000003",
     "uid_kind": "account",
-    "uid_scope": "old@legacy.example.com",
+    "uid_scope": "old",
     "sent": false,
     "last_uid": 16
    },
    {
     "user_id": "a0000000-0000-4000-8000-000000000003",
     "uid_kind": "account",
-    "uid_scope": "old@legacy.example.com",
+    "uid_scope": "old",
     "sent": true,
     "last_uid": 16
    },
@@ -5671,14 +5671,14 @@
    {
     "user_id": "a0000000-0000-4000-8000-000000000004",
     "uid_kind": "account",
-    "uid_scope": "admin@example.com",
+    "uid_scope": "admin",
     "sent": false,
     "last_uid": 1
    },
    {
     "user_id": "a0000000-0000-4000-8000-000000000004",
     "uid_kind": "account",
-    "uid_scope": "sales@example.com",
+    "uid_scope": "sales",
     "sent": false,
     "last_uid": 1
    },

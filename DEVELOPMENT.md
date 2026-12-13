@@ -363,13 +363,14 @@ Mailboxes are organized under a flat namespace with `/` as delimiter:
 
 ```
 INBOX                              ← Unified inbox (all accounts)
-accounts/user@example.com          ← Per-account received mail
+INBOX/accounts/user                ← Per-account received mail
 Sent Messages                     ← Unified sent mail
-Sent Messages/accounts/user@...   ← Per-account sent mail
+Sent Messages/accounts/user       ← Per-account sent mail
 ```
 
 Key implementation details (see `src/server/src/imap/util.rs`):
 - `account_to_box()` / `box_to_account()` map between email addresses and IMAP mailbox names
+- A per-account box is named by the address's local part, so an owner's addresses with one local part on different domains (`me@a.example`, `me@b.example`) share it. Its UIDs come from one counter, keyed by the local part (`account_counter_scope` in `postgres/repositories/mails/counters.rs`); that counter started above the per-address counters it replaced, so no UID is handed out twice.
 - `is_sent_box()` detects sent-mail mailboxes at any level
 - Mailboxes are filtered by user domain — only addresses belonging to the server's domain are exposed
 - NAMESPACE response declares `("" "/")` as the personal namespace
