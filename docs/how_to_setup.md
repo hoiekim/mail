@@ -279,6 +279,25 @@ prints how many it filed and passed over. Run again, it files nothing.
 It exits 1 when it can't reach the database or can't file an account's
 mail, naming the accounts by user id; run it again.
 
+### Upgrading to a version that keeps one UID counter per account box
+
+A user's addresses with one local part on different domains share an
+account box: `INBOX/accounts/me` holds the mail to `me@a.example` and to
+`me@b.example`. The box now takes its UIDs from one counter instead of one
+per address. Each box's counter is made with its first new UID, above the
+UIDs its addresses' counters handed out, so nothing needs running. But:
+
+- Replace the server. Don't run an older one beside it on the same
+  database, and run the one-off repair above from a checkout at the
+  server's release. An older server or repair takes UIDs from the old
+  per-address counters, which hand out UIDs the box already holds.
+- Don't roll back once an account box has taken mail on the new server.
+  The older one takes up the old counters where they stopped: deliveries
+  to that box fail until those counters pass the box's UIDs, and the
+  UIDNEXT mail apps see goes down. Upgrading again after that clashes the
+  same way: the box's counter is already made, and doesn't read the old
+  counters, which moved on meanwhile.
+
 ## 5. Enjoy!
 
 The server listens on port 3004. Serve it to browsers over HTTPS through a
