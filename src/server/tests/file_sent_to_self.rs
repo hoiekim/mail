@@ -44,7 +44,7 @@ use mail_server::proxy_protocol::Peer;
 use mail_server::verify_password::hash_password;
 use repair::{
     file_owner_mail, file_sent_to_self, outgoing_message_id, stored_by_a_send, stored_recipients, unfiled_sent_mail,
-    Repair,
+    went_out_through_an_earlier_provider, Repair,
 };
 
 /// One runtime for every test: the process-wide pool keeps connections that
@@ -174,13 +174,18 @@ async fn send(user_id: &str, message_id: &str, from: &str, to: &str, bcc: Option
     save_mail(&input).await.unwrap().unwrap()
 }
 
+/// The id a send stores its copy under for a mail Mailgun took as `local`.
+fn sent_id(local: &str, domain: &str) -> String {
+    sent_copy_message_id(&format!("<{local}@mailgun.test>"), domain)
+}
+
 /// The `uid_inbox` of a stored mail.
 async fn uid_inbox(user_id: &str, message_id: &str) -> i64 {
     get_mail_by_message_id(user_id, message_id).await.unwrap().expect("the mail is stored").uid_inbox
 }
 
 fn repaired(filed: usize, returned: usize) -> Repair {
-    Repair { filed, returned, failed_owners: vec![] }
+    Repair { filed, returned, ..Repair::default() }
 }
 
 /// A mail app signed in over IMAP, on an in-memory connection.
@@ -246,30 +251,30 @@ fn files_the_mail_sent_to_oneself_oldest_first_once() {
         let me = "me@oldest.test";
         let hello = "hello@oldest.test";
         let returned_id = sent_copy_message_id("<returned@mailgun.test>", "oldest.test");
-        send(&user, "<o1@oldest.test>", me, hello, None, false).await;
-        send(&user, "<o2@oldest.test>", me, "you@outside.test", None, false).await;
+        send(&user, &sent_id("o1", "oldest.test"), me, hello, None, false).await;
+        send(&user, &sent_id("o2", "oldest.test"), me, "you@outside.test", None, false).await;
         send(&user, &returned_id, me, hello, None, false).await;
         // The copy Mailgun brought back of the last, stored on its own.
         let returned = receive(&user, "<returned@mailgun.test>", hello).await.uid_domain.unwrap();
-        send(&user, "<o3@oldest.test>", me, "you@outside.test", Some("Hello@Oldest.TEST"), false).await;
+        send(&user, &sent_id("o3", "oldest.test"), me, "you@outside.test", Some("Hello@Oldest.TEST"), false).await;
         // Sent since sends file: filed already, and kept as it is.
-        let filed_at_send = send(&user, "<o4@oldest.test>", me, hello, None, true).await;
-        let o4 = uid_inbox(&user, "<o4@oldest.test>").await;
+        let filed_at_send = send(&user, &sent_id("o4", "oldest.test"), me, hello, None, true).await;
+        let o4 = uid_inbox(&user, &sent_id("o4", "oldest.test")).await;
         assert!(o4 > returned);
         let inbox_next = get_uid_next(&user, &UidScope::Domain { sent: false }).await.unwrap();
         let box_next = get_uid_next(&user, &UidScope::Account { account: hello.into(), sent: false }).await.unwrap();
 
         // A dry run counts and writes nothing.
         assert_eq!(file_owner_mail(&user, true).await.unwrap(), repaired(2, 1));
-        assert_eq!(uid_inbox(&user, "<o1@oldest.test>").await, 0);
+        assert_eq!(uid_inbox(&user, &sent_id("o1", "oldest.test")).await, 0);
         assert_eq!(get_uid_next(&user, &UidScope::Domain { sent: false }).await.unwrap(), inbox_next);
 
         assert_eq!(file_owner_mail(&user, false).await.unwrap(), repaired(2, 1));
-        let o1 = uid_inbox(&user, "<o1@oldest.test>").await;
-        let o3 = uid_inbox(&user, "<o3@oldest.test>").await;
+        let o1 = uid_inbox(&user, &sent_id("o1", "oldest.test")).await;
+        let o3 = uid_inbox(&user, &sent_id("o3", "oldest.test")).await;
         // Oldest first, above every UID INBOX has shown.
         assert_eq!((o1, o3), (inbox_next, inbox_next + 1));
-        assert_eq!(uid_inbox(&user, "<o2@oldest.test>").await, 0);
+        assert_eq!(uid_inbox(&user, &sent_id("o2", "oldest.test")).await, 0);
         assert_eq!(uid_inbox(&user, &returned_id).await, 0);
         assert_eq!(get_all_uids(&user, None, false, None).await, vec![returned, o4, o1, o3]);
         // The account box of the address each was sent to, Bcc included,
@@ -292,7 +297,7 @@ fn a_starred_mail_shows_in_starred_under_a_fresh_uid_once_filed() {
     with_database(|| async {
         let user = new_owner("starred.test").await;
         let me = "me@starred.test";
-        let note = send(&user, "<note@starred.test>", me, me, None, false).await;
+        let note = send(&user, &sent_id("note", "starred.test"), me, me, None, false).await;
         // Starred while it was in Sent alone: a pivot Starred did not show.
         sync_mailbox_pivot(&user, STARRED_MAILBOX, &note.id, true).await.unwrap();
         let received = receive(&user, "<in@starred.test>", me).await;
@@ -313,21 +318,21 @@ fn a_run_files_every_owner_and_passes_over_the_rest() {
     with_database(|| async {
         let first = new_owner("first.test").await;
         let second = new_owner("second.test").await;
-        send(&first, "<f1@first.test>", "me@first.test", "me@first.test", None, false).await;
+        send(&first, &sent_id("f1", "first.test"), "me@first.test", "me@first.test", None, false).await;
         // To another owner's address: not the sender's own.
-        send(&first, "<f2@first.test>", "me@first.test", "me@second.test", None, false).await;
-        send(&second, "<s1@second.test>", "me@second.test", "me@second.test", None, false).await;
+        send(&first, &sent_id("f2", "first.test"), "me@first.test", "me@second.test", None, false).await;
+        send(&second, &sent_id("s1", "second.test"), "me@second.test", "me@second.test", None, false).await;
         // Every other test leaves nothing of its own unfiled but a mail whose
         // returned copy is stored, which a run passes over.
         let dry = file_sent_to_self(true).await.unwrap();
         assert_eq!((dry.filed, dry.failed_owners.len()), (2, 0));
-        assert_eq!(uid_inbox(&first, "<f1@first.test>").await, 0);
+        assert_eq!(uid_inbox(&first, &sent_id("f1", "first.test")).await, 0);
 
         let run = file_sent_to_self(false).await.unwrap();
-        assert_eq!(run, Repair { returned: dry.returned, ..repaired(2, 0) });
-        assert!(uid_inbox(&first, "<f1@first.test>").await > 0);
-        assert_eq!(uid_inbox(&first, "<f2@first.test>").await, 0);
-        assert!(uid_inbox(&second, "<s1@second.test>").await > 0);
+        assert_eq!(run, Repair { returned: dry.returned, earlier: dry.earlier, ..repaired(2, 0) });
+        assert!(uid_inbox(&first, &sent_id("f1", "first.test")).await > 0);
+        assert_eq!(uid_inbox(&first, &sent_id("f2", "first.test")).await, 0);
+        assert!(uid_inbox(&second, &sent_id("s1", "second.test")).await > 0);
         assert_eq!(file_sent_to_self(false).await.unwrap().filed, 0);
     })
 }
@@ -354,12 +359,12 @@ fn a_recipient_list_stored_whole_is_split_as_a_send_splits_it() {
         let in_box = || get_all_uids(&user, Some(&account_box), false, None);
         receive(&user, "<earlier@outside.test>", me).await;
         // Sent before sends split the list: one entry holding it whole.
-        send(&user, "<j1@joined.test>", me, "you@outside.test, me@joined.test", None, false).await;
-        send(&user, "<j2@joined.test>", me, "me@joined.test, you@outside.test", None, false).await;
-        send(&user, "<j3@joined.test>", me, "Me@Joined.test, hello@joined.test", None, false).await;
+        send(&user, &sent_id("j1", "joined.test"), me, "you@outside.test, me@joined.test", None, false).await;
+        send(&user, &sent_id("j2", "joined.test"), me, "me@joined.test, you@outside.test", None, false).await;
+        send(&user, &sent_id("j3", "joined.test"), me, "Me@Joined.test, hello@joined.test", None, false).await;
 
         assert_eq!(file_owner_mail(&user, false).await.unwrap(), repaired(3, 0));
-        for id in ["<j1@joined.test>", "<j2@joined.test>", "<j3@joined.test>"] {
+        for id in [&sent_id("j1", "joined.test"), &sent_id("j2", "joined.test"), &sent_id("j3", "joined.test")] {
             assert!(uid_inbox(&user, id).await > 0, "{id}");
         }
         // Each in the box of the owner's own address, under that box's own
@@ -372,6 +377,42 @@ fn a_recipient_list_stored_whole_is_split_as_a_send_splits_it() {
         assert!(next > *filed.last().unwrap());
         assert_eq!(in_box().await, [filed, vec![next]].concat());
     })
+}
+
+#[test]
+fn a_mail_sent_through_the_earlier_provider_is_passed_over() {
+    with_database(|| async {
+        let user = new_owner("earlier.test").await;
+        let me = "me@earlier.test";
+        // Sent through the provider before Mailgun, under the bare id it
+        // gave, to another address of one's own: it came back as a mail of
+        // its own, under a Message-ID the stored id doesn't name.
+        let earlier = "<9Xa6kB0wQZ2mYc1Mxf1Z1A@earlier.test>";
+        send(&user, earlier, me, "hello@earlier.test", None, false).await;
+        let came_back = receive(&user, "<9Xa6kB0wQZ2mYc1Mxf1Z1A.provider@outbound.test>", "hello@earlier.test").await;
+        // Sent to one's own addresses alone since those stay on the server:
+        // stored under a UUID, nothing came back.
+        let stayed = "<0b7c8f1e-3c2a-4e1b-9f6d-2a5b8c9d0e1f@earlier.test>";
+        send(&user, stayed, me, me, None, false).await;
+
+        assert_eq!(file_owner_mail(&user, false).await.unwrap(), Repair { earlier: 1, ..repaired(1, 0) });
+        assert_eq!(uid_inbox(&user, earlier).await, 0);
+        let stayed_uid = uid_inbox(&user, stayed).await;
+        assert_eq!(get_all_uids(&user, None, false, None).await, [came_back.uid_domain.unwrap(), stayed_uid]);
+    })
+}
+
+#[test]
+fn a_sent_copy_tells_how_it_went_out_by_the_id_it_wraps() {
+    // Mailgun: a bracketed Message-ID, wrapped.
+    assert!(!went_out_through_an_earlier_provider(&sent_copy_message_id("<a.b@mailgun.test>", "alice.example")));
+    // No provider's id: a UUID of its own.
+    assert!(!went_out_through_an_earlier_provider("<0B7C8F1E-3C2A-4E1B-9F6D-2A5B8C9D0E1F@alice.example>"));
+    // The earlier provider: its bare id.
+    assert!(went_out_through_an_earlier_provider("<9Xa6kB0wQZ2mYc1Mxf1Z1A@alice.example>"));
+    // Not a send's wrapped id at all.
+    assert!(!went_out_through_an_earlier_provider("app-id@alice.example"));
+    assert!(!went_out_through_an_earlier_provider("<@alice.example>"));
 }
 
 #[test]
@@ -400,14 +441,14 @@ fn an_expunged_mail_stays_unfiled() {
     with_database(|| async {
         let user = new_owner("gone.test").await;
         let me = "me@gone.test";
-        let gone = send(&user, "<gone@gone.test>", me, me, None, false).await;
-        send(&user, "<kept@gone.test>", me, me, None, false).await;
+        let gone = send(&user, &sent_id("gone", "gone.test"), me, me, None, false).await;
+        send(&user, &sent_id("kept", "gone.test"), me, me, None, false).await;
         let sent_uid = gone.uid_domain.unwrap();
         assert_eq!(expunge_mails_by_uid(&user, None, true, &[sent_uid], None).await.unwrap(), [sent_uid]);
 
         assert_eq!(file_owner_mail(&user, false).await.unwrap(), repaired(1, 0));
-        assert_eq!(uid_inbox(&user, "<gone@gone.test>").await, 0);
-        assert!(uid_inbox(&user, "<kept@gone.test>").await > 0);
+        assert_eq!(uid_inbox(&user, &sent_id("gone", "gone.test")).await, 0);
+        assert!(uid_inbox(&user, &sent_id("kept", "gone.test")).await > 0);
     })
 }
 
@@ -498,7 +539,7 @@ fn a_filing_files_a_sent_row_once_with_its_mapping_rows_or_not_at_all() {
     with_database(|| async {
         let user = new_owner("once.test").await;
         let me = "me@once.test";
-        let note = send(&user, "<note@once.test>", me, me, None, false).await;
+        let note = send(&user, &sent_id("note", "once.test"), me, me, None, false).await;
         sync_mailbox_pivot(&user, STARRED_MAILBOX, &note.id, true).await.unwrap();
         let received = receive(&user, "<in@once.test>", me).await;
         sync_mailbox_pivot(&user, STARRED_MAILBOX, &received.id, true).await.unwrap();
@@ -511,7 +552,7 @@ fn a_filing_files_a_sent_row_once_with_its_mapping_rows_or_not_at_all() {
         // The account box's UID is taken: nothing of the filing stays.
         let taken = InboxFiling { uid_mailbox: received.uid_mailbox, ..reserve_inbox_filing(&user, me).await.unwrap() };
         assert!(file_sent_mail(&user, &note.id, &taken).await.is_err());
-        assert_eq!(uid_inbox(&user, "<note@once.test>").await, 0);
+        assert_eq!(uid_inbox(&user, &sent_id("note", "once.test")).await, 0);
         assert_eq!((starred().await, in_box().await), (shown_starred.clone(), shown_box.clone()));
 
         // A received mail, or a filing under no UID, is not filed, and its
@@ -519,7 +560,7 @@ fn a_filing_files_a_sent_row_once_with_its_mapping_rows_or_not_at_all() {
         let filing = reserve_inbox_filing(&user, me).await.unwrap();
         assert!(file_sent_mail(&user, &received.id, &filing).await.is_err());
         assert!(file_sent_mail(&user, &note.id, &InboxFiling { uid: 0, ..filing.clone() }).await.is_err());
-        assert_eq!(uid_inbox(&user, "<note@once.test>").await, 0);
+        assert_eq!(uid_inbox(&user, &sent_id("note", "once.test")).await, 0);
         assert_eq!(starred().await, shown_starred);
 
         let uid = file_sent_mail(&user, &note.id, &filing).await.unwrap().expect("this call files it");
@@ -532,7 +573,7 @@ fn a_filing_files_a_sent_row_once_with_its_mapping_rows_or_not_at_all() {
         // UIDs it has, in every box.
         let again = reserve_inbox_filing(&user, "other@once.test").await.unwrap();
         assert_eq!(file_sent_mail(&user, &note.id, &again).await.unwrap(), None);
-        assert_eq!(uid_inbox(&user, "<note@once.test>").await, uid);
+        assert_eq!(uid_inbox(&user, &sent_id("note", "once.test")).await, uid);
         assert_eq!(starred().await, filed_starred);
         assert!(get_all_uids(&user, Some(&account_to_box("other@once.test")), false, None).await.is_empty());
     })
@@ -541,11 +582,13 @@ fn a_filing_files_a_sent_row_once_with_its_mapping_rows_or_not_at_all() {
 #[test]
 fn a_run_says_what_it_filed_and_passed_over() {
     assert_eq!(
-        repaired(3, 1).summary(false),
-        "filed 3 mail(s) sent to oneself into INBOX; passed over 1 whose returned copy is a mail of its own"
+        Repair { earlier: 2, ..repaired(3, 1) }.summary(false),
+        "filed 3 mail(s) sent to oneself into INBOX; passed over 1 whose returned copy is a mail of its own \
+         and 2 sent through the provider before Mailgun"
     );
     assert_eq!(
         repaired(3, 0).summary(true),
-        "would file 3 mail(s) sent to oneself into INBOX; passed over 0 whose returned copy is a mail of its own"
+        "would file 3 mail(s) sent to oneself into INBOX; passed over 0 whose returned copy is a mail of its own \
+         and 0 sent through the provider before Mailgun"
     );
 }

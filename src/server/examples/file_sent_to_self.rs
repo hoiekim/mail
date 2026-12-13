@@ -17,7 +17,10 @@
 //!   mail app sees the mail arrive and nothing it holds is renumbered
 //!   ([`reserve_inbox_filing`], [`file_sent_mail`]), oldest first;
 //! - passed over when the copy Mailgun brought back of it is stored as a
-//!   mail of its own outside Junk, which INBOX shows already.
+//!   mail of its own outside Junk, which INBOX shows already;
+//! - passed over when it went out through the provider before Mailgun
+//!   ([`went_out_through_an_earlier_provider`]): it came back as a mail of
+//!   its own too, under an id the repair can't find it by.
 //!
 //! It is not part of the server: `cargo build --release` does not build it,
 //! and the server never runs it. Run it once, by hand, from a checkout of
@@ -99,6 +102,9 @@ pub struct Repair {
     /// The mails passed over because the copy Mailgun brought back of them
     /// is stored as a mail of its own, outside Junk.
     pub returned: usize,
+    /// The mails passed over because they went out through the provider
+    /// before Mailgun, which brought back a copy the repair can't find.
+    pub earlier: usize,
     /// The owners whose mail could not be filed, by user id.
     pub failed_owners: Vec<String>,
 }
@@ -108,8 +114,9 @@ impl Repair {
     pub fn summary(&self, dry_run: bool) -> String {
         let verb = if dry_run { "would file" } else { "filed" };
         format!(
-            "{verb} {} mail(s) sent to oneself into INBOX; passed over {} whose returned copy is a mail of its own",
-            self.filed, self.returned
+            "{verb} {} mail(s) sent to oneself into INBOX; passed over {} whose returned copy is a mail of its own \
+             and {} sent through the provider before Mailgun",
+            self.filed, self.returned, self.earlier
         )
     }
 }
@@ -126,6 +133,7 @@ pub async fn file_sent_to_self(dry_run: bool) -> Result<Repair> {
             Ok(owner) => {
                 repair.filed += owner.filed;
                 repair.returned += owner.returned;
+                repair.earlier += owner.earlier;
             }
             Err(error) => {
                 eprintln!("{user_id}: {error:#}");
@@ -154,6 +162,10 @@ pub async fn file_owner_mail(user_id: &str, dry_run: bool) -> Result<Repair> {
         let Some(address) = own_recipient(&recipients, &owned) else {
             continue;
         };
+        if went_out_through_an_earlier_provider(&message_id) {
+            repair.earlier += 1;
+            continue;
+        }
         if returned_copy_is_stored(user_id, &message_id).await? {
             repair.returned += 1;
             continue;
@@ -217,15 +229,31 @@ fn addresses(list: Option<&Value>) -> impl Iterator<Item = &str> {
     list.and_then(Value::as_array).into_iter().flatten().filter_map(|entry| entry.get("address")?.as_str())
 }
 
+/// The id a send's copy stored as `stored` wraps: `id` of `<{id}@{domain}>`
+/// (`sent_copy_message_id`).
+fn wrapped_id(stored: &str) -> Option<&str> {
+    let inner = stored.strip_prefix('<')?.strip_suffix('>')?;
+    inner.rsplit_once('@').map(|(id, _domain)| id).filter(|id| !id.is_empty())
+}
+
 /// The Message-ID a sent copy went out with, when it went out through
 /// Mailgun: a send stores its copy under Mailgun's id, itself a bracketed
 /// Message-ID, wrapped once more as `<{id}@{domain}>`
-/// (`sent_copy_message_id`). `None` for a copy stored under an id of its
-/// own, which left nothing to come back.
+/// (`sent_copy_message_id`). `None` for any other id.
 pub fn outgoing_message_id(stored: &str) -> Option<&str> {
-    let inner = stored.strip_prefix('<')?.strip_suffix('>')?;
-    let (id, _domain) = inner.rsplit_once('@')?;
-    (id.starts_with('<') && id.ends_with('>') && id.len() > 2).then_some(id)
+    wrapped_id(stored).filter(|id| id.starts_with('<') && id.ends_with('>') && id.len() > 2)
+}
+
+/// Whether the sent copy stored as `stored` went out through the provider
+/// the server sent with before Mailgun. That provider gave a bare id, not a
+/// Message-ID, and the mail came back under a Message-ID it made, which the
+/// stored id doesn't name: a mail addressed to its sender came back as a mail
+/// of its own that INBOX shows, and the repair can't find it. A copy stored
+/// under a UUID went out under no provider's id: a send whose recipients
+/// are all on the served zone, which stays on the server and leaves nothing
+/// to come back.
+pub fn went_out_through_an_earlier_provider(stored: &str) -> bool {
+    wrapped_id(stored).is_some_and(|id| outgoing_message_id(stored).is_none() && uuid::Uuid::parse_str(id).is_err())
 }
 
 /// Whether the copy Mailgun brought back of the sent mail stored as

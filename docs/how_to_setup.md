@@ -269,10 +269,13 @@ DATABASE_URL=database://mail:<password>@<host>:5454 cargo run --release --locked
 The first counts what it would file and writes nothing; the second files
 it. It files the copy the server kept of each mail it sent; a mail app's
 own copy in Sent, appended or moved there, stays where the app put it, as
-the server leaves it. Each mail gets an INBOX UID above those already there,
-as a new delivery gets, and is filed with its account box entry in one
-write, or not at all. The repair prints how many it filed. Run again, it
-files nothing.
+the server leaves it. A mail that came back as a mail of its own, which
+INBOX shows already, is passed over: one that went out through Mailgun when
+its copy is still stored, and every one that went out through the provider
+the server used before Mailgun, as its copy can't be found. Each mail
+gets an INBOX UID above those already there, as a new delivery gets, and is
+filed with its account box entry in one write, or not at all. The repair
+prints how many it filed and passed over. Run again, it files nothing.
 It exits 1 when it can't reach the database or can't file an account's
 mail, naming the accounts by user id; run it again.
 
