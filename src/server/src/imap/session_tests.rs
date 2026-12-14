@@ -854,4 +854,28 @@ mod store_backed_commands {
         assert_eq!(fixture.session.selected_mailbox().as_deref(), Some("INBOX"));
         assert_eq!(run(&fixture, "a MOVE 1 Trash").await, "a NO [READ-ONLY] Mailbox is read-only\r\n");
     }
+
+    #[tokio::test]
+    async fn close_answers_no_and_keeps_the_mailbox_selected_on_expunge_fault() {
+        use crate::postgres::repositories::mails::table::script::{fault, with_script};
+
+        let _budget = crate::imap::command_budget::test_lock().await;
+        let fixture = selected("INBOX", false, false);
+        let (answer, trace) = with_script(vec![fault("08006")], run(&fixture, "a CLOSE")).await;
+        assert_eq!(answer, "a NO CLOSE failed\r\n");
+        assert_eq!(fixture.session.selected_mailbox().as_deref(), Some("INBOX"));
+        assert_eq!(trace.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn expunge_answers_no_on_database_fault() {
+        use crate::postgres::repositories::mails::table::script::{fault, with_script};
+
+        let _budget = crate::imap::command_budget::test_lock().await;
+        let fixture = selected("INBOX", false, false);
+        let (answer, trace) = with_script(vec![fault("08006")], run(&fixture, "a EXPUNGE")).await;
+        assert_eq!(answer, "a NO EXPUNGE failed\r\n");
+        assert_eq!(fixture.session.selected_mailbox().as_deref(), Some("INBOX"));
+        assert_eq!(trace.len(), 1);
+    }
 }
