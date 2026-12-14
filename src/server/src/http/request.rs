@@ -236,7 +236,7 @@ pub fn is_secure_request(peer_address: &str, forwarded_proto: Option<&str>) -> b
     }
 }
 
-const JSON_BODY_LIMIT: usize = 10 * 1024 * 1024;
+const JSON_BODY_LIMIT: usize = 1024 * 1024;
 
 fn media_type_of(content_type: Option<&str>) -> String {
     crate::js::trim(content_type.unwrap_or("").split(';').next().unwrap_or("")).to_ascii_lowercase()
@@ -410,7 +410,7 @@ impl JsonBody {
 
 /// The body of an `application/json` request, parsed; `{}` for any other
 /// request, whose body is left unread. Only an object or array is accepted
-/// at the top level: 400 for malformed JSON, 413 over 10 MiB, 415 for a
+/// at the top level: 400 for malformed JSON, 413 over 1 MiB, 415 for a
 /// non-UTF charset or an unknown content encoding.
 pub async fn read_json_body(headers: &HeaderMap, body: Incoming, has_body: bool) -> Result<JsonBody, HttpError> {
     let content_type = headers.get("content-type").and_then(|v| v.to_str().ok());
