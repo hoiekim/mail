@@ -220,16 +220,15 @@ describe("GET /api/health when something is down", () => {
       // A request that needs no session still works…
       expect((await server.client().get("/api/ping")).status).toBe(200);
       expect((await server.client().get("/")).status).toBe(200);
-      // …one that carries a session cookie cannot load it, whatever it asks for…
-      const api = await client.get("/api/ping");
+      // …and neither does the ping or a page with a session cookie, as neither reads it…
+      expect((await client.get("/api/ping")).status).toBe(200);
+      expect((await client.get("/")).status).toBe(200);
+      // …but an /api request carrying one cannot load it…
+      const api = await client.get("/api/users/login");
       expect(api.status).toBe(500);
       expect(api.body).toEqual(INTERNAL_ERROR);
       expect(api.setCookies).toEqual([]);
-      const page = await client.get("/");
-      expect(page.status).toBe(500);
-      expect(page.text).toBe("Internal server error");
-      expect(page.headers.get("content-type")).toBe("text/plain; charset=utf-8");
-      expect(securityHeadersOf(page.headers)).toEqual(SECURITY_HEADERS);
+      expect(securityHeadersOf(api.headers)).toEqual(SECURITY_HEADERS);
       // …and a route that needs the database fails as a route.
       const login = await server.client().post("/api/users/login", { username: "admin", password: ADMIN_PASSWORD });
       expect(login.status).toBe(500);
@@ -248,7 +247,7 @@ describe("GET /api/health when something is down", () => {
     const middleware = server.alarms.alarms.find((alarm) => alarm.title.endsWith("Unhandled Middleware Error"))!;
     // The database client's own words for the connection it lost: how it
     // was lost (closed, reset) depends on when the outage caught it.
-    expect(middleware.description).toMatch(/^\*\*Request:\*\* GET \/api\/ping\n\*\*Error:\*\* connection to the database lost: \S/);
+    expect(middleware.description).toMatch(/^\*\*Request:\*\* GET \/api\/users\/login\n\*\*Error:\*\* connection to the database lost: \S/);
     const route = server.alarms.alarms.find((alarm) => alarm.title.endsWith("Route Error: POST /login"))!;
     expect(route.description).toMatch(/^\*\*Error:\*\* connection to the database lost: \S/);
   });

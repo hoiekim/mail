@@ -314,6 +314,11 @@ impl PostgresSessionStore {
         update_session(session_id, session).await
     }
 
+    /// Moves a stored session's expiry and nothing else; an unknown id is left absent.
+    pub async fn touch(&self, session_id: &str, expires: DateTime<Utc>) -> Result<(), DbError> {
+        update_session_expiry(session_id, expires).await.map(|_| ())
+    }
+
     pub async fn destroy(&self, session_id: &str) -> Result<(), DbError> {
         delete_session(session_id).await.map(|_| ())
     }

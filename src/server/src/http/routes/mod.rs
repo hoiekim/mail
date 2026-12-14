@@ -34,9 +34,10 @@ fn log_request(req: &HttpRequest, url: &str) {
     );
 }
 
-fn is_ping(path: &str) -> bool {
+/// Whether an `/api` request, `path` relative to `/api`, is the client's liveness ping.
+pub fn is_ping_request(method: &str, path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
-    lower == "/ping" || lower == "/ping/"
+    (method == "GET" || method == "HEAD") && (lower == "/ping" || lower == "/ping/")
 }
 
 fn mailgun_events_routes() -> &'static [Route] {
@@ -51,7 +52,7 @@ async fn route(req: &mut HttpRequest, path: &str) -> anyhow::Result<Response> {
 
     // A cheap liveness probe for the client's offline heartbeat: none of
     // /health's database query and socket probes.
-    if (req.method == "GET" || req.method == "HEAD") && is_ping(path) {
+    if is_ping_request(&req.method, path) {
         return Ok(json(&json!({ "status": "success" }), 200));
     }
 

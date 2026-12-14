@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
-import { ADMIN_PASSWORD, CLIENT_DIR, rawHttp, type RawResponse, type TestServer } from "../harness";
+import { ADMIN_PASSWORD, CLIENT_DIR, hours, now, rawHttp, type RawResponse, type TestServer } from "../harness";
 import { startServer } from "./core-helpers";
 import { TEXT_TYPE, SECURITY_HEADERS, rawRequest, securityHeadersOf, sessionIdOf, sessionIdOfValue, parseSetCookie } from "./core-helpers";
 
@@ -322,13 +322,20 @@ describe("files of the built client", () => {
     }
   });
 
-  test("renews a session cookie like any other response", async () => {
+  test("never reads or renews a session, even one due for renewal", async () => {
     const client = server.client();
     await client.login("admin", ADMIN_PASSWORD);
+    const id = sessionIdOf(client);
+    await server.db.update("sessions", { session_id: id }, { cookie_expires: now().add(hours(1)) });
+    const before = (await server.db.one("sessions", { session_id: id }))!.cookie_expires;
     const page = await client.get("/");
     expect(page.status).toBe(200);
-    expect(page.setCookies).toHaveLength(1);
-    expect(sessionIdOfValue(parseSetCookie(page.setCookies[0]!).value)).toBe(sessionIdOf(client));
+    expect(page.setCookies).toEqual([]);
+    const after = (await server.db.one("sessions", { session_id: id }))!.cookie_expires;
+    expect(after).toEqual(before);
+    // The next /api request is the one that renews it.
+    const api = await client.get("/api/users/login");
+    expect(sessionIdOfValue(parseSetCookie(api.setCookies[0]!).value)).toBe(id);
   });
 });
 

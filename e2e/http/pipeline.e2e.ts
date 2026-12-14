@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import crypto from "crypto";
 import net from "net";
 import zlib from "zlib";
-import { ADMIN_PASSWORD, CLIENT_DIR, checkRawAnswers, rawHttp, type ApiClient, type RawResponse, type TestServer } from "../harness";
+import { ADMIN_PASSWORD, CLIENT_DIR, checkRawAnswers, hours, now, rawHttp, type ApiClient, type RawResponse, type TestServer } from "../harness";
 import { startServer } from "./core-helpers";
 import fs from "fs";
 import path from "path";
@@ -1035,10 +1035,11 @@ describe("validators on API answers", () => {
     expect(deleted.status).toBe(200);
   });
 
-  test("a 304 for a signed-in caller still renews the session cookie", async () => {
+  test("a 304 for a signed-in caller still renews a session that is due", async () => {
     const client = server.client();
     await client.login("admin", ADMIN_PASSWORD);
     const first = await client.get("/api/users/login");
+    await server.db.update("sessions", { session_username: "admin" }, { cookie_expires: now().add(hours(1)) });
     const again = await client.get("/api/users/login", { headers: { "If-None-Match": first.headers.get("etag")! } });
     expect(again.status).toBe(304);
     expect(again.text).toBe("");

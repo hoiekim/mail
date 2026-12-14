@@ -49,6 +49,13 @@ pub fn is_mcp_path(path: &str) -> bool {
     )
 }
 
+/// Whether a request reads the browser's session. Only the consent page and
+/// its form post do; discovery, registration, token exchange and `/mcp`
+/// carry no browser session.
+pub fn uses_session(method: &str, path: &str) -> bool {
+    (method == "GET" || method == "HEAD" || method == "POST") && normalized(path) == AUTHORIZE
+}
+
 /// Answers a request for one of this module's paths; `None` for any other.
 pub async fn handle(req: &mut HttpRequest) -> anyhow::Result<Option<Response>> {
     let path = normalized(&req.path);
@@ -82,6 +89,22 @@ mod tests {
         }
         for path in ["/", "/mcpx", "/mcp/tools", "/oauth", "/api/mcp", "/.well-known/openid-configuration"] {
             assert!(!is_mcp_path(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn only_the_consent_page_reads_the_browser_session() {
+        for (method, path) in [("GET", "/oauth/authorize"), ("HEAD", "/oauth/authorize"), ("POST", "/OAUTH/AUTHORIZE/")] {
+            assert!(uses_session(method, path), "{method} {path}");
+        }
+        for (method, path) in [
+            ("PUT", "/oauth/authorize"),
+            ("POST", "/mcp"),
+            ("POST", "/oauth/token"),
+            ("POST", "/oauth/register"),
+            ("GET", "/.well-known/oauth-protected-resource"),
+        ] {
+            assert!(!uses_session(method, path), "{method} {path}");
         }
     }
 }
