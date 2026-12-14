@@ -196,7 +196,7 @@ describe("POST /api/mails/send — the stored Sent mail", () => {
     const after = Date.now();
     const rows = await server.db.rows("mails", { user_id: fresh.id });
     expect(rows).toHaveLength(1);
-    const { mail_id, date, updated, rfc822_size, ...row } = rows[0]!;
+    const { mail_id, date, ingested, updated, rfc822_size, ...row } = rows[0]!;
     const me = fresh.address();
     expect(row).toEqual({
       user_id: fresh.id,
@@ -251,6 +251,7 @@ describe("POST /api/mails/send — the stored Sent mail", () => {
     expect(+date).toBeGreaterThanOrEqual(before - 1000);
     expect(+date).toBeLessThanOrEqual(after + 1000);
     expect(+updated).toBeGreaterThanOrEqual(before - 1000);
+    expect(+ingested).toBeGreaterThanOrEqual(before - 1000);
     expect(Number(rfc822_size)).toBeGreaterThan(0);
     // Found by a word of its subject.
     expect((await fresh.client.get("/api/mails/search/stored")).body.body.map((r: { id: string }) => r.id)).toEqual([mail_id]);

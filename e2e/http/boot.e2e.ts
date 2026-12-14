@@ -65,7 +65,8 @@ const SCHEMA: Record<string, { columns: string[]; primaryKey: string[]; indexes:
       "envelope_to json", "attachments json", "read bool", "saved bool", "sent bool", "deleted bool", "draft bool",
       "answered bool", "expunged bool", "insight json", "uid_domain int", "modseq int", "spam_score int",
       "spam_reasons json", "is_spam bool", "rfc822_size int", "text_line_count int", "html_line_count int",
-      "in_reply_to text", "reference_ids json", "updated timestamp", "thread_subject_key text", "uid_inbox int",
+      "in_reply_to text", "reference_ids json", "ingested timestamp", "updated timestamp", "thread_subject_key text",
+      "uid_inbox int",
     ],
     primaryKey: ["mail_id"],
     indexes: [

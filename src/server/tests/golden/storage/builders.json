@@ -4119,6 +4119,7 @@
    "html_line_count",
    "in_reply_to",
    "reference_ids",
+   "ingested",
    "updated",
    "thread_subject_key",
    "uid_inbox"
@@ -4162,6 +4163,7 @@
    "html_line_count",
    "in_reply_to",
    "reference_ids",
+   "ingested",
    "updated",
    "thread_subject_key",
    "uid_inbox",
@@ -4208,6 +4210,7 @@
    "html_line_count",
    "in_reply_to",
    "reference_ids",
+   "ingested",
    "updated",
    "thread_subject_key",
    "uid_inbox"
