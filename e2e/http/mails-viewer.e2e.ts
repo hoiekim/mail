@@ -13,6 +13,7 @@ import { failed, headerOf, newMailbox, writeAttachment, type Mailbox } from "./m
 const SHARED = "shared.example";
 const ATTACHMENT_ID = "cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd";
 const NOT_FOUND = failed("No email is found.");
+const NOT_YOURS = failed("Invalid request. You may not look at other users' emails.");
 
 let server: TestServer;
 let owner: Mailbox;
@@ -153,12 +154,12 @@ describe("what a viewer reads", () => {
   test("nothing of the owner's other domains", async () => {
     expect((await viewer.client.get(`/api/mails/body/${forged.mail_id}`)).body).toEqual(NOT_FOUND);
     expect((await viewer.client.get(`/api/mails/thread/${forged.mail_id}`)).body).toEqual(NOT_FOUND);
-    expect((await viewer.client.get(`/api/mails/headers/${owner.address()}`)).body).toEqual({ status: "success", body: [] });
+    expect((await viewer.client.get(`/api/mails/headers/${owner.address()}`)).body).toEqual(NOT_YOURS);
   });
 
   test("an account with no role reads nothing of the domain", async () => {
     const stranger = await newMailbox(server, "stranger");
-    expect((await stranger.client.get(`/api/mails/headers/info@${SHARED}`)).body).toEqual({ status: "success", body: [] });
+    expect((await stranger.client.get(`/api/mails/headers/info@${SHARED}`)).body).toEqual(NOT_YOURS);
     expect((await stranger.client.get(`/api/mails/body/${shared.mail_id}`)).body).toEqual(NOT_FOUND);
     expect((await stranger.client.get(`/api/mails/attachment/${ATTACHMENT_ID}`)).body.status).toBe("failed");
   });
@@ -199,7 +200,7 @@ describe("when the owner stops sharing", () => {
     const { body } = await owner.client.delete(`/api/domains/viewers/${SHARED}/${viewer.username}`);
     expect(body).toMatchObject({ status: "success", body: { name: SHARED, viewers: [] } });
 
-    expect((await viewer.client.get(`/api/mails/headers/info@${SHARED}`)).body).toEqual({ status: "success", body: [] });
+    expect((await viewer.client.get(`/api/mails/headers/info@${SHARED}`)).body).toEqual(NOT_YOURS);
     expect((await viewer.client.get(`/api/mails/body/${shared.mail_id}`)).body).toEqual(NOT_FOUND);
     expect((await viewer.client.get(`/api/mails/attachment/${ATTACHMENT_ID}`)).body.status).toBe("failed");
     expect((await viewer.client.get("/api/mails/accounts")).body.body.shared).toEqual([]);
