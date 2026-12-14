@@ -53,6 +53,16 @@ import {
   signatureHtml
 } from "./lib";
 import { hasDraftFields } from "./draft";
+import {
+  AttachmentManifest,
+  missingAttachmentNames,
+  restoreDraftAttachments
+} from "./draftAttachments";
+import {
+  idbClearDraftAttachments,
+  idbDeleteDraftAttachment,
+  idbPutDraftAttachment
+} from "client/lib/idbStore";
 import { invalidAddresses } from "./validate";
 
 import "./index.scss";
@@ -141,7 +151,66 @@ const Writer = () => {
   latestMetaId.current = originalMessageMeta.id;
 
   const [attachments, setAttachments] = useState<Record<string, File>>({});
+  const [attachmentManifest, setAttachmentManifest] =
+    useLocalStorage<AttachmentManifest>("attachmentNames", {});
+  const [isRestoringAttachments, setIsRestoringAttachments] = useState(true);
   const [editorKey, setEditorKey] = useState(1);
+
+  // Restore once, against the manifest this page load started with. Files
+  // attached while the read is in flight are kept; a draft cleared while it
+  // is in flight stays cleared.
+  const initialManifest = useRef(attachmentManifest);
+  const isRestoreSuperseded = useRef(false);
+  useEffect(() => {
+    let cancelled = false;
+    restoreDraftAttachments(initialManifest.current).then((restored) => {
+      if (cancelled) return;
+      if (!isRestoreSuperseded.current) {
+        setAttachments((current) => ({ ...restored, ...current }));
+      }
+      setIsRestoringAttachments(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const missingAttachments = isRestoringAttachments
+    ? []
+    : missingAttachmentNames(attachmentManifest, attachments);
+
+  const addAttachments = (files: Record<string, File>) => {
+    setAttachments((current) => ({ ...current, ...files }));
+    const names: AttachmentManifest = {};
+    for (const key in files) {
+      names[key] = files[key].name;
+      void idbPutDraftAttachment({ key, file: files[key] });
+    }
+    setAttachmentManifest((current) => ({ ...current, ...names }));
+  };
+
+  const removeAttachment = (key: string) => {
+    setAttachments(({ [key]: _, ...rest }) => rest);
+    setAttachmentManifest(({ [key]: _, ...rest }) => rest);
+    void idbDeleteDraftAttachment(key);
+  };
+
+  const clearAttachments = useCallback(() => {
+    isRestoreSuperseded.current = true;
+    setAttachments({});
+    setAttachmentManifest({});
+    void idbClearDraftAttachments();
+  }, [setAttachmentManifest]);
+
+  const onClickDismissMissingAttachments = () => {
+    setAttachmentManifest((current) => {
+      const kept: AttachmentManifest = {};
+      for (const key in current) {
+        if (key in attachments) kept[key] = current[key];
+      }
+      return kept;
+    });
+  };
 
   useEffect(() => {
     localStorage.removeItem("originalMessage");
@@ -324,7 +393,7 @@ const Writer = () => {
         : "";
 
       setEditorContent(editorContent);
-      setAttachments({});
+      clearAttachments();
       const original = replyDataToOriginalMessage(replyData);
       // Without the quote a reply still threads: the meta keeps the
       // original's Message-ID for In-Reply-To, and the empty id means no
@@ -342,7 +411,7 @@ const Writer = () => {
     setCc,
     setBcc,
     setSubject,
-    setAttachments,
+    clearAttachments,
     replyData,
     setReplyData,
     isWriterOpen,
@@ -398,7 +467,7 @@ const Writer = () => {
     setBcc("");
     setSubject("");
     setEditorContent("");
-    setAttachments({});
+    clearAttachments();
     setEditorKey(editorKey + 1);
     setOriginalMessage({
       id: "",
@@ -502,12 +571,11 @@ const Writer = () => {
     fileInput.click();
     fileInput.addEventListener("change", () => {
       const timeStamp = Date.now();
-      const clonedAttachments: Record<string, File> = { ...attachments };
-      const files = Array.from(fileInput.files || []);
-      files.forEach((file, i) => {
-        clonedAttachments[`${timeStamp}-${i}`] = file;
+      const added: Record<string, File> = {};
+      Array.from(fileInput.files || []).forEach((file, i) => {
+        added[`${timeStamp}-${i}`] = file;
       });
-      setAttachments(clonedAttachments);
+      addAttachments(added);
     });
   };
 
@@ -572,11 +640,7 @@ const Writer = () => {
   const attachmentComponents = Object.keys(attachments).map((key, i) => {
     const file = attachments[key];
 
-    const onClickRemove = () => {
-      const clonedAttachments = { ...attachments };
-      delete clonedAttachments[key];
-      setAttachments(clonedAttachments);
-    };
+    const onClickRemove = () => removeAttachment(key);
 
     return (
       <button
@@ -875,6 +939,25 @@ const Writer = () => {
           </div>
         </div>
       </div>
+      {missingAttachments.length ? (
+        <div className="writer-notice" role="status">
+          <span>
+            {missingAttachments.length === 1
+              ? "This attachment wasn't"
+              : "These attachments weren't"}{" "}
+            restored with the draft. Attach{" "}
+            {missingAttachments.length === 1 ? "it" : "them"} again before
+            sending: {missingAttachments.join(", ")}
+          </span>
+          <button
+            type="button"
+            className="small-button"
+            onClick={onClickDismissMissingAttachments}
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : null}
       {errors.length ? (
         <ul className="writer-errors" role="alert">
           {errors.map((e) => (
