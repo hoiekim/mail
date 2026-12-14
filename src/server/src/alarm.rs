@@ -17,16 +17,21 @@
 //! and one that does goes to the webhook. Every alarm here alarms alone, so
 //! none is dropped.
 
+use std::any::Any;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::future::Future;
+use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
+use futures_util::FutureExt;
 use reqwest::header::{CONTENT_TYPE, RETRY_AFTER};
 use reqwest::StatusCode;
 use serde_json::{json, Map, Value};
 use tokio::sync::Semaphore;
 
+use crate::sync::LockUnpoisoned;
 use crate::util::is_http_url;
 use crate::{env, js, logger};
 
@@ -428,7 +433,7 @@ impl Outbox {
     async fn post_to_webhook(&self, webhook_url: &str, alarm: &Alarm) {
         let now = js::now_ms();
         {
-            let mut posted_at = self.webhook_posted_at.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut posted_at = self.webhook_posted_at.lock_unpoisoned();
             let key = alarm.cooldown_key();
             if now - posted_at.get(key).copied().unwrap_or(0) < COOLDOWN_MS {
                 return;
@@ -467,12 +472,7 @@ fn error_chain(error: &dyn std::error::Error) -> String {
 pub fn install_panic_alarm() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let payload = info.payload();
-        let message = payload
-            .downcast_ref::<&str>()
-            .map(|message| message.to_string())
-            .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "unknown panic".to_string());
+        let message = panic_message(info.payload());
         let location = info.location().map(ToString::to_string).unwrap_or_default();
         crate::logger::error_with("Uncaught exception", json!({ "location": location }), &message);
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
@@ -487,6 +487,14 @@ pub fn install_panic_alarm() {
     }));
 }
 
+fn panic_message(payload: &(dyn Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|message| message.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic".to_string())
+}
+
 /// What a start that failed with `error` reports: the line printed on stderr
 /// and the "Startup Failed" alarm. Both name every cause, since the outermost
 /// context alone ("IMAP could not listen on port 993") leaves out why
@@ -497,6 +505,45 @@ pub fn startup_failure(error: &anyhow::Error) -> (String, Alarm) {
     let description = format!("**Message:** {message}\n```\n{trace}\n```");
     let alarm = Alarm::error("startup.failed", "Startup Failed", description).detail(trace);
     (format!("Fatal error during startup: {message}"), alarm)
+}
+
+/// How long a process that is about to exit waits for its alarm to go out:
+/// the monitor push with its retry, then 5 s for the webhook.
+const EXIT_ALARM_TIMEOUT: Duration = Duration::from_secs(MONITOR_PUSH_LIMIT.as_secs() + 5);
+
+/// Set by the first essential task to panic, so a second one cannot exit
+/// before the first one's alarm has gone out.
+static EXITING: AtomicBool = AtomicBool::new(false);
+
+/// Spawns a task the server cannot do its job without: a listener's accept
+/// loop. A panic there would leave the port open but unanswered, and the
+/// process up, so the container's restart policy would never act. Instead the
+/// panic pages and the process exits, and the restart brings up a fresh one:
+/// what the Bun server does on an uncaught exception.
+pub fn spawn_essential<F>(name: &'static str, task: F) -> tokio::task::JoinHandle<F::Output>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    tokio::spawn(async move {
+        match AssertUnwindSafe(task).catch_unwind().await {
+            Ok(output) => output,
+            Err(payload) => exit_after_essential_panic(name, panic_message(payload.as_ref())).await,
+        }
+    })
+}
+
+async fn exit_after_essential_panic(name: &str, message: String) -> ! {
+    if EXITING.swap(true, Ordering::SeqCst) {
+        loop {
+            std::future::pending::<()>().await;
+        }
+    }
+    crate::logger::error_with("Essential task panicked, exiting", json!({ "task": name }), &message);
+    let description = format!("**Task:** {name}\n**Message:** {message}\nThe server exits so that it is restarted.");
+    let alarm = Alarm::error("server.restarting", "Server Restarting", description).detail(message).field("task", name);
+    let _ = tokio::time::timeout(EXIT_ALARM_TIMEOUT, alarm.send()).await;
+    std::process::exit(1)
 }
 
 #[cfg(test)]
@@ -514,6 +561,88 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+
+    const EXIT_CHILD: &str = "MAIL_TEST_ESSENTIAL_PANIC_CHILD";
+
+    /// Runs `test` again in a child process with `EXIT_CHILD` set, and a
+    /// webhook that answers after 300 ms; returns the child's exit status and
+    /// the bodies the webhook received.
+    fn run_child(test: &str, webhook: bool) -> (Option<i32>, Vec<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let bodies = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let received = std::sync::Arc::clone(&bodies);
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                let mut request = Vec::new();
+                let mut chunk = [0u8; 4096];
+                while !request.ends_with(b"}]}") {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => request.extend_from_slice(&chunk[..read]),
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(300));
+                let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n");
+                received.lock().unwrap().push(String::from_utf8_lossy(&request).into_owned());
+            }
+        });
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args(["--exact", test])
+            .env(EXIT_CHILD, "1")
+            .env_remove("MONITOR_EVENTS_URL")
+            .env_remove("MONITOR_EVENTS_TOKEN");
+        if webhook {
+            child.env("DISCORD_ALARM_WEBHOOK", format!("http://{address}/alarm"));
+        } else {
+            child.env_remove("DISCORD_ALARM_WEBHOOK");
+        }
+        let output = child.output().unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        let bodies = bodies.lock().unwrap().clone();
+        (output.status.code(), bodies)
+    }
+
+    #[test]
+    fn a_panic_in_an_essential_task_exits_the_process_with_status_1() {
+        if std::env::var_os(EXIT_CHILD).is_some() {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            let _ = runtime.block_on(async { spawn_essential("test task", async { panic!("fault in an essential task") }).await });
+            panic!("the process should have exited before the task was joined");
+        }
+        let (status, bodies) = run_child("alarm::tests::a_panic_in_an_essential_task_exits_the_process_with_status_1", false);
+        assert_eq!(status, Some(1));
+        assert!(bodies.is_empty());
+    }
+
+    #[test]
+    fn two_essential_tasks_panicking_together_send_one_alarm_with_the_message_before_exiting() {
+        if std::env::var_os(EXIT_CHILD).is_some() {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            runtime.block_on(async {
+                let first = spawn_essential("first task", async { panic!("fault in the first task") });
+                let second = spawn_essential("second task", async { panic!("fault in the second task") });
+                let _ = tokio::join!(first, second);
+            });
+            panic!("the process should have exited before the tasks were joined");
+        }
+        let (status, bodies) = run_child(
+            "alarm::tests::two_essential_tasks_panicking_together_send_one_alarm_with_the_message_before_exiting",
+            true,
+        );
+        assert_eq!(status, Some(1));
+        assert_eq!(bodies.len(), 1, "{bodies:?}");
+        assert!(bodies[0].contains("Server Restarting"), "{}", bodies[0]);
+        assert!(bodies[0].contains("fault in the first task") || bodies[0].contains("fault in the second task"), "{}", bodies[0]);
+    }
+
+    #[tokio::test]
+    async fn an_essential_task_that_finishes_hands_back_its_output() {
+        assert_eq!(spawn_essential("test task", async { 7 }).await.unwrap(), 7);
+    }
 
     #[test]
     fn the_body_is_one_embed_in_a_fixed_field_order() {
