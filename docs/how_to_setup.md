@@ -281,22 +281,29 @@ mail, naming the accounts by user id; run it again.
 
 ### Upgrading to a version that keeps one UID counter per account box
 
-A user's addresses with one local part on different domains share an
-account box: `INBOX/accounts/me` holds the mail to `me@a.example` and to
-`me@b.example`. The box now takes its UIDs from one counter instead of one
-per address. Each box's counter is made with its first new UID, above the
-UIDs its addresses' counters handed out, so nothing needs running. But:
+From commit 51481c5 (pull request #1261), each account box takes its UIDs
+from a counter named by the box, not by an address: `INBOX/accounts/me` from
+one counter, whether the mail is to `me@a.example` or to `me@b.example`, and
+`Sent Messages/accounts/me` from another. A folder the owner made moves to a
+counter named by the folder. This holds with one domain or several. Each new
+counter is made with its first UID, above the UIDs the old one handed out,
+so nothing needs running. But:
 
 - Replace the server. Don't run an older one beside it on the same
   database, and run the one-off repair above from a checkout at the
   server's release. An older server or repair takes UIDs from the old
-  per-address counters, which hand out UIDs the box already holds.
-- Don't roll back once an account box has taken mail on the new server.
-  The older one takes up the old counters where they stopped: deliveries
-  to that box fail until those counters pass the box's UIDs, and the
-  UIDNEXT mail apps see goes down. Upgrading again after that clashes the
-  same way: the box's counter is already made, and doesn't read the old
-  counters, which moved on meanwhile.
+  counters, which hand out UIDs the new ones have given already.
+- Don't roll back past that commit once the new server has filed mail into
+  an account box or a folder: a delivery, a send, or a mail app copying,
+  moving or appending a mail. The older server takes up the old counters
+  where they stopped, so it hands out UIDs the box or folder has given
+  already. Where a mail still holds the UID, filing fails: a delivery is
+  refused, a mail app's copy fails, and the copy of a mail sent from that
+  address is left out of its Sent box. Where the mail that held it was
+  deleted for good, the new mail is filed under its UID, below the UIDNEXT
+  mail apps have seen, and they may never show it. That UIDNEXT goes down
+  too. Upgrading again doesn't undo it: the new counters are made already,
+  and don't read the old ones, which moved on meanwhile.
 
 ## 5. Enjoy!
 
