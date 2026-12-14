@@ -210,12 +210,25 @@ describe("folder rows are conversations", () => {
   };
 
   it("deletes every message of the conversation under one Undo window", async () => {
+    const { queryClient } = await import("client");
+    const { accountsQueryUrl } = await import("client/Box/components/Accounts");
     const { flushDeletes, pendingDeleteCount } = await import("./pendingDeletes");
     const mount = await mountMails();
     try {
+      queryClient.setQueryData(accountsQueryUrl, {
+        received: [{ key: "maple@example.com", doc_count: 3, unread_doc_count: 1, saved_doc_count: 0 }],
+        sent: [],
+        spam: [],
+        shared: [],
+        unread_mail_count: 3
+      });
       await openKebabAction(mount, "Delete");
       expect(mount.rows().length).toBe(1);
       expect(pendingDeleteCount()).toBe(2);
+      expect(
+        (queryClient.getQueryData(accountsQueryUrl) as { unread_mail_count: number })
+          .unread_mail_count
+      ).toBe(2);
       expect(deleted).toEqual([]);
       flushDeletes();
       expect(deleted.sort()).toEqual(["/api/mails/m1", "/api/mails/m3"]);
@@ -225,10 +238,23 @@ describe("folder rows are conversations", () => {
   });
 
   it("brings the whole conversation back on Undo and deletes none of it", async () => {
+    const { queryClient } = await import("client");
+    const { accountsQueryUrl } = await import("client/Box/components/Accounts");
     const { flushDeletes, pendingDeleteCount } = await import("./pendingDeletes");
     const mount = await mountMails();
     try {
+      queryClient.setQueryData(accountsQueryUrl, {
+        received: [{ key: "maple@example.com", doc_count: 3, unread_doc_count: 1, saved_doc_count: 0 }],
+        sent: [],
+        spam: [],
+        shared: [],
+        unread_mail_count: 3
+      });
       await openKebabAction(mount, "Delete");
+      expect(
+        (queryClient.getQueryData(accountsQueryUrl) as { unread_mail_count: number })
+          .unread_mail_count
+      ).toBe(2);
       const undo = await mount.waitFor(() =>
         document.querySelector(".feedback-toast-action")
       );
@@ -236,6 +262,10 @@ describe("folder rows are conversations", () => {
       expect(pendingDeleteCount()).toBe(0);
       expect(mount.rows().length).toBe(2);
       expect(mount.rows()[0].querySelector(".thread-count-badge")?.textContent).toBe("2");
+      expect(
+        (queryClient.getQueryData(accountsQueryUrl) as { unread_mail_count: number })
+          .unread_mail_count
+      ).toBe(3);
       flushDeletes();
       expect(deleted).toEqual([]);
     } finally {
@@ -314,9 +344,18 @@ describe("folder rows are conversations", () => {
   });
 
   it("marks every unread message of the conversation read on open", async () => {
+    const { queryClient } = await import("client");
+    const { accountsQueryUrl } = await import("client/Box/components/Accounts");
     list[2] = { ...list[2], read: false };
     const mount = await mountMails();
     try {
+      queryClient.setQueryData(accountsQueryUrl, {
+        received: [{ key: "maple@example.com", doc_count: 3, unread_doc_count: 2, saved_doc_count: 0 }],
+        sent: [],
+        spam: [],
+        shared: [],
+        unread_mail_count: 3
+      });
       await mount.act(async () => {
         (mount.rows()[0].querySelector(".header") as HTMLElement).click();
       });
@@ -326,6 +365,10 @@ describe("folder rows are conversations", () => {
           .map((body) => body.mail_id)
           .sort()
       ).toEqual(["m1", "m3"]);
+      expect(
+        (queryClient.getQueryData(accountsQueryUrl) as { unread_mail_count: number })
+          .unread_mail_count
+      ).toBe(1);
     } finally {
       list[2] = { ...list[2], read: true };
       await mount.teardown();

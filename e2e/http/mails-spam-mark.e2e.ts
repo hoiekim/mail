@@ -107,19 +107,26 @@ describe("POST /api/mails/spam/mark — the flag", () => {
     const fresh = await newMailbox(server);
     const me = fresh.address();
     const mail = await fresh.mail({ subject: "Movable" });
-    const views = async () => ({
-      inbox: subjects((await fresh.client.get(`/api/mails/headers/${me}`)).body.body),
-      spam: subjects((await fresh.client.get(`/api/mails/headers/${me}?spam=1`)).body.body),
-      unified: subjects((await fresh.client.get("/api/mails/unified")).body.body),
-      accounts: Object.fromEntries(
-        Object.entries((await fresh.client.get("/api/mails/accounts")).body.body).map(([list, rows]) => [list, (rows as unknown[]).length])
-      ),
-    });
-    expect(await views()).toEqual({ inbox: ["Movable"], spam: [], unified: ["Movable"], accounts: { received: 1, sent: 0, spam: 0, shared: 0 } });
+    const views = async () => {
+      const accounts = (await fresh.client.get("/api/mails/accounts")).body.body;
+      return {
+        inbox: subjects((await fresh.client.get(`/api/mails/headers/${me}`)).body.body),
+        spam: subjects((await fresh.client.get(`/api/mails/headers/${me}?spam=1`)).body.body),
+        unified: subjects((await fresh.client.get("/api/mails/unified")).body.body),
+        accounts: {
+          received: accounts.received.length,
+          sent: accounts.sent.length,
+          spam: accounts.spam.length,
+          shared: accounts.shared.length,
+          unread_mail_count: accounts.unread_mail_count,
+        },
+      };
+    };
+    expect(await views()).toEqual({ inbox: ["Movable"], spam: [], unified: ["Movable"], accounts: { received: 1, sent: 0, spam: 0, shared: 0, unread_mail_count: 1 } });
     await spamMark({ mail_id: mail.mail_id, is_spam: true }, fresh.client);
-    expect(await views()).toEqual({ inbox: [], spam: ["Movable"], unified: [], accounts: { received: 0, sent: 0, spam: 1, shared: 0 } });
+    expect(await views()).toEqual({ inbox: [], spam: ["Movable"], unified: [], accounts: { received: 0, sent: 0, spam: 1, shared: 0, unread_mail_count: 0 } });
     await spamMark({ mail_id: mail.mail_id, is_spam: false }, fresh.client);
-    expect(await views()).toEqual({ inbox: ["Movable"], spam: [], unified: ["Movable"], accounts: { received: 1, sent: 0, spam: 0, shared: 0 } });
+    expect(await views()).toEqual({ inbox: ["Movable"], spam: [], unified: ["Movable"], accounts: { received: 1, sent: 0, spam: 0, shared: 0, unread_mail_count: 1 } });
   });
 
   test("accepts the id in upper case and ignores unknown fields", async () => {

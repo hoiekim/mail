@@ -98,6 +98,7 @@ describe("sharing a domain", () => {
             sent: [],
           },
         ],
+        unread_mail_count: 0,
       },
     });
   });

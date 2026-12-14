@@ -5,7 +5,7 @@ import {
   AccountsGetResponse
 } from "client/common";
 import { Category } from "client";
-import { withOwnAccounts } from "../Accounts/sharedAccounts";
+import { sharedAccountKeys, withOwnAccounts } from "../Accounts/sharedAccounts";
 
 export type AccountsBucket = "received" | "sent" | "spam";
 
@@ -206,11 +206,13 @@ export const accountCountForCategory = (
 };
 
 /**
- * The unified list header's count (design doc §5): the folder's count of
- * `accountCountForCategory` summed over every account — unread for All
- * (the total the header pill carries), saved for Saved, total for Sent and
- * Spam. Returns `null` when the accounts payload has not loaded yet, so the
- * header renders the view name alone instead of a stale zero.
+ * The unified list header's count (design doc §5): for All, the user's own
+ * unread mail counted once per message (the same total the header pill and
+ * app badge carry — not a sum of the accounts' unread counts, which counts a
+ * mail once per own address it names); for Saved, Sent and Spam, the folder's
+ * count of `accountCountForCategory` summed over every own account. Returns
+ * `null` when the accounts payload has not loaded yet, so the header renders
+ * the view name alone instead of a stale zero.
  */
 export const allAccountsCount = (
   payload: AccountsGetResponse | undefined,
@@ -236,8 +238,29 @@ export const allAccountsCount = (
     case Category.SpamMails:
       return { count: sum(data.spam, "doc_count"), noun: "emails" };
     default:
-      return { count: sum(data.received, "unread_doc_count"), noun: "unread" };
+      return { count: data.unread_mail_count, noun: "unread" };
   }
+};
+
+/**
+ * Takes `mail` off `unread_mail_count` when it leaves the unread state or the
+ * list: only an unread mail the count holds — received, not spam, on one of
+ * the user's own accounts rather than a domain they view.
+ */
+export const withoutUnreadMail = (
+  data: AccountsGetResponse,
+  mail: MailHeaderData,
+  category: Category,
+  accountKey: string
+): AccountsGetResponse => {
+  const counted =
+    !mail.read &&
+    !mail.sent &&
+    !mail.spam &&
+    category !== Category.SpamMails &&
+    !sharedAccountKeys(data).has(accountKey);
+  if (!counted) return data;
+  return { ...data, unread_mail_count: Math.max(0, data.unread_mail_count - 1) };
 };
 
 /**
