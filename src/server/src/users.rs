@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, Result};
 use serde_json::json;
 use tokio::task::JoinHandle;
 
@@ -182,11 +182,34 @@ pub fn start_timer(user_id: &str) {
     expiry_timers().lock().unwrap().insert(id, handle);
 }
 
+/// Why [`set_user_info`] refused a caller-supplied request without failing
+/// unexpectedly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetUserInfoRejection {
+    InvalidInput,
+    UnknownUser,
+    TokenMismatch,
+    TokenExpired,
+    UsernameTaken,
+}
+
+/// The outcome of [`set_user_info`].
+#[derive(Debug, Clone)]
+pub enum SetUserInfoOutcome {
+    Updated(SignedUser),
+    Rejected(SetUserInfoRejection),
+}
+
 /// Completes a sign-up or a password reset: checks the token, stores the new
 /// password, and revokes everything the old credential had issued.
-pub async fn set_user_info(email: &str, username: &str, password: &str, token: Option<&str>) -> Result<SignedUser> {
+pub async fn set_user_info(
+    email: &str,
+    username: &str,
+    password: &str,
+    token: Option<&str>,
+) -> Result<SetUserInfoOutcome> {
     if email.is_empty() || username.is_empty() || password.is_empty() {
-        bail!("Setting userInfo failed because input is invalid: [object Object]");
+        return Ok(SetUserInfoOutcome::Rejected(SetUserInfoRejection::InvalidInput));
     }
 
     let existing = get_user(&UserQuery::email(email)).await?;
@@ -194,17 +217,17 @@ pub async fn set_user_info(email: &str, username: &str, password: &str, token: O
         let id = user.id.clone().filter(|id| !id.is_empty())?;
         Some((user, id))
     }) else {
-        bail!("`setUserInfo` failed because user doesn't exist.");
+        return Ok(SetUserInfoOutcome::Rejected(SetUserInfoRejection::UnknownUser));
     };
     let stored_token = existing.token.as_deref().filter(|t| !t.is_empty());
     if stored_token.is_none() || stored_token != token {
-        bail!("`setUserInfo` failed because token doesn't match.");
+        return Ok(SetUserInfoOutcome::Rejected(SetUserInfoRejection::TokenMismatch));
     }
 
     if let Some(expiry) = existing.expiry.as_deref().filter(|e| !e.is_empty()) {
         if js::date_parse(expiry).is_some_and(|at| at < js::now_ms()) {
             reclaim_expired_token(&id).await?;
-            bail!("Setting userInfo failed because user token is expired.");
+            return Ok(SetUserInfoOutcome::Rejected(SetUserInfoRejection::TokenExpired));
         }
     }
 
@@ -214,7 +237,7 @@ pub async fn set_user_info(email: &str, username: &str, password: &str, token: O
         None => {
             let taken = get_user(&UserQuery::username(username)).await?;
             if taken.is_some_and(|other| other.id.as_deref() != Some(id.as_str())) {
-                bail!("`setUserInfo` failed because username already exists.");
+                return Ok(SetUserInfoOutcome::Rejected(SetUserInfoRejection::UsernameTaken));
             }
             username.to_string()
         }
@@ -245,7 +268,7 @@ pub async fn set_user_info(email: &str, username: &str, password: &str, token: O
         assign_domain(&id, &account_domain(&username)).await?;
     }
 
-    User {
+    let signed = User {
         id: Some(id),
         email: Some(email.to_string()),
         username: Some(username),
@@ -255,7 +278,8 @@ pub async fn set_user_info(email: &str, username: &str, password: &str, token: O
         password_version: Some(password_version),
     }
     .get_signed()
-    .ok_or_else(|| anyhow!("`setUserInfo` failed to sign the updated user."))
+    .ok_or_else(|| anyhow!("`setUserInfo` failed to sign the updated user."))?;
+    Ok(SetUserInfoOutcome::Updated(signed))
 }
 
 /// The mail that carries a sign-up or reset link.

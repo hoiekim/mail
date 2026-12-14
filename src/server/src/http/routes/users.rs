@@ -7,14 +7,17 @@ use serde_json::{json, Value};
 
 use super::route::{dispatch, mounted_path, ApiResponse, Reply, Route};
 use crate::http::issue_session::issue_authenticated_session;
-use crate::http::rate_limit::{get_client_ip, login_identity_of, login_limiter, token_limiter, RateLimiter};
+use crate::http::rate_limit::{
+    get_client_ip, login_identity_of, login_limiter, set_info_limiter, token_limiter, RateLimiter,
+};
 use crate::http::request::HttpRequest;
 use crate::http::respond::{json, Response};
 use crate::http::sso_hooks::{is_local_login_allowed, sign_out_of_provider, sso_mode};
 use crate::postgres::initialize::VERSION;
 use crate::domains::others_can_read_address;
 use crate::users::{
-    create_authentication_mail, create_token, get_user, is_valid_email, set_user_info, start_timer, UserQuery,
+    create_authentication_mail, create_token, get_user, is_valid_email, set_user_info, start_timer,
+    SetUserInfoOutcome, SetUserInfoRejection, UserQuery,
 };
 use crate::verify_password::verify_password;
 
@@ -22,6 +25,16 @@ pub const LOCAL_SIGN_IN_OFF_MESSAGE: &str =
     "Password sign-in is turned off on this server. Sign in with SSO instead.";
 
 const INVALID_CREDENTIALS: &str = "Invalid credentials.";
+const INVALID_LINK: &str = "This link is invalid or has already been used. Request a new one.";
+
+fn rejection_message(reason: SetUserInfoRejection) -> &'static str {
+    match reason {
+        SetUserInfoRejection::InvalidInput => "Invalid request body.",
+        SetUserInfoRejection::UnknownUser | SetUserInfoRejection::TokenMismatch => INVALID_LINK,
+        SetUserInfoRejection::TokenExpired => "This link has expired. Request a new one.",
+        SetUserInfoRejection::UsernameTaken => "That username is already taken.",
+    }
+}
 
 async fn get_login(req: &mut HttpRequest) -> anyhow::Result<Reply> {
     let user = req.session.user.clone();
@@ -135,22 +148,27 @@ async fn post_token(req: &mut HttpRequest) -> anyhow::Result<Reply> {
     Ok(ApiResponse::success().into())
 }
 
-async fn post_set_info(req: &mut HttpRequest) -> anyhow::Result<Reply> {
+async fn post_set_info_inner(req: &mut HttpRequest, ip: &str) -> anyhow::Result<Reply> {
+    let refuse = |message: &str| {
+        set_info_limiter().record_failure(ip, None);
+        Ok(ApiResponse::failed(message).into())
+    };
+
     let Some(body) = req.body_object() else {
-        return Ok(ApiResponse::failed("Invalid request body.").into());
+        return refuse("Invalid request body.");
     };
     let required = |key: &str| body.get(key).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
     let Some(email) = required("email") else {
-        return Ok(ApiResponse::failed("email is required and must be a string.").into());
+        return refuse("email is required and must be a string.");
     };
     let Some(username) = required("username") else {
-        return Ok(ApiResponse::failed("username is required and must be a string.").into());
+        return refuse("username is required and must be a string.");
     };
     let Some(password) = required("password") else {
-        return Ok(ApiResponse::failed("password is required and must be a string.").into());
+        return refuse("password is required and must be a string.");
     };
     let Ok(token) = optional_string(body, "token") else {
-        return Ok(ApiResponse::failed("token must be a string.").into());
+        return refuse("token must be a string.");
     };
 
     // Refuse an address someone other than its account can read before
@@ -159,12 +177,26 @@ async fn post_set_info(req: &mut HttpRequest) -> anyhow::Result<Reply> {
     let existing = get_user(&UserQuery::email(&email)).await?;
     let account_id = existing.as_ref().and_then(|user| user.id.clone());
     if others_can_read_address(&email, account_id.as_deref()).await? {
-        return Ok(ApiResponse::failed(INVALID_CREDENTIALS).into());
+        return refuse(INVALID_CREDENTIALS);
     }
 
-    let user = set_user_info(&email, &username, &password, token.as_deref()).await?;
+    let user = match set_user_info(&email, &username, &password, token.as_deref()).await? {
+        SetUserInfoOutcome::Updated(user) => user,
+        SetUserInfoOutcome::Rejected(reason) => return refuse(rejection_message(reason)),
+    };
     issue_authenticated_session(req, user.clone()).await?;
     Ok(ApiResponse::success_with(user).into())
+}
+
+async fn post_set_info(req: &mut HttpRequest) -> anyhow::Result<Reply> {
+    let ip = get_client_ip(req);
+    match post_set_info_inner(req, &ip).await {
+        Ok(reply) => Ok(reply),
+        Err(error) => {
+            set_info_limiter().record_failure(&ip, None);
+            Err(error)
+        }
+    }
 }
 
 struct UserRoutes {
@@ -204,7 +236,11 @@ pub async fn handle_users(req: &mut HttpRequest, path: &str) -> anyhow::Result<O
     }
     // The limiters apply to POST only.
     if req.method == "POST" {
-        let limiters: [(&str, &RateLimiter); 2] = [("/login", login_limiter()), ("/token", token_limiter())];
+        let limiters: [(&str, &RateLimiter); 3] = [
+            ("/login", login_limiter()),
+            ("/token", token_limiter()),
+            ("/set-info", set_info_limiter()),
+        ];
         for (prefix, limiter) in limiters {
             if mounted_path(path, prefix).is_some() {
                 if let Some(refused) = limiter.check(req) {
@@ -214,4 +250,27 @@ pub async fn handle_users(req: &mut HttpRequest, path: &str) -> anyhow::Result<O
         }
     }
     dispatch(&routes.all, req, path).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejection_messages_match_contract() {
+        assert_eq!(rejection_message(SetUserInfoRejection::InvalidInput), "Invalid request body.");
+        assert_eq!(rejection_message(SetUserInfoRejection::UnknownUser), INVALID_LINK);
+        assert_eq!(
+            rejection_message(SetUserInfoRejection::UnknownUser),
+            rejection_message(SetUserInfoRejection::TokenMismatch),
+        );
+        assert_eq!(
+            rejection_message(SetUserInfoRejection::TokenExpired),
+            "This link has expired. Request a new one.",
+        );
+        assert_eq!(
+            rejection_message(SetUserInfoRejection::UsernameTaken),
+            "That username is already taken.",
+        );
+    }
 }
