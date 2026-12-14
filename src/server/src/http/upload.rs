@@ -21,7 +21,8 @@ pub const MAX_ATTACHMENTS_PER_MAIL: usize = 20;
 // attachments" instead of dropping the surplus without telling the sender.
 const MAX_PARSED_FILES: usize = MAX_ATTACHMENTS_PER_MAIL + 1;
 
-const MAX_FIELD_BYTES: usize = 1024 * 1024;
+/// Matches the send validator's ceiling on the mail body, the largest field a form carries.
+const MAX_FIELD_BYTES: usize = 10 * 1024 * 1024;
 
 /// The largest request body the server reads.
 pub const MAX_REQUEST_BODY_SIZE: u64 = MAX_PARSED_FILES as u64 * MAX_FILE_SIZE + 64 * 1024 * 1024;
@@ -286,7 +287,8 @@ impl StreamCursor {
 
 enum FormError {
     Http(HttpError),
-    FileTooLarge,
+    /// A part broke a size limit; the message is what the sender is told.
+    PartTooLarge(String),
     Io(std::io::Error),
 }
 
@@ -313,15 +315,16 @@ async fn write_file_part(
     cursor: &mut StreamCursor,
     delimiter: &[u8],
     temp_files: &mut Vec<String>,
+    temp_dir: &std::path::Path,
 ) -> Result<(String, u64), FormError> {
-    let temp_file_path = format!("{TEMP_DIR}upload-{}", uuid::Uuid::new_v4());
+    let temp_file_path = temp_dir.join(format!("upload-{}", uuid::Uuid::new_v4())).to_string_lossy().into_owned();
     temp_files.push(temp_file_path.clone());
     let mut file = tokio::fs::File::create(&temp_file_path).await?;
     let mut size = 0u64;
     while let Some(chunk) = cursor.next_until(delimiter).await? {
         size += chunk.len() as u64;
         if size >= MAX_FILE_SIZE {
-            return Err(FormError::FileTooLarge);
+            return Err(FormError::PartTooLarge(format!("Each attachment must be smaller than {}MB", MAX_FILE_SIZE / 1024 / 1024)));
         }
         file.write_all(&chunk).await?;
     }
@@ -329,7 +332,12 @@ async fn write_file_part(
     Ok((temp_file_path, size))
 }
 
-async fn parse_parts(cursor: &mut StreamCursor, boundary: &str, form: &mut ParsedForm) -> Result<(), FormError> {
+async fn parse_parts(
+    cursor: &mut StreamCursor,
+    boundary: &str,
+    form: &mut ParsedForm,
+    temp_dir: &std::path::Path,
+) -> Result<(), FormError> {
     static FORM_DATA: OnceLock<Regex> = OnceLock::new();
     let form_data = FORM_DATA.get_or_init(|| Regex::new(r"(?i)^form-data\s*(;|$)").expect("a valid pattern"));
     let delimiter = format!("\r\n--{boundary}").into_bytes();
@@ -372,8 +380,13 @@ async fn parse_parts(cursor: &mut StreamCursor, boundary: &str, form: &mut Parse
             (Some(name), None) if form_data.is_match(disposition) => {
                 let mut value = Vec::new();
                 while let Some(chunk) = cursor.next_until(&delimiter).await? {
-                    let room = MAX_FIELD_BYTES.saturating_sub(value.len());
-                    value.extend_from_slice(&chunk[..chunk.len().min(room)]);
+                    if value.len() + chunk.len() > MAX_FIELD_BYTES {
+                        return Err(FormError::PartTooLarge(format!(
+                            "Each form field must be at most {}MB",
+                            MAX_FIELD_BYTES / 1024 / 1024
+                        )));
+                    }
+                    value.extend_from_slice(&chunk);
                 }
                 add_field(&mut form.fields, name, Value::String(String::from_utf8_lossy(&value).into_owned()));
             }
@@ -386,7 +399,7 @@ async fn parse_parts(cursor: &mut StreamCursor, boundary: &str, form: &mut Parse
                 let file_name = js::utf16_truncate(base_name(filename), 255);
                 let name = name.to_string();
                 let content_type = header("content-type").map(str::to_string);
-                let (temp_file_path, size) = write_file_part(cursor, &delimiter, &mut form.temp_files).await?;
+                let (temp_file_path, size) = write_file_part(cursor, &delimiter, &mut form.temp_files, temp_dir).await?;
                 // An empty name with no bytes is a file input the user left blank.
                 if file_name.is_empty() && size == 0 {
                     continue;
@@ -432,10 +445,33 @@ pub struct UploadOutcome {
     pub temp_files: Vec<String>,
 }
 
+enum ParsedBody {
+    Ok(ParsedForm),
+    Rejected(Response),
+}
+
+async fn parse_multipart(body: Incoming, boundary: &str, temp_dir: &std::path::Path) -> anyhow::Result<ParsedBody> {
+    let mut cursor = StreamCursor { body, buffer: BytesMut::new(), ended: false, received: 0 };
+    let mut form = ParsedForm::default();
+    match parse_parts(&mut cursor, boundary, &mut form, temp_dir).await {
+        Ok(()) => Ok(ParsedBody::Ok(form)),
+        Err(error) => {
+            remove_temp_files(std::mem::take(&mut form.temp_files));
+            match error {
+                FormError::PartTooLarge(message) => {
+                    Ok(ParsedBody::Rejected(json(&json!({ "status": "failed", "message": message }), 413)))
+                }
+                FormError::Http(error) => Err(error.into()),
+                FormError::Io(error) => Err(error.into()),
+            }
+        }
+    }
+}
+
 /// Parses a multipart body onto `req.body` (fields) and `req.files` (file
 /// parts). A request that is not multipart, or has no body, is left
 /// untouched. Call it only behind authentication, so unauthenticated bytes
-/// never reach disk. A file over the size limit is answered 413; a malformed
+/// never reach disk. A file or field over its size limit is answered 413; a malformed
 /// body is an [`HttpError`] with 400.
 pub async fn parse_uploads(req: &mut HttpRequest) -> anyhow::Result<UploadOutcome> {
     let Some(boundary) = boundary_of(req.header("content-type")) else {
@@ -448,28 +484,12 @@ pub async fn parse_uploads(req: &mut HttpRequest) -> anyhow::Result<UploadOutcom
         return Ok(UploadOutcome::default());
     };
 
-    let mut cursor = StreamCursor { body, buffer: BytesMut::new(), ended: false, received: 0 };
-    let mut form = ParsedForm::default();
-    match parse_parts(&mut cursor, &boundary, &mut form).await {
-        Ok(()) => {}
-        Err(error) => {
-            remove_temp_files(std::mem::take(&mut form.temp_files));
-            return match error {
-                FormError::FileTooLarge => Ok(UploadOutcome {
-                    temp_files: Vec::new(),
-                    rejection: Some(json(
-                        &json!({
-                            "status": "failed",
-                            "message": format!("Each attachment must be smaller than {}MB", MAX_FILE_SIZE / 1024 / 1024),
-                        }),
-                        413,
-                    )),
-                }),
-                FormError::Http(error) => Err(error.into()),
-                FormError::Io(error) => Err(error.into()),
-            };
+    let form = match parse_multipart(body, &boundary, std::path::Path::new(TEMP_DIR)).await? {
+        ParsedBody::Ok(form) => form,
+        ParsedBody::Rejected(rejection) => {
+            return Ok(UploadOutcome { temp_files: Vec::new(), rejection: Some(rejection) });
         }
-    }
+    };
 
     let mut body = match std::mem::take(&mut req.body) {
         Value::Object(map) => map,
@@ -525,5 +545,128 @@ mod tests {
         add_field(&mut map, "a", json!("3"));
         add_field(&mut map, "__proto__", json!("x"));
         assert_eq!(Value::Object(map), json!({ "a": ["1", "2", "3"] }));
+    }
+
+    const TEST_BOUNDARY: &str = "----upload-test-boundary";
+
+    fn multipart_body(parts: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (headers, payload) in parts {
+            out.extend_from_slice(format!("--{TEST_BOUNDARY}\r\n{headers}\r\n\r\n").as_bytes());
+            out.extend_from_slice(payload);
+            out.extend_from_slice(b"\r\n");
+        }
+        out.extend_from_slice(format!("--{TEST_BOUNDARY}--\r\n").as_bytes());
+        out
+    }
+
+    async fn parse_wire(body: Vec<u8>, chunk_size: usize, temp_dir: &std::path::Path) -> anyhow::Result<ParsedBody> {
+        use hyper::service::service_fn;
+        use hyper_util::rt::TokioIo;
+
+        let head = format!(
+            "POST /api/mails/send HTTP/1.1\r\nHost: x\r\nContent-Type: multipart/form-data; boundary={TEST_BOUNDARY}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let dir = temp_dir.to_path_buf();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let tx = std::sync::Mutex::new(Some(tx));
+        let service = service_fn(move |request: hyper::Request<Incoming>| {
+            let dir = dir.clone();
+            let tx = tx.lock().unwrap().take();
+            async move {
+                let result = parse_multipart(request.into_body(), TEST_BOUNDARY, &dir).await;
+                if let Some(tx) = tx {
+                    let _ = tx.send(result);
+                }
+                Ok::<_, std::convert::Infallible>(hyper::Response::new(http_body_util::Empty::<Bytes>::new()))
+            }
+        });
+        let connection = tokio::spawn(hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(server), service));
+        let (mut read, mut write) = tokio::io::split(client);
+        let writer = tokio::spawn(async move {
+            write.write_all(head.as_bytes()).await.unwrap();
+            for chunk in body.chunks(chunk_size) {
+                if write.write_all(chunk).await.is_err() {
+                    break;
+                }
+            }
+            let mut sink = Vec::new();
+            let _ = tokio::io::AsyncReadExt::read_to_end(&mut read, &mut sink).await;
+        });
+        let result = match rx.await {
+            Ok(result) => result?,
+            Err(_) => {
+                let conn = connection.await;
+                panic!("service did not send result; connection={conn:?}");
+            }
+        };
+        let _ = connection.await;
+        let _ = writer.await;
+        Ok(result)
+    }
+
+    #[tokio::test]
+    async fn multibyte_field_over_1_mib_arrives_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        // Leading 3 bytes put every 64 KiB chunk boundary inside a 2-byte UTF-8 sequence.
+        let expected = format!("<p>{}</p>", "ü".repeat(1024 * 1024));
+        let body = multipart_body(&[(r#"Content-Disposition: form-data; name="html""#, expected.as_bytes())]);
+
+        let ParsedBody::Ok(form) = parse_wire(body, 64 * 1024, dir.path()).await.unwrap() else {
+            panic!("expected multibyte field under 10 MiB to be accepted");
+        };
+        assert_eq!(form.fields.get("html"), Some(&Value::String(expected)));
+    }
+
+    #[tokio::test]
+    async fn text_field_of_exact_max_bytes_is_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut expected = "a".repeat(MAX_FIELD_BYTES - 1);
+        expected.push('z');
+        assert_eq!(expected.len(), MAX_FIELD_BYTES);
+        let body = multipart_body(&[(r#"Content-Disposition: form-data; name="html""#, expected.as_bytes())]);
+
+        let ParsedBody::Ok(form) = parse_wire(body, 64 * 1024, dir.path()).await.unwrap() else {
+            panic!("expected exact MAX_FIELD_BYTES field to be accepted");
+        };
+        assert_eq!(form.fields.get("html"), Some(&Value::String(expected)));
+    }
+
+    #[tokio::test]
+    async fn text_field_over_max_bytes_is_refused_and_reclaims_sibling_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let oversized = vec![b'x'; MAX_FIELD_BYTES + 1];
+        let body = multipart_body(&[
+            (
+                "Content-Disposition: form-data; name=\"attachments\"; filename=\"sibling.txt\"\r\nContent-Type: text/plain",
+                b"hello sibling",
+            ),
+            (r#"Content-Disposition: form-data; name="html""#, &oversized),
+        ]);
+
+        let ParsedBody::Rejected(response) = parse_wire(body, 64 * 1024, dir.path()).await.unwrap() else {
+            panic!("expected field over MAX_FIELD_BYTES to be rejected");
+        };
+        assert_eq!(response.status, 413);
+        let super::super::respond::Body::Bytes(payload) = response.body else {
+            panic!("expected JSON bytes body");
+        };
+        assert_eq!(
+            serde_json::from_slice::<Value>(&payload).unwrap(),
+            json!({ "status": "failed", "message": "Each form field must be at most 10MB" })
+        );
+
+        // `remove_temp_files` deletes on a spawned task; wait briefly for it to finish.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(500);
+        loop {
+            let remaining: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+            if remaining.is_empty() {
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "sibling temp file was not reclaimed: {remaining:?}");
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
     }
 }
