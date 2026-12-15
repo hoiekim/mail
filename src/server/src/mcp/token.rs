@@ -123,6 +123,14 @@ pub struct Pending {
     /// that sign-in's callback finishes it.
     pub login_state: String,
     pub exp: i64,
+    /// The access the user picked (`scopes::Access::scope`). A consent
+    /// waiting since before sending existed carries none, and reads.
+    #[serde(default = "read_scope")]
+    pub scope: String,
+}
+
+fn read_scope() -> String {
+    super::scopes::READ.to_string()
 }
 
 /// The user signed in with their password, on the consent page or in the
@@ -226,6 +234,16 @@ pub fn random_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_consent_pending_since_before_sending_reads() {
+        let old = serde_json::json!({
+            "typ": "pending", "cid": "c", "client_name": "Claude", "redirect_uri": "https://claude.ai/cb",
+            "challenge": "x", "state": null, "redirect_given": true, "login_state": "s", "exp": 1,
+        });
+        let pending: Pending = serde_json::from_value(old).unwrap();
+        assert_eq!(pending.scope, "mail.read");
+    }
 
     fn grant(typ: &str, exp: i64) -> Grant {
         Grant {

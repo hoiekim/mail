@@ -13,7 +13,7 @@ use crate::http::upload::UploadedFile;
 use crate::domains::mailgun_domain_for;
 use crate::{env, js, logger};
 
-use super::send::{alarm_fallback, js_string, text_of_html, MailDataToSend};
+use super::send::{alarm_fallback, js_string, MailDataToSend};
 use super::smtp_delivery::{DirectDelivery, DirectDeliveryError};
 
 const DEFAULT_MAILGUN_URL: &str = "https://api.mailgun.net";
@@ -444,7 +444,7 @@ pub async fn send_mailgun_mail(
         return Ok(None);
     }
 
-    let text = text_of_html(&mail.html)?;
+    let text = mail.plain_text()?;
     let from_address = format!("{}@{domain}", js_string(&mail.sender));
     // Mail from a domain under the served zone goes out through the zone's own
     // Mailgun domain; any other domain through a Mailgun domain of its own name.

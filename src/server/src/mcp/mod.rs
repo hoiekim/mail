@@ -1,8 +1,10 @@
 //! An MCP server at `/mcp` through which any AI agent (Claude, ChatGPT, Cursor,
-//! any MCP client) reads and searches a user's mail, and the OAuth 2.1
-//! authorization server it signs in through.
+//! any MCP client) reads and searches a user's mail, and sends mail as them
+//! when they allow it, and the OAuth 2.1 authorization server it signs in
+//! through.
 //!
-//! The connector is read-only. Its tools are in [`tools`], the JSON-RPC
+//! A connection reads, unless the user picked sending on the consent page
+//! ([`scopes`]). Its tools are in [`tools`], the JSON-RPC
 //! endpoint in [`server`], and the sign-in in [`oauth`]: discovery
 //! (RFC 9728, RFC 8414), dynamic client registration (RFC 7591), the
 //! authorization-code grant with PKCE, and refresh. Every client id, code
@@ -17,6 +19,7 @@ pub mod config;
 pub mod grants;
 pub mod oauth;
 mod page;
+pub mod scopes;
 pub mod server;
 pub mod token;
 pub mod tools;

@@ -45,6 +45,10 @@ pub struct MailDataToSend {
     pub subject: Value,
     /// `""` when falsy.
     pub html: Value,
+    /// The plain-text part, when the sender wrote one: a mail written as
+    /// plain text (the MCP connector's `send_mail`) keeps its line breaks and
+    /// links. Absent, the text is read from `html`.
+    pub text: Option<String>,
     pub in_reply_to: Option<Value>,
     /// Message-IDs of the conversation, oldest first, for `References`.
     pub references: Option<Vec<String>>,
@@ -70,6 +74,7 @@ impl MailDataToSend {
             bcc: fields.get("bcc").cloned(),
             subject: or_default(fields.get("subject"), "No Subject"),
             html: or_default(fields.get("html"), ""),
+            text: None,
             in_reply_to: fields.get("inReplyTo").cloned(),
             references: None,
         }
@@ -85,6 +90,15 @@ impl MailDataToSend {
 
     pub fn bcc_list(&self) -> Option<&str> {
         self.bcc.as_ref().and_then(Value::as_str)
+    }
+
+    /// The plain-text part to send and store: the one written, else the text
+    /// of `html`.
+    pub fn plain_text(&self) -> anyhow::Result<String> {
+        match &self.text {
+            Some(text) => Ok(text.clone()),
+            None => text_of_html(&self.html),
+        }
     }
 
     /// The In-Reply-To to send and store: a non-empty string, else nothing.
@@ -710,7 +724,7 @@ async fn get_sent_mail(
     files: &[UploadedFile],
     owned: &[String],
 ) -> anyhow::Result<Mail> {
-    let text = text_of_html(&mail.html)?;
+    let text = mail.plain_text()?;
     // `send_mail` has already settled the domain to one the user owns.
     let user_domain = mail.sender_domain.as_ref().and_then(Value::as_str).unwrap_or_default().to_string();
     let from_email = format!("{}@{user_domain}", js_string(&mail.sender)).to_lowercase();
@@ -773,6 +787,15 @@ mod tests {
         let mail = MailDataToSend::from_json(json!({ "cc": null, "references": ["<x>"] }).as_object().unwrap());
         assert_eq!(mail.cc, Some(Value::Null));
         assert_eq!(mail.references, None);
+    }
+
+    #[test]
+    fn the_text_part_is_the_written_text_else_the_text_of_the_html() {
+        let mut mail = MailDataToSend::from_json(json!({ "html": "<p>Hi there</p>" }).as_object().unwrap());
+        assert_eq!(mail.text, None);
+        assert_eq!(mail.plain_text().unwrap(), "Hi there");
+        mail.text = Some("Hi\nthere https://a.example/b".into());
+        assert_eq!(mail.plain_text().unwrap(), "Hi\nthere https://a.example/b");
     }
 
     #[test]

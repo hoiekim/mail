@@ -1,7 +1,10 @@
-//! The consent page a user sees when a connector asks to read their mail.
+//! The consent page a user sees when a connector asks to read their mail, or
+//! to read it and send mail as them.
 //!
 //! Plain HTML with no script, so it works under the app's Content Security
 //! Policy. Every value written into it is escaped.
+
+use super::scopes::Access;
 
 /// What the page shows and what its form posts back.
 pub struct ConsentPage<'a> {
@@ -18,6 +21,10 @@ pub struct ConsentPage<'a> {
     /// form is filled in: single sign-on is on, and the browser is not
     /// signed in with a password.
     pub sso: bool,
+    /// The most the client asked for: sending is a choice only when it asked.
+    pub offered: Access,
+    /// The access picked when the page opens.
+    pub chosen: Access,
     /// Why the last attempt failed.
     pub error: Option<&'a str>,
 }
@@ -53,7 +60,12 @@ padding:8px;border:1px solid var(--divider);border-radius:6px;font-size:16px;bac
 .actions{display:flex;flex-direction:row-reverse;gap:8px;margin-top:20px}button{flex:1;padding:10px;\
 border-radius:6px;border:1px solid var(--divider);font-size:16px;cursor:pointer;background:var(--panel);\
 color:var(--text)}button[value=allow]{background:var(--blue);color:#fff;border-color:var(--blue)}\
-.muted{color:var(--textDim);font-size:14px}";
+.muted{color:var(--textDim);font-size:14px}fieldset{border:0;padding:0;margin:0}legend{padding:0;margin-bottom:4px}\
+label.choice{display:flex;gap:10px;align-items:flex-start;margin:0;padding:8px 0;font-size:16px;line-height:1.4;\
+cursor:pointer}input[type=radio]{margin:3px 0 0;width:18px;height:18px;flex:none;accent-color:var(--blue)}";
+
+/// What a connection that may read can do.
+const READS: &str = "list, search and read the mail of your accounts, including domains shared with you";
 
 fn document(title: &str, body: &str) -> String {
     format!(
@@ -64,13 +76,32 @@ fn document(title: &str, body: &str) -> String {
     )
 }
 
+/// One choice of access on the consent page.
+fn access_choice(value: &str, picked: bool, label: &str, detail: &str) -> String {
+    format!(
+        "<label class=\"choice\"><input type=\"radio\" name=\"access\" value=\"{}\"{}><span><strong>{}</strong>: \
+         {}</span></label>",
+        escape(value),
+        if picked { " checked" } else { "" },
+        escape(label),
+        escape(detail)
+    )
+}
+
 pub fn render_consent(page: &ConsentPage) -> String {
     let mut body = String::new();
-    body.push_str(&format!("<h1>Allow {} to read your mail?</h1>", escape(page.client_name)));
-    body.push_str(
-        "<p>It will be able to list, search and read the mail of your accounts, including domains shared \
-         with you. It cannot send, change or delete anything.</p>",
-    );
+    let offers_sending = page.offered.can_send();
+    if offers_sending {
+        body.push_str(&format!("<h1>Allow {} to read your mail and send mail?</h1>", escape(page.client_name)));
+        body.push_str(&format!(
+            "<p>It asks to {READS}, and to send mail as you. Choose what to allow.</p>"
+        ));
+    } else {
+        body.push_str(&format!("<h1>Allow {} to read your mail?</h1>", escape(page.client_name)));
+        body.push_str(&format!(
+            "<p>It will be able to {READS}. It cannot send, change or delete anything.</p>"
+        ));
+    }
     // Any app can register and call itself anything; where the access goes
     // is what the user can check.
     body.push_str(&format!(
@@ -88,6 +119,23 @@ pub fn render_consent(page: &ConsentPage) -> String {
             escape(name),
             escape(value)
         ));
+    }
+    if offers_sending {
+        body.push_str("<fieldset><legend>It can:</legend>");
+        body.push_str(&access_choice(
+            "read",
+            !page.chosen.can_send(),
+            "Read only",
+            "it cannot send, change or delete anything",
+        ));
+        body.push_str(&access_choice(
+            "send",
+            page.chosen.can_send(),
+            "Read and send",
+            "it can also send mail to anyone, from any address you send from. Mail does not ask you \
+             before each one goes out, and keeps a copy in Sent. It cannot change or delete anything",
+        ));
+        body.push_str("</fieldset>");
     }
     match page.signed_in_as {
         Some(username) => {
@@ -148,6 +196,8 @@ mod tests {
             signed_in_as: Some("a&b"),
             password_form: true,
             sso: false,
+            offered: Access::Read,
+            chosen: Access::Read,
             error: Some("<i>bad</i>"),
         });
         assert!(!html.contains("<script>"));
@@ -168,6 +218,8 @@ mod tests {
             signed_in_as: None,
             password_form: true,
             sso: false,
+            offered: Access::Read,
+            chosen: Access::Read,
             error: None,
         });
         let first_submit = html.find("type=\"submit\"").unwrap();
@@ -184,6 +236,8 @@ mod tests {
                 signed_in_as,
                 password_form,
                 sso,
+                offered: Access::Read,
+                chosen: Access::Read,
                 error: None,
             })
         };
@@ -202,6 +256,8 @@ mod tests {
                 signed_in_as,
                 password_form,
                 sso,
+                offered: Access::Read,
+                chosen: Access::Read,
                 error: None,
             })
         };
@@ -213,5 +269,46 @@ mod tests {
         assert!(page(None, true, true).contains("leave these empty to sign in with single sign-on"));
         assert!(!page(None, true, false).contains("single sign-on"));
         assert!(!page(Some("alice"), true, false).contains("single sign-on"));
+    }
+
+    fn page_offering(offered: Access, chosen: Access) -> String {
+        render_consent(&ConsentPage {
+            params: &[],
+            client_name: "Claude",
+            redirect_host: "claude.ai",
+            signed_in_as: Some("alice"),
+            password_form: true,
+            sso: false,
+            offered,
+            chosen,
+            error: None,
+        })
+    }
+
+    #[test]
+    fn reading_alone_is_offered_without_a_choice() {
+        let html = page_offering(Access::Read, Access::Read);
+        assert!(html.contains("<h1>Allow Claude to read your mail?</h1>"));
+        assert!(html.contains("It cannot send, change or delete anything."));
+        assert!(!html.contains("type=\"radio\""));
+        assert!(!html.contains("name=\"access\""));
+    }
+
+    #[test]
+    fn sending_is_a_choice_with_reading_picked_to_start() {
+        let html = page_offering(Access::ReadSend, Access::Read);
+        assert!(html.contains("<h1>Allow Claude to read your mail and send mail?</h1>"));
+        assert!(html.contains("name=\"access\" value=\"read\" checked>"));
+        assert!(html.contains("name=\"access\" value=\"send\">"));
+        assert!(html.contains("<strong>Read and send</strong>"));
+        // The choice is inside the form it posts with, before the buttons.
+        let form = html.find("<form").unwrap();
+        let choice = html.find("value=\"send\"").unwrap();
+        let buttons = html.find("class=\"actions\"").unwrap();
+        assert!(form < choice && choice < buttons);
+
+        let again = page_offering(Access::ReadSend, Access::ReadSend);
+        assert!(again.contains("name=\"access\" value=\"read\">"));
+        assert!(again.contains("name=\"access\" value=\"send\" checked>"));
     }
 }

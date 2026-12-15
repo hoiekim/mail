@@ -11,6 +11,7 @@ use serde_json::{json, Map, Value};
 use super::config::{base_url, is_allowed_redirect_uri, redirect_destination, resource};
 use super::grants::{check_grant_at, extend_grant, new_grant_id, store_grant, SessionsTable};
 use super::page::{render_consent, render_error, ConsentPage};
+use super::scopes::{self, Access};
 use super::token::{
     client_digest, is_valid_verifier, now, random_id, s256_challenge, Client, Code, Grant, Pending, Signer,
     ACCESS_LIFETIME, CODE_LIFETIME, MAX_TOKEN_LENGTH, REFRESH_LIFETIME, TYP_ACCESS, TYP_CLIENT, TYP_CODE,
@@ -29,9 +30,6 @@ use crate::postgres::repositories::users::find_user_model_by_id;
 use crate::users::{get_user, UserQuery};
 use crate::verify_password::verify_password;
 use crate::{js, logger};
-
-/// The one scope: reading mail.
-pub const SCOPE: &str = "mail.read";
 
 const NAME: &str = "Mail";
 const DEFAULT_CLIENT_NAME: &str = "An MCP client";
@@ -74,7 +72,7 @@ pub fn protected_resource_metadata() -> Response {
         &json!({
             "resource": resource(),
             "authorization_servers": [base],
-            "scopes_supported": [SCOPE],
+            "scopes_supported": scopes::SUPPORTED,
             "bearer_methods_supported": ["header"],
             "resource_name": NAME,
         }),
@@ -91,7 +89,7 @@ pub fn authorization_server_metadata() -> Response {
             "authorization_endpoint": format!("{base}/oauth/authorize"),
             "token_endpoint": format!("{base}/oauth/token"),
             "registration_endpoint": format!("{base}/oauth/register"),
-            "scopes_supported": [SCOPE],
+            "scopes_supported": scopes::SUPPORTED,
             "response_types_supported": ["code"],
             "response_modes_supported": ["query"],
             "grant_types_supported": ["authorization_code", "refresh_token"],
@@ -181,7 +179,7 @@ pub fn register(req: &HttpRequest) -> Response {
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],
         "token_endpoint_auth_method": auth,
-        "scope": SCOPE,
+        "scope": scopes::supported_text(),
     });
     if auth != AUTH_METHOD_NONE {
         answer["client_secret"] = Value::String(signer.client_secret(&client_id));
@@ -200,6 +198,8 @@ struct AuthorizeRequest {
     code_challenge: String,
     /// The request named its redirect URI, rather than leaving the client's only one.
     redirect_given: bool,
+    /// The most the request asked for: what the consent page offers.
+    offered: Access,
 }
 
 /// Why an authorization request is refused.
@@ -258,18 +258,16 @@ fn parse_authorize(get: &dyn Fn(&str) -> Option<String>, signer: &Signer) -> Res
     if get("code_challenge_method").as_deref() != Some("S256") || !is_valid_verifier(&challenge) {
         return refuse("invalid_request", "PKCE with the S256 method is required.");
     }
-    if let Some(scope) = get("scope") {
-        if !scope.split(' ').all(|requested| requested.is_empty() || requested == SCOPE) {
-            return refuse("invalid_scope", "The only scope is mail.read.");
-        }
-    }
+    let Some(offered) = scopes::requested(get("scope").as_deref()) else {
+        return refuse("invalid_scope", "The scopes are mail.read and mail.send.");
+    };
     if let Some(requested) = get("resource").filter(|resource| !resource.is_empty()) {
         let ours = resource();
         if without_trailing_slash(&requested) != ours && without_trailing_slash(&requested) != base_url() {
             return refuse("invalid_target", "This server issues tokens for its own MCP endpoint only.");
         }
     }
-    Ok(AuthorizeRequest { client_id, client, redirect_uri, state, code_challenge: challenge, redirect_given })
+    Ok(AuthorizeRequest { client_id, client, redirect_uri, state, code_challenge: challenge, redirect_given, offered })
 }
 
 /// `redirect_uri` with `pairs` added to its query.
@@ -354,10 +352,13 @@ async fn provider_sign_in_url() -> Option<String> {
     sso.client.authorization_endpoint().await.ok()
 }
 
+/// The consent page, with `chosen` picked among the access it offers: reading
+/// at first, and after a failed attempt what that attempt picked.
 async fn consent_response(
     req: &HttpRequest,
     request: &AuthorizeRequest,
     params: &[(&str, String)],
+    chosen: Access,
     error: Option<&str>,
     status: u16,
 ) -> Response {
@@ -380,6 +381,8 @@ async fn consent_response(
         signed_in_as: signed_in_as.as_deref(),
         password_form: is_local_login_allowed(),
         sso: sso_on,
+        offered: request.offered,
+        chosen,
         error,
     };
     // Allowing with single sign-on goes through the provider's sign-in page.
@@ -408,7 +411,7 @@ pub async fn authorize_page(req: &mut HttpRequest) -> anyhow::Result<Response> {
         Err(refusal) => return Ok(refusal_response(refusal)),
     };
     let params = carried_params(&get);
-    Ok(consent_response(req, &request, &params, None, 200).await)
+    Ok(consent_response(req, &request, &params, Access::Read, None, 200).await)
 }
 
 fn is_form(req: &HttpRequest) -> bool {
@@ -504,6 +507,9 @@ pub async fn authorize_decision(req: &mut HttpRequest) -> anyhow::Result<Respons
         }
         _ => return Ok(html(render_error("The form was not answered."), 400, None)),
     }
+    let Some(chosen) = chosen_access(&form, request.offered) else {
+        return Ok(html(render_error("The form picked access the request did not ask for."), 400, None));
+    };
 
     let username = get("username").filter(|value| !js::trim(value).is_empty());
     let password = get("password").filter(|value| !value.is_empty());
@@ -515,21 +521,23 @@ pub async fn authorize_decision(req: &mut HttpRequest) -> anyhow::Result<Respons
             match sign_in_with_password(req, &username, &password).await? {
                 PasswordSignIn::User(user) => user,
                 PasswordSignIn::Refused(message) => {
-                    return Ok(consent_response(req, &request, &params, Some(message), 401).await)
+                    return Ok(consent_response(req, &request, &params, chosen, Some(message), 401).await)
                 }
                 PasswordSignIn::Limited => {
                     let message = "Too many sign-in attempts. Try again later.";
-                    return Ok(consent_response(req, &request, &params, Some(message), 429).await);
+                    return Ok(consent_response(req, &request, &params, chosen, Some(message), 429).await);
                 }
             }
         }
         (Some(_), None) | (None, Some(_)) if is_local_login_allowed() => {
             let message = "Enter both your username and password.";
-            return Ok(consent_response(req, &request, &params, Some(message), 401).await);
+            return Ok(consent_response(req, &request, &params, chosen, Some(message), 401).await);
         }
         // A sign-in at the provider made for this grant alone, whether or not
         // this browser is signed in.
-        _ if crate::sso::get_sso().is_some() => return start_sso_consent(req, &signer, &request, &params).await,
+        _ if crate::sso::get_sso().is_some() => {
+            return start_sso_consent(req, &signer, &request, &params, chosen).await
+        }
         // A browser session started with a password.
         _ => match req.session.user.clone().filter(|_| req.session.auth.is_none()) {
             Some(user) => user,
@@ -539,7 +547,7 @@ pub async fn authorize_decision(req: &mut HttpRequest) -> anyhow::Result<Respons
                 } else {
                     "Sign in to continue."
                 };
-                return Ok(consent_response(req, &request, &params, Some(message), 401).await);
+                return Ok(consent_response(req, &request, &params, chosen, Some(message), 401).await);
             }
         },
     };
@@ -551,7 +559,7 @@ pub async fn authorize_decision(req: &mut HttpRequest) -> anyhow::Result<Respons
         cid: client_digest(&request.client_id),
         redirect_uri: request.redirect_uri.clone(),
         challenge: request.code_challenge.clone(),
-        scope: SCOPE.into(),
+        scope: chosen.scope(),
         exp: now() + CODE_LIFETIME,
         jti: random_id(),
         auth_time: now(),
@@ -559,8 +567,25 @@ pub async fn authorize_decision(req: &mut HttpRequest) -> anyhow::Result<Respons
         gid: None,
         redirect_given: request.redirect_given,
     });
-    logger::info("MCP connector authorized", json!({ "user_id": user.id, "client": request.client.name, "via": VIA_PASSWORD }));
+    logger::info(
+        "MCP connector authorized",
+        json!({ "user_id": user.id, "client": request.client.name, "via": VIA_PASSWORD, "scope": chosen.scope() }),
+    );
     Ok(redirect_to(&code_redirect(&request.redirect_uri, &code, request.state.as_deref())))
+}
+
+/// The access the consent form picked: reading when it picked nothing;
+/// `None` when it picked something the request did not offer, something
+/// unknown, or answered twice.
+fn chosen_access(form: &Query, offered: Access) -> Option<Access> {
+    match form.get("access") {
+        None => Some(Access::Read),
+        Some(value) => match value.as_str() {
+            Some("read") => Some(Access::Read),
+            Some("send") if offered.can_send() => Some(Access::ReadSend),
+            _ => None,
+        },
+    }
 }
 
 /// Where the browser goes back to the client with a code.
@@ -585,9 +610,10 @@ async fn start_sso_consent(
     signer: &Signer,
     request: &AuthorizeRequest,
     params: &[(&str, String)],
+    chosen: Access,
 ) -> anyhow::Result<Response> {
     let Some(sso) = crate::sso::get_sso() else {
-        return Ok(consent_response(req, request, params, Some("Sign in to continue."), 401).await);
+        return Ok(consent_response(req, request, params, chosen, Some("Sign in to continue."), 401).await);
     };
     // A fresh sign-in, never a silent one, so the provider's page confirms the
     // account the connection is for.
@@ -601,7 +627,7 @@ async fn start_sso_consent(
             } else {
                 "Single sign-on failed. Try again later."
             };
-            return Ok(consent_response(req, request, params, Some(message), 503).await);
+            return Ok(consent_response(req, request, params, chosen, Some(message), 503).await);
         }
     };
     let login_state = url::Url::parse(&started.redirect_url)
@@ -618,6 +644,7 @@ async fn start_sso_consent(
         redirect_given: request.redirect_given,
         login_state,
         exp: now() + CODE_LIFETIME,
+        scope: chosen.scope(),
     });
     if pending.len() > MAX_CONSENT_COOKIE_VALUE {
         return Ok(refusal_response(Refusal::Redirect {
@@ -727,7 +754,7 @@ pub async fn finish_sso_consent(req: &HttpRequest, done: &CompletedSignIn) -> an
         cid: pending.cid.clone(),
         redirect_uri: pending.redirect_uri.clone(),
         challenge: pending.challenge.clone(),
-        scope: SCOPE.into(),
+        scope: scopes::granted(&pending.scope).scope(),
         exp: consented + CODE_LIFETIME,
         jti: random_id(),
         auth_time: consented,
@@ -737,7 +764,7 @@ pub async fn finish_sso_consent(req: &HttpRequest, done: &CompletedSignIn) -> an
     });
     logger::info(
         "MCP connector authorized",
-        json!({ "user_id": done.user.id, "client": pending.client_name, "via": VIA_SSO }),
+        json!({ "user_id": done.user.id, "client": pending.client_name, "via": VIA_SSO, "scope": pending.scope }),
     );
     Ok(redirect(&code_redirect(&pending.redirect_uri, &code, pending.state.as_deref()), &clear))
 }
@@ -839,6 +866,8 @@ struct Consent<'a> {
     auth_time: i64,
     via: &'a str,
     gid: Option<&'a str>,
+    /// What the user allowed. Copied, never widened, on every refresh.
+    access: Access,
 }
 
 /// When the grant started by a consent at `auth_time` ends, refreshes
@@ -858,7 +887,7 @@ fn issue_tokens(signer: &Signer, consent: &Consent) -> Response {
         pv: consent.pv,
         cid: consent.cid.into(),
         aud: resource(),
-        scope: SCOPE.into(),
+        scope: consent.access.scope(),
         exp,
         auth_time: consent.auth_time,
         via: consent.via.into(),
@@ -870,7 +899,7 @@ fn issue_tokens(signer: &Signer, consent: &Consent) -> Response {
             "token_type": "Bearer",
             "expires_in": access_exp - now,
             "refresh_token": signer.seal(&grant(TYP_REFRESH, end)),
-            "scope": SCOPE,
+            "scope": consent.access.scope(),
         }),
         200,
     )
@@ -945,6 +974,7 @@ pub async fn token(req: &mut HttpRequest) -> anyhow::Result<Response> {
                 auth_time: code.auth_time,
                 via: &code.via,
                 gid: code.gid.as_deref(),
+                access: scopes::granted(&code.scope),
             };
             Ok(issue_tokens(&signer, &consent))
         }
@@ -966,6 +996,7 @@ pub async fn token(req: &mut HttpRequest) -> anyhow::Result<Response> {
                 auth_time: refresh.auth_time,
                 via: &refresh.via,
                 gid: refresh.gid.as_deref(),
+                access: scopes::granted(&refresh.scope),
             };
             Ok(issue_tokens(&signer, &consent))
         }
@@ -980,7 +1011,8 @@ pub enum Bearer {
     Missing,
     /// A token that is not one of ours, has expired, or whose grant was revoked.
     Invalid,
-    User(SignedUser),
+    /// The account the grant is for, and what the user allowed it.
+    User(SignedUser, Access),
 }
 
 /// Checks the access token an MCP request carries.
@@ -999,7 +1031,7 @@ pub async fn authenticate(req: &HttpRequest) -> anyhow::Result<Bearer> {
         return Ok(Bearer::Invalid);
     }
     Ok(match current_user(&grant.sub, grant.pv, &grant.via, grant.gid.as_deref()).await? {
-        Some(user) => Bearer::User(user),
+        Some(user) => Bearer::User(user, scopes::granted(&grant.scope)),
         None => Bearer::Invalid,
     })
 }
@@ -1007,8 +1039,9 @@ pub async fn authenticate(req: &HttpRequest) -> anyhow::Result<Bearer> {
 /// The `WWW-Authenticate` challenge that sends a client to discovery.
 pub fn bearer_challenge(invalid: bool) -> String {
     let mut challenge = format!(
-        "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource\", scope=\"{SCOPE}\"",
-        base_url()
+        "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource\", scope=\"{}\"",
+        base_url(),
+        scopes::supported_text()
     );
     if invalid {
         challenge.push_str(", error=\"invalid_token\"");
@@ -1043,7 +1076,7 @@ mod tests {
             ("state", "xyz".to_string()),
             ("code_challenge", CHALLENGE.to_string()),
             ("code_challenge_method", "S256".to_string()),
-            ("scope", SCOPE.to_string()),
+            ("scope", scopes::READ.to_string()),
         ])
     }
 
@@ -1104,11 +1137,43 @@ mod tests {
         token.insert("response_type", "token".into());
         assert_eq!(redirect_error(parse(&token, &signer)), "unsupported_response_type");
         let mut scope = params(&signer);
-        scope.insert("scope", "mail.read mail.send".into());
+        scope.insert("scope", "mail.read mail.delete".into());
         assert_eq!(redirect_error(parse(&scope, &signer)), "invalid_scope");
         let mut resource = params(&signer);
         resource.insert("resource", "https://elsewhere.example/mcp".into());
         assert_eq!(redirect_error(parse(&resource, &signer)), "invalid_target");
+    }
+
+    #[test]
+    fn a_request_offers_sending_only_when_it_asks_for_it() {
+        let signer = Signer::from_secret(SECRET);
+        assert_eq!(parse(&params(&signer), &signer).unwrap().offered, Access::Read);
+        let mut none = params(&signer);
+        none.remove("scope");
+        assert_eq!(parse(&none, &signer).unwrap().offered, Access::Read);
+        let mut both = params(&signer);
+        both.insert("scope", "mail.read mail.send".into());
+        assert_eq!(parse(&both, &signer).unwrap().offered, Access::ReadSend);
+    }
+
+    #[test]
+    fn the_form_picks_reading_unless_it_picks_offered_sending() {
+        let picked = |body: &str, offered| chosen_access(&Query::parse(body), offered);
+        assert_eq!(picked("decision=allow", Access::ReadSend), Some(Access::Read));
+        assert_eq!(picked("access=read", Access::ReadSend), Some(Access::Read));
+        assert_eq!(picked("access=send", Access::ReadSend), Some(Access::ReadSend));
+        assert_eq!(picked("access=read", Access::Read), Some(Access::Read));
+        // Sending the request did not ask for, something unknown, or two answers.
+        assert_eq!(picked("access=send", Access::Read), None);
+        assert_eq!(picked("access=write", Access::ReadSend), None);
+        assert_eq!(picked("access=", Access::ReadSend), None);
+        assert_eq!(picked("access=read&access=send", Access::ReadSend), None);
+    }
+
+    #[test]
+    fn the_challenge_names_every_scope() {
+        assert!(bearer_challenge(false).ends_with("scope=\"mail.read mail.send\""));
+        assert!(bearer_challenge(true).ends_with("scope=\"mail.read mail.send\", error=\"invalid_token\""));
     }
 
     #[test]
@@ -1155,7 +1220,7 @@ mod tests {
             cid: "c".into(),
             redirect_uri: CALLBACK.into(),
             challenge: CHALLENGE.into(),
-            scope: SCOPE.into(),
+            scope: scopes::READ.into(),
             exp: now() + 60,
             jti: random_id(),
             auth_time: now(),

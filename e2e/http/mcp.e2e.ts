@@ -18,7 +18,8 @@ import { newMailbox, type Mailbox } from "./mails-helpers";
 
 /**
  * The MCP server for AI agents (src/server/src/mcp): discovery, client registration,
- * the consent page, the token endpoint, and the read-only MCP tools, driven
+ * the consent page, the token endpoint, and the MCP tools (reading, and
+ * sending when the user allows it), driven
  * the way an agent such as Claude drives them.
  */
 
@@ -56,14 +57,14 @@ const register = async (client: ApiClient, metadata: Record<string, unknown> = {
   return body as Record<string, any>;
 };
 
-const authorizeParams = (clientId: string, challenge: string, state = "state-1") => ({
+const authorizeParams = (clientId: string, challenge: string, state = "state-1", scope = "mail.read") => ({
   response_type: "code",
   client_id: clientId,
   redirect_uri: CALLBACK,
   state,
   code_challenge: challenge,
   code_challenge_method: "S256",
-  scope: "mail.read",
+  scope,
   resource: `${BASE}/mcp`,
 });
 
@@ -79,12 +80,16 @@ const codeOf = (location: string) => new URL(location).searchParams.get("code")!
 const redeem = (client: ApiClient, fields: Record<string, string>) =>
   client.request("POST", "/oauth/token", { body: form(fields), headers: FORM });
 
-/** Registers, consents as `box`'s signed-in user and redeems the code: the tokens. */
-const connect = async (box: Mailbox) => {
+/**
+ * Registers, consents as `box`'s signed-in user and redeems the code: the
+ * tokens. `scope` is what the client asks for, and `extra` what the consent
+ * form posts besides (`access`, the access picked).
+ */
+const connect = async (box: Mailbox, scope = "mail.read", extra: Record<string, string> = {}) => {
   const registration = await register(box.client);
   const { verifier, challenge } = pkce();
-  const params = authorizeParams(registration.client_id, challenge);
-  const consent = await decide(box.client, params);
+  const params = authorizeParams(registration.client_id, challenge, "state-1", scope);
+  const consent = await decide(box.client, params, extra);
   expect(consent.status).toBe(302);
   const { status, body } = await redeem(box.client, {
     grant_type: "authorization_code",
@@ -94,8 +99,13 @@ const connect = async (box: Mailbox) => {
     code_verifier: verifier,
   });
   expect(status).toBe(200);
-  const tokens = body as { access_token: string; refresh_token: string };
-  return { clientId: registration.client_id as string, access_token: tokens.access_token, refresh_token: tokens.refresh_token };
+  const tokens = body as { access_token: string; refresh_token: string; scope: string };
+  return {
+    clientId: registration.client_id as string,
+    access_token: tokens.access_token,
+    refresh_token: tokens.refresh_token,
+    scope: tokens.scope,
+  };
 };
 
 let rpcId = 0;
@@ -119,7 +129,7 @@ describe("discovery", () => {
     expect(body).toEqual({
       resource: `${BASE}/mcp`,
       authorization_servers: [BASE],
-      scopes_supported: ["mail.read"],
+      scopes_supported: ["mail.read", "mail.send"],
       bearer_methods_supported: ["header"],
       resource_name: "Mail",
     });
@@ -135,7 +145,7 @@ describe("discovery", () => {
       authorization_endpoint: `${BASE}/oauth/authorize`,
       token_endpoint: `${BASE}/oauth/token`,
       registration_endpoint: `${BASE}/oauth/register`,
-      scopes_supported: ["mail.read"],
+      scopes_supported: ["mail.read", "mail.send"],
       response_types_supported: ["code"],
       response_modes_supported: ["query"],
       grant_types_supported: ["authorization_code", "refresh_token"],
@@ -149,7 +159,7 @@ describe("discovery", () => {
     const { status, headers, body } = await rpc(server.client(), null, "initialize", { protocolVersion: "2025-06-18" });
     expect(status).toBe(401);
     expect(headers.get("www-authenticate")).toBe(
-      `Bearer resource_metadata="${BASE}/.well-known/oauth-protected-resource", scope="mail.read"`
+      `Bearer resource_metadata="${BASE}/.well-known/oauth-protected-resource", scope="mail.read mail.send"`
     );
     expect(body).toEqual({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Authorization required." } });
   });
@@ -178,7 +188,7 @@ describe("registration", () => {
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
       token_endpoint_auth_method: "none",
-      scope: "mail.read",
+      scope: "mail.read mail.send",
     });
   });
 
@@ -192,7 +202,7 @@ describe("registration", () => {
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
       token_endpoint_auth_method: "client_secret_post",
-      scope: "mail.read",
+      scope: "mail.read mail.send",
       client_secret: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
       client_secret_expires_at: 0,
     });
@@ -1063,5 +1073,174 @@ describe("a grant made through single sign-on", () => {
     expect(back.text).toContain("The connection request has expired.");
     expect(back.headers.get("location")).toBeNull();
     expect(await rows()).toEqual([]);
+  });
+});
+
+describe("sending", () => {
+  beforeEach(() => {
+    server.mailgun.reset();
+  });
+
+  const SEND = "mail.read mail.send";
+  const toolNames = async (token: string) => {
+    const { body } = await rpc(server.client(), token, "tools/list");
+    return (body.result.tools as { name: string }[]).map((tool) => tool.name);
+  };
+
+  test("a client asking to send is offered the choice, with reading picked to start", async () => {
+    const client = server.client();
+    const registration = await register(client);
+    const asksToSend = await client.get(`/oauth/authorize?${form(authorizeParams(registration.client_id, pkce().challenge, "s", SEND))}`);
+    expect(asksToSend.status).toBe(200);
+    expect(asksToSend.text).toContain("Allow Claude to read your mail and send mail?");
+    expect(asksToSend.text).toContain('<input type="radio" name="access" value="read" checked>');
+    expect(asksToSend.text).toContain('<input type="radio" name="access" value="send">');
+
+    const asksToRead = await client.get(`/oauth/authorize?${form(authorizeParams(registration.client_id, pkce().challenge))}`);
+    expect(asksToRead.status).toBe(200);
+    expect(asksToRead.text).toContain("Allow Claude to read your mail?");
+    expect(asksToRead.text).not.toContain('name="access"');
+  });
+
+  test("allowing reading alone gives a connection that cannot send, though the client asked", async () => {
+    const box = await newMailbox(server);
+    const tokens = await connect(box, SEND, { access: "read" });
+    expect(tokens.scope).toBe("mail.read");
+    expect(await toolNames(tokens.access_token)).not.toContain("send_mail");
+
+    const refused = await callTool(server.client(), tokens.access_token, "send_mail", {
+      from: box.address(),
+      to: "friend@remote.example",
+      subject: "Hello",
+      text: "Hi",
+    });
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0]!.text).toContain("This connection may only read mail");
+    expect(server.mailgun.requests).toHaveLength(0);
+    expect(await server.db.count("mails", { user_id: box.id })).toBe(0);
+  });
+
+  test("a form that picks sending the request did not ask for is refused, and gives no code", async () => {
+    const box = await newMailbox(server);
+    const registration = await register(box.client);
+    const params = authorizeParams(registration.client_id, pkce().challenge);
+    for (const access of ["send", "write"]) {
+      const answer = await decide(box.client, params, { access });
+      expect({ access, status: answer.status, location: answer.headers.get("location") }).toEqual({ access, status: 400, location: null });
+      expect(answer.text).toContain("The form picked access the request did not ask for.");
+    }
+    const twice = await box.client.request("POST", "/oauth/authorize", {
+      body: `${form({ ...authorizeParams(registration.client_id, pkce().challenge, "s", SEND), decision: "allow" })}&access=read&access=send`,
+      headers: { ...FORM, "Sec-Fetch-Site": "same-origin" },
+    });
+    expect(twice.status).toBe(400);
+  });
+
+  test("allowing sending: send_mail sends through Mailgun from the user's address, and keeps a copy in Sent", async () => {
+    const box = await newMailbox(server);
+    const tokens = await connect(box, SEND, { access: "send" });
+    expect(tokens.scope).toBe(SEND);
+    expect(await toolNames(tokens.access_token)).toEqual([
+      "search_mail",
+      "list_mail",
+      "read_mail",
+      "get_thread",
+      "list_accounts",
+      "send_mail",
+    ]);
+
+    const sent = await callTool(server.client(), tokens.access_token, "send_mail", {
+      from: box.address(),
+      from_name: "Al Box",
+      to: ["friend@remote.example", "other@remote.example"],
+      cc: "copy@remote.example",
+      subject: "Lunch on Friday",
+      text: "Are you free?\nSay 12:30.",
+    });
+    expect(sent.isError).toBe(false);
+    expect(sent.structuredContent).toEqual({
+      sent: true,
+      from: box.address(),
+      to: "friend@remote.example, other@remote.example",
+      cc: "copy@remote.example",
+      subject: "Lunch on Friday",
+    });
+
+    expect(server.mailgun.requests).toHaveLength(1);
+    const [request] = server.mailgun.requests;
+    expect(request!.path).toBe("/v3/mail.test/messages");
+    expect(request!.fields.from).toEqual([`Al Box <${box.address()}>`]);
+    expect(request!.fields.to).toEqual(["friend@remote.example", "other@remote.example"]);
+    expect(request!.fields.cc).toEqual(["copy@remote.example"]);
+    expect(request!.fields.subject).toEqual(["Lunch on Friday"]);
+    expect(request!.fields.html).toEqual(['<div style="white-space: pre-wrap">Are you free?\nSay 12:30.</div>']);
+    // The text part is what the agent wrote: its line break stays.
+    expect(request!.fields.text).toEqual(["Are you free?\nSay 12:30."]);
+
+    const copy = await server.db.one<Record<string, any>>("mails", { user_id: box.id, sent: true });
+    expect(copy).toMatchObject({ subject: "Lunch on Friday", sent: true, text: "Are you free?\nSay 12:30." });
+
+    // A refresh keeps what the user allowed: it neither drops sending nor widens reading.
+    const refreshed = await redeem(box.client, {
+      grant_type: "refresh_token",
+      refresh_token: tokens.refresh_token,
+      client_id: tokens.clientId,
+    });
+    expect(refreshed.body.scope).toBe(SEND);
+    expect(await toolNames(refreshed.body.access_token)).toContain("send_mail");
+  });
+
+  test("a reply goes out in the answered mail's conversation", async () => {
+    const box = await newMailbox(server);
+    const answered = await box.mail({
+      subject: "Lunch?",
+      text: "Friday?",
+      message_id: "<question@remote.example>",
+    });
+    const { access_token: token } = await connect(box, SEND, { access: "send" });
+    const sent = await callTool(server.client(), token, "send_mail", {
+      from: box.address(),
+      to: "sender@remote.example",
+      subject: "Re: Lunch?",
+      text: "Yes.",
+      in_reply_to: answered.mail_id,
+    });
+    expect(sent.isError).toBe(false);
+    expect(sent.structuredContent.in_reply_to).toBe(answered.mail_id);
+    const [request] = server.mailgun.requests;
+    expect(request!.fields["h:In-Reply-To"]).toEqual(["<question@remote.example>"]);
+    expect(request!.fields["h:References"]).toEqual(["<question@remote.example>"]);
+
+    const unknown = await callTool(server.client(), token, "send_mail", {
+      from: box.address(),
+      to: "sender@remote.example",
+      subject: "Re: Lunch?",
+      text: "Yes.",
+      in_reply_to: crypto.randomUUID(),
+    });
+    expect(unknown).toEqual({ content: [{ type: "text", text: "No mail has the id in_reply_to names." }], isError: true });
+    expect(server.mailgun.requests).toHaveLength(1);
+  });
+
+  test("nothing goes out from a domain the user does not own, or to an address that is not one", async () => {
+    const box = await newMailbox(server);
+    const other = await newMailbox(server);
+    const { access_token: token } = await connect(box, SEND, { access: "send" });
+    const send = (args: Record<string, unknown>) =>
+      callTool(server.client(), token, "send_mail", { to: "friend@remote.example", subject: "Hi", text: "Hi", ...args });
+
+    expect(await send({ from: other.address() })).toEqual({
+      content: [{ type: "text", text: `You can't send from ${other.domain}.` }],
+      isError: true,
+    });
+    expect((await send({ from: box.address(), to: "not an address" })).content[0]!.text).toBe(
+      "Invalid recipient address: not an address",
+    );
+    expect((await send({ from: `two words@${box.domain}` })).content[0]!.text).toBe("Invalid sender format");
+    expect((await send({ from: box.address(), from_name: "A\r\nBcc: x@y.example" })).content[0]!.text).toBe(
+      "Invalid sender name",
+    );
+    expect(server.mailgun.requests).toHaveLength(0);
+    expect(await server.db.count("mails", { user_id: box.id })).toBe(0);
   });
 });

@@ -187,6 +187,7 @@ pub(crate) fn outgoing_mail(
         cc: list(cc),
         bcc: list(bcc),
         html: Value::String(html),
+        text: None,
         sender_full_name: Value::String(sender_full_name),
         sender: Value::String(sender),
         sender_domain: Some(Value::String(domain)),

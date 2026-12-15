@@ -754,8 +754,8 @@ mailbox, which its owner cannot read until they can sign in again).
 
 Mail is an MCP server, so any agent that speaks the Model Context Protocol
 (Claude, ChatGPT, Cursor, VS Code, Claude Code, and others) can read and search
-your mail. Nothing needs turning on: the server answers at `/mcp`, and agents
-register themselves.
+your mail, and send mail when you allow it. Nothing needs turning on: the
+server answers at `/mcp`, and agents register themselves.
 
 Give the agent `https://<APP_HOSTNAME>/mcp` (for example
 `https://mail.example.com/mcp`) as a remote MCP server: in Claude, **Settings →
@@ -770,12 +770,24 @@ account the connection is for. Otherwise, enter your username and password and
 press **Allow**, or leave them empty to connect the account this browser is
 signed in to Mail as.
 
-The connector reads only. Its tools search mail, list a folder's messages
-(all accounts, or one address), read a message's text and the names of its
-attachments, follow its conversation, and list the accounts with their counts.
-It sees what you see in the web app, domains shared with you included. It
-cannot send, delete, move or flag anything, and reading a message through it
-leaves the message unread.
+The connector reads, and sends only if you allow it. Its reading tools search
+mail, list a folder's messages (all accounts, or one address), read a
+message's text and the names of its attachments, follow its conversation, and
+list the accounts with their counts. They see what you see in the web app,
+domains shared with you included, and reading a message through them leaves
+the message unread. The connector cannot delete, move or flag anything.
+
+Sending is a choice on the consent page. An agent that asks to send (the
+`mail.send` scope) gets a choice there between **Read only**, picked to
+start, and **Read and send**; an agent that asks only to read
+(`mail.read`) gets no choice. With **Read and send** the agent gets one more
+tool, `send_mail`, which sends a plain-text mail as you, from an address on a
+domain you own, to anyone, and keeps a copy in Sent, as the web app's
+**Send** does. Mail does not ask you before each mail goes out. A reply names
+the mail it answers, and goes out in that conversation. A connection allowed
+to read only is never offered `send_mail`, and a call to it is refused. To
+change what a connection may do, remove the connector in the agent, add it
+again and pick on the consent page.
 
 How it signs in:
 

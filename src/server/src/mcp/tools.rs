@@ -1,10 +1,13 @@
-//! The connector's tools. All of them read: none marks, moves, sends or
-//! deletes anything, and reading a mail here leaves it unread. Each reads
-//! through the same functions, and so the same access rules, as the web
-//! app's routes.
+//! The connector's tools. All but `send_mail` read: none marks, moves or
+//! deletes anything, and reading a mail here leaves it unread. `send_mail`
+//! is offered, and runs, only for a connection the user allowed to send
+//! ([`Access::ReadSend`]). Each goes through the same functions, and so the
+//! same access rules, as the web app's routes: a mail is sent as the app's
+//! send route sends it, from a domain the user owns, and kept in Sent.
 
 use serde_json::{json, Map, Value};
 
+use super::scopes::Access;
 use crate::domains::{own_address_domains, AddressOnDomains};
 use crate::http::routes::mails::headers::unified_addresses;
 use crate::http::routes::mails::list_page::{decode_list_cursor, encode_list_cursor};
@@ -16,10 +19,12 @@ use crate::mails::headers::{
 };
 use crate::mails::plain_text::{html_to_plain_text, PlainTextOptions};
 use crate::mails::search::search_mail;
+use crate::mails::send::{send_mail, MailDataToSend, SendMailError, SendMailOptions};
+use crate::mails::text_to_html::plain_text_to_html;
 use crate::mails::thread::{get_thread, own_addresses_of};
 use crate::models::SignedUser;
 use crate::postgres::repositories::mails::domain_scope::find_viewable_mail;
-use crate::postgres::repositories::mails::get_mail_by_id;
+use crate::postgres::repositories::mails::{get_mail_by_id, MailModel};
 use crate::postgres::repositories::mails::http::get_mail_headers_by_ids;
 use crate::util::is_uuid;
 
@@ -32,8 +37,55 @@ fn read_only() -> Value {
     json!({ "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false })
 }
 
-/// What `tools/list` answers.
-pub fn definitions() -> Value {
+/// The tool a connection allowed to send is offered besides the ones that read.
+pub const SEND_MAIL: &str = "send_mail";
+
+/// What a call to `send_mail` is answered with on a connection that may only read.
+const READ_ONLY_CONNECTION: &str = "This connection may only read mail: the user allowed reading alone. \
+To send, the user removes the connector, adds it again, and picks Read and send on Mail's consent page.";
+
+fn send_definition() -> Value {
+    let addresses = |what: &str| {
+        json!({
+            "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }],
+            "description": format!("{what}: bare addresses such as someone@example.com, as a list or one comma-separated string."),
+        })
+    };
+    json!({
+        "name": SEND_MAIL,
+        "title": "Send mail",
+        "description": "Sends a mail as the user, at once: it cannot be called back. It goes out from an address on a domain the user sends from, and a copy is kept in their Sent. Give in_reply_to to send it as a reply in that mail's conversation; recipients and subject are still yours to set. Send only what the user asked to send.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "from": { "type": "string", "description": "The address to send from, on a domain the user sends from, such as the addresses list_accounts lists under sent." },
+                "from_name": { "type": "string", "description": "The name shown with the From address. Omit for none." },
+                "to": addresses("Recipients"),
+                "cc": addresses("Copied recipients"),
+                "bcc": addresses("Hidden recipients"),
+                "subject": { "type": "string", "description": "The subject line." },
+                "text": { "type": "string", "description": "The body, as plain text. Lines starting with > are shown as quoted." },
+                "in_reply_to": { "type": "string", "description": "The id of the mail this one answers, from search_mail, list_mail or get_thread." },
+            },
+            "required": ["from", "to", "subject", "text"],
+        },
+        "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true },
+    })
+}
+
+/// What `tools/list` answers: the tools that read, and `send_mail` when the
+/// connection may send.
+pub fn definitions(access: Access) -> Value {
+    let mut tools = read_definitions();
+    if access.can_send() {
+        if let Value::Array(tools) = &mut tools {
+            tools.push(send_definition());
+        }
+    }
+    tools
+}
+
+fn read_definitions() -> Value {
     let limit = json!({ "type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "description": format!("At most this many messages (default {DEFAULT_LIMIT}).") });
     let id = json!({ "type": "string", "description": "The mail's id, from search_mail, list_mail or get_thread." });
     json!([
@@ -106,7 +158,11 @@ fn failure(message: &str) -> Value {
 }
 
 /// Runs the tool `name`; `None` when there is no such tool.
-pub async fn call(user: &SignedUser, name: &str, arguments: &Value) -> anyhow::Result<Option<Value>> {
+pub async fn call(user: &SignedUser, access: Access, name: &str, arguments: &Value) -> anyhow::Result<Option<Value>> {
+    // Refused before anything else is read, whatever the arguments.
+    if name == SEND_MAIL && !access.can_send() {
+        return Ok(Some(failure(READ_ONLY_CONNECTION)));
+    }
     let empty = Map::new();
     let arguments = match arguments {
         Value::Object(arguments) => arguments,
@@ -119,6 +175,7 @@ pub async fn call(user: &SignedUser, name: &str, arguments: &Value) -> anyhow::R
         "read_mail" => read(user, arguments).await,
         "get_thread" => thread(user, arguments).await,
         "list_accounts" => accounts(user).await,
+        SEND_MAIL => send(user, arguments).await,
         _ => return Ok(None),
     };
     Ok(Some(match result? {
@@ -280,6 +337,22 @@ fn attachment_summary(attachments: Option<&Value>) -> Vec<Value> {
         .collect()
 }
 
+/// The mail `id` names, when the user may read it: their own, or else a mail
+/// of a domain they view, from its owner's rows (the reads the app's body
+/// route makes). `None` for anything else, an id that is not a UUID included.
+async fn find_mail(user: &SignedUser, id: &str) -> anyhow::Result<Option<MailModel>> {
+    if !is_uuid(id) {
+        return Ok(None);
+    }
+    if let Some(mail) = get_mail_by_id(&user.id, id).await?.filter(|mail| !mail.expunged) {
+        return Ok(Some(mail));
+    }
+    Ok(match find_viewable_mail(&user.id, id).await? {
+        Some(viewable) => get_mail_by_id(&viewable.owner_id, id).await?.filter(|mail| !mail.expunged),
+        None => None,
+    })
+}
+
 async fn read(user: &SignedUser, arguments: &Map<String, Value>) -> ToolResult {
     let id = match string_argument(arguments, "id") {
         Ok(Some(id)) => id,
@@ -290,19 +363,7 @@ async fn read(user: &SignedUser, arguments: &Map<String, Value>) -> ToolResult {
         Ok(max) => max as usize,
         Err(message) => return Ok(Err(message)),
     };
-    if !is_uuid(&id) {
-        return Ok(Err("No mail has this id.".into()));
-    }
-    // The user's own mail, or else a mail of a domain they view, from its
-    // owner's rows: the reads the app's body route makes.
-    let mail = match get_mail_by_id(&user.id, &id).await?.filter(|mail| !mail.expunged) {
-        Some(mail) => Some(mail),
-        None => match find_viewable_mail(&user.id, &id).await? {
-            Some(viewable) => get_mail_by_id(&viewable.owner_id, &id).await?.filter(|mail| !mail.expunged),
-            None => None,
-        },
-    };
-    let Some(mail) = mail else {
+    let Some(mail) = find_mail(user, &id).await? else {
         return Ok(Err("No mail has this id.".into()));
     };
 
@@ -382,6 +443,122 @@ async fn thread(user: &SignedUser, arguments: &Map<String, Value>) -> ToolResult
     Ok(Err("No mail has this id.".into()))
 }
 
+/// An address list argument as the send route takes it: one comma-separated
+/// string. `None` when it is absent or empty.
+fn address_list_argument(arguments: &Map<String, Value>, key: &str) -> Result<Option<String>, String> {
+    let joined = match arguments.get(key) {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(list)) => list.clone(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| item.as_str().ok_or_else(|| format!("{key} must be a string or a list of strings.")))
+            .collect::<Result<Vec<_>, _>>()?
+            .join(", "),
+        Some(_) => return Err(format!("{key} must be a string or a list of strings.")),
+    };
+    Ok(Some(joined).filter(|list| list.split(',').any(|address| !js::trim(address).is_empty())))
+}
+
+/// A `from` address split into its local part and its domain, lower-cased.
+fn split_from(from: &str) -> Option<(String, String)> {
+    let (local, domain) = js::trim(from).rsplit_once('@')?;
+    let domain = domain.to_lowercase();
+    (!local.is_empty() && !domain.is_empty()).then(|| (local.to_string(), domain))
+}
+
+/// What a `send_mail` call asks to send, checked as far as the tool can
+/// before the send route's own checks: who may send from which domain, and
+/// what an address may be, are left to them.
+struct Outgoing {
+    sender: String,
+    domain: String,
+    from_name: Option<String>,
+    to: Option<String>,
+    cc: Option<String>,
+    bcc: Option<String>,
+    subject: String,
+    text: String,
+    in_reply_to: Option<String>,
+}
+
+fn outgoing(arguments: &Map<String, Value>) -> Result<Outgoing, String> {
+    let from = string_argument(arguments, "from")?.ok_or("from is required.")?;
+    let (sender, domain) = split_from(&from).ok_or("from must be an address, such as you@example.com.")?;
+    let from_name = string_argument(arguments, "from_name")?.filter(|name| !js::trim(name).is_empty());
+    let to = address_list_argument(arguments, "to")?;
+    let cc = address_list_argument(arguments, "cc")?;
+    let bcc = address_list_argument(arguments, "bcc")?;
+    if to.is_none() && cc.is_none() && bcc.is_none() {
+        return Err("to is required: name at least one recipient.".into());
+    }
+    let subject = string_argument(arguments, "subject")?.filter(|subject| !js::trim(subject).is_empty());
+    let subject = subject.ok_or("subject is required.")?;
+    let text = string_argument(arguments, "text")?.ok_or("text is required.")?;
+    let in_reply_to = string_argument(arguments, "in_reply_to")?.filter(|id| !id.is_empty());
+    Ok(Outgoing { sender, domain, from_name, to, cc, bcc, subject, text, in_reply_to })
+}
+
+async fn send(user: &SignedUser, arguments: &Map<String, Value>) -> ToolResult {
+    let outgoing = match outgoing(arguments) {
+        Ok(outgoing) => outgoing,
+        Err(message) => return Ok(Err(message)),
+    };
+    // A reply answers the Message-ID of a mail the user may read; the send
+    // threads it under that mail's References, as the app's replies are.
+    let in_reply_to = match &outgoing.in_reply_to {
+        None => None,
+        Some(id) => match find_mail(user, id).await? {
+            Some(mail) if !mail.message_id.is_empty() => Some(mail.message_id),
+            Some(_) => return Ok(Err("The mail in_reply_to names has no Message-ID to answer.".into())),
+            None => return Ok(Err("No mail has the id in_reply_to names.".into())),
+        },
+    };
+
+    let mut fields = Map::new();
+    fields.insert("sender".into(), Value::String(outgoing.sender.clone()));
+    fields.insert("senderDomain".into(), Value::String(outgoing.domain.clone()));
+    if let Some(name) = &outgoing.from_name {
+        fields.insert("senderFullName".into(), Value::String(name.clone()));
+    }
+    for (key, list) in [("to", &outgoing.to), ("cc", &outgoing.cc), ("bcc", &outgoing.bcc)] {
+        if let Some(list) = list {
+            fields.insert(key.into(), Value::String(list.clone()));
+        }
+    }
+    fields.insert("subject".into(), Value::String(outgoing.subject.clone()));
+    fields.insert("html".into(), Value::String(plain_text_to_html(&outgoing.text)));
+    if let Some(message_id) = &in_reply_to {
+        fields.insert("inReplyTo".into(), Value::String(message_id.clone()));
+    }
+
+    let mut mail = MailDataToSend::from_json(&fields);
+    // The plain-text part is what the agent wrote, line breaks and links kept.
+    mail.text = Some(outgoing.text.clone());
+    match send_mail(user, mail, &[], SendMailOptions::default()).await {
+        Ok(_) => {}
+        Err(SendMailError::Validation(error)) => return Ok(Err(error.0)),
+        Err(SendMailError::Sending(error)) => return Ok(Err(error.0)),
+        Err(SendMailError::Internal(error)) => return Err(error),
+    }
+    crate::logger::info(
+        "MCP connector sent a mail",
+        json!({ "user_id": user.id, "domain": outgoing.domain, "reply": in_reply_to.is_some() }),
+    );
+    let mut sent = Map::new();
+    sent.insert("sent".into(), Value::Bool(true));
+    sent.insert("from".into(), Value::String(format!("{}@{}", outgoing.sender, outgoing.domain)));
+    for (key, list) in [("to", outgoing.to), ("cc", outgoing.cc), ("bcc", outgoing.bcc)] {
+        if let Some(list) = list {
+            sent.insert(key.into(), Value::String(list));
+        }
+    }
+    sent.insert("subject".into(), Value::String(outgoing.subject));
+    if let Some(id) = outgoing.in_reply_to {
+        sent.insert("in_reply_to".into(), Value::String(id));
+    }
+    Ok(Ok(Value::Object(sent)))
+}
+
 fn account_summary(account: &Account) -> Value {
     json!({ "address": account.key, "messages": account.doc_count, "unread": account.unread_doc_count, "latest": account.updated })
 }
@@ -457,23 +634,64 @@ mod tests {
 
     #[test]
     fn every_tool_is_defined_with_an_object_schema() {
-        let definitions = definitions();
-        let names: Vec<&str> = definitions.as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["search_mail", "list_mail", "read_mail", "get_thread", "list_accounts"]);
-        for tool in definitions.as_array().unwrap() {
+        let names = |access| -> Vec<String> {
+            definitions(access).as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap().to_string()).collect()
+        };
+        assert_eq!(names(Access::Read), ["search_mail", "list_mail", "read_mail", "get_thread", "list_accounts"]);
+        assert_eq!(
+            names(Access::ReadSend),
+            ["search_mail", "list_mail", "read_mail", "get_thread", "list_accounts", "send_mail"]
+        );
+        for tool in definitions(Access::ReadSend).as_array().unwrap() {
             assert_eq!(tool["inputSchema"]["type"], "object");
         }
+        let send = definitions(Access::ReadSend)[5].clone();
+        assert_eq!(send["annotations"]["readOnlyHint"], false);
+        assert_eq!(send["annotations"]["openWorldHint"], true);
+        assert_eq!(send["inputSchema"]["required"], json!(["from", "to", "subject", "text"]));
     }
 
     #[tokio::test]
     async fn bad_arguments_are_answered_as_tool_errors() {
         let user = SignedUser::new(Some("user-1".into()), Some("alice".into()), None);
-        let result = call(&user, "read_mail", &json!({ "id": "not-a-uuid" })).await.unwrap().unwrap();
+        let result = call(&user, Access::Read, "read_mail", &json!({ "id": "not-a-uuid" })).await.unwrap().unwrap();
         assert_eq!(result["isError"], true);
-        let result = call(&user, "search_mail", &json!({ "query": "  " })).await.unwrap().unwrap();
+        let result = call(&user, Access::Read, "search_mail", &json!({ "query": "  " })).await.unwrap().unwrap();
         assert_eq!(result["isError"], true);
-        let result = call(&user, "list_mail", &json!({ "folder": "trash" })).await.unwrap().unwrap();
+        let result = call(&user, Access::Read, "list_mail", &json!({ "folder": "trash" })).await.unwrap().unwrap();
         assert_eq!(result["isError"], true);
-        assert!(call(&user, "delete_mail", &json!({})).await.unwrap().is_none());
+        assert!(call(&user, Access::Read, "delete_mail", &json!({})).await.unwrap().is_none());
+        // Sending's own argument errors, before anything is read or sent.
+        let result = call(&user, Access::ReadSend, "send_mail", &json!({ "to": "b@x.test", "subject": "s", "text": "t" })).await.unwrap().unwrap();
+        assert_eq!(result["content"][0]["text"], "from is required.");
+    }
+
+    #[tokio::test]
+    async fn a_read_only_connection_cannot_send() {
+        let user = SignedUser::new(Some("user-1".into()), Some("alice".into()), None);
+        let arguments = json!({ "from": "alice@x.test", "to": "b@x.test", "subject": "s", "text": "t" });
+        let result = call(&user, Access::Read, "send_mail", &arguments).await.unwrap().unwrap();
+        assert_eq!(result["isError"], true);
+        assert_eq!(result["content"][0]["text"], READ_ONLY_CONNECTION);
+    }
+
+    #[test]
+    fn a_send_is_checked_before_it_goes_to_the_send_route() {
+        let parse = |arguments: Value| outgoing(arguments.as_object().unwrap()).map(|out| {
+            (out.sender, out.domain, out.from_name, out.to, out.cc, out.bcc, out.subject, out.text, out.in_reply_to)
+        });
+        assert_eq!(
+            parse(json!({ "from": " Alice@Example.TEST ", "to": ["b@x.test", "c@x.test"], "cc": "d@x.test", "bcc": [], "subject": "Hi", "text": "Hello", "from_name": " " })),
+            Ok(("Alice".into(), "example.test".into(), None, Some("b@x.test, c@x.test".into()), Some("d@x.test".into()), None, "Hi".into(), "Hello".into(), None))
+        );
+        // Only Bcc is still a recipient, as in the app.
+        assert!(parse(json!({ "from": "a@x.test", "bcc": "b@x.test", "subject": "s", "text": "" })).is_ok());
+        assert_eq!(parse(json!({ "from": "a@x.test", "to": " , ", "subject": "s", "text": "t" })).unwrap_err(), "to is required: name at least one recipient.");
+        assert_eq!(parse(json!({ "from": "alice", "to": "b@x.test", "subject": "s", "text": "t" })).unwrap_err(), "from must be an address, such as you@example.com.");
+        assert_eq!(parse(json!({ "from": "@x.test", "to": "b@x.test", "subject": "s", "text": "t" })).unwrap_err(), "from must be an address, such as you@example.com.");
+        assert_eq!(parse(json!({ "from": "a@x.test", "to": "b@x.test", "subject": " ", "text": "t" })).unwrap_err(), "subject is required.");
+        assert_eq!(parse(json!({ "from": "a@x.test", "to": "b@x.test", "subject": "s" })).unwrap_err(), "text is required.");
+        assert_eq!(parse(json!({ "from": "a@x.test", "to": [1], "subject": "s", "text": "t" })).unwrap_err(), "to must be a string or a list of strings.");
+        assert_eq!(parse(json!({ "from": "a@x.test", "to": "b@x.test", "subject": "s", "text": "t", "in_reply_to": "" })).unwrap().8, None);
     }
 }
