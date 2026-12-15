@@ -434,7 +434,9 @@ has found them, the section says the domain sends.
 A domain verified before Mail added domains to Mailgun, or one whose add
 failed, shows **Set up sending**, which adds it (`POST /api/domains/sending`).
 When Mailgun refuses the key, as it does a domain sending key, the page tells
-the owner to ask the operator for the account's primary API key. Removing a
+the owner to ask the operator for the account's primary API key. Any other
+refusal shows Mailgun's own reason, such as the account's limit on domains
+(some Mailgun plans allow one). Removing a
 domain here removes it from the Mailgun account too (`DELETE /v3/domains/:name`)
 once it is gone here; a failure is logged at warn, and the domain stays in
 Mailgun until the operator removes it there. Names under the served zone are

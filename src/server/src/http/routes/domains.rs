@@ -415,6 +415,10 @@ mod tests {
         assert_eq!(message(refused(401, "Invalid private key")), key_refused);
         assert_eq!(message(refused(403, "Forbidden")), key_refused);
         assert_eq!(
+            message(refused(403, "Domain example.org can't be created. Domains limit of 1 has been exceeded for the account")),
+            "Mailgun refused example.org: Domain example.org can't be created. Domains limit of 1 has been exceeded for the account"
+        );
+        assert_eq!(
             message(refused(400, "You have reached the domain limit of your plan")),
             "Mailgun refused example.org: You have reached the domain limit of your plan"
         );

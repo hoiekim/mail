@@ -77,9 +77,19 @@ pub enum DomainApiError {
 }
 
 impl DomainApiError {
-    /// Whether Mailgun refused the key itself, as it does a domain sending key.
+    /// Whether Mailgun refused the key itself, as it does a domain sending
+    /// key: a 401, or a 403 that gives no reason but "Forbidden". A 403 with
+    /// a reason of its own, such as the account's limit on domains, refused
+    /// the request and not the key, and its reason is the one to show.
     pub fn is_key_refused(&self) -> bool {
-        matches!(self, DomainApiError::Refused { status: 401 | 403, .. })
+        match self {
+            DomainApiError::Refused { status: 401, .. } => true,
+            DomainApiError::Refused { status: 403, message } => {
+                let message = message.trim();
+                message.is_empty() || message.eq_ignore_ascii_case("forbidden")
+            }
+            _ => false,
+        }
     }
 }
 

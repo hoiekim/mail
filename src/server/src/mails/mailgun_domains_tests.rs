@@ -142,12 +142,21 @@ fn an_error_reads_the_message_field_a_text_body_or_the_reason() {
 
 #[test]
 fn only_a_refused_key_counts_as_one() {
-    let refused = |status| DomainApiError::Refused { status, message: String::new() };
-    assert!(refused(401).is_key_refused());
-    assert!(refused(403).is_key_refused());
-    assert!(!refused(400).is_key_refused());
-    assert!(!refused(404).is_key_refused());
+    let refused = |status, message: &str| DomainApiError::Refused { status, message: message.into() };
+    assert!(refused(401, "").is_key_refused());
+    assert!(refused(401, "Invalid private key").is_key_refused());
+    assert!(refused(403, "").is_key_refused());
+    assert!(refused(403, "Forbidden").is_key_refused());
+    assert!(refused(403, " forbidden ").is_key_refused());
+    assert!(!refused(400, "").is_key_refused());
+    assert!(!refused(404, "").is_key_refused());
     assert!(!DomainApiError::Unreachable("refused".into()).is_key_refused());
+}
+
+#[test]
+fn a_403_with_a_reason_of_its_own_refused_the_request_not_the_key() {
+    let limit = "Domain example.org can't be created. Domains limit of 1 has been exceeded for the account";
+    assert!(!DomainApiError::Refused { status: 403, message: limit.into() }.is_key_refused());
 }
 
 #[test]
