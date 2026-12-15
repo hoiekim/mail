@@ -507,6 +507,13 @@ fn domains() -> TableDef {
         .column(ColumnDef::new("user_id", Type::Uuid))
         .column(optional("verified_at", Type::Timestamp))
         .column(created("created_at"))
+        // A verified domain keeps the record that proved it in DNS: the
+        // token it holds, when it was last looked for, and since when it has
+        // been missing. NULL for a domain this server or its operator
+        // assigned, which has no record.
+        .column(optional("token", Type::Text))
+        .column(optional("record_checked_at", Type::Timestamp))
+        .column(optional("record_missing_since", Type::Timestamp))
         .primary_key(["domain_id"])
         .unique(INDEX_DOMAINS_NAME, ["name"])
         .index(IndexDef::new(INDEX_DOMAINS_USER).on(["user_id"]))

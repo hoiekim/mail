@@ -1,4 +1,4 @@
-import type { DomainClaimEntry, MailServer, SendingRecord } from "client/common";
+import type { MailServer, SendingRecord, VerificationRecord } from "client/common";
 
 /** A DNS record to publish, in the fields a DNS host's form asks for. */
 export interface DnsRecord {
@@ -28,12 +28,18 @@ export const relativeName = (host: string, domain: string): string => {
   return host;
 };
 
-/** The TXT record that proves `claim`'s domain belongs to whoever added it. */
-export const verificationRecordOf = (claim: DomainClaimEntry): DnsRecord => ({
-  type: claim.record.type,
-  name: relativeName(claim.record.host, claim.name),
-  fullName: claim.record.host,
-  value: claim.record.value
+/**
+ * The TXT record that proves a domain is its owner's: a claim's, to add
+ * before it is verified, or a verified domain's, to keep.
+ */
+export const verificationRecordOf = (entry: {
+  name: string;
+  record: VerificationRecord;
+}): DnsRecord => ({
+  type: entry.record.type,
+  name: relativeName(entry.record.host, entry.name),
+  fullName: entry.record.host,
+  value: entry.record.value
 });
 
 /** The MX records that deliver `domain`'s mail to the same hosts as the served zone's. */

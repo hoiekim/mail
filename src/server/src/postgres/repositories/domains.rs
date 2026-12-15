@@ -5,7 +5,8 @@
 //! `domain_roles`.
 
 use hoie_database_client::{
-    col, count, exists, now, scalar, val, when, Batch, Delete, ErrorCode, Expr, Insert, KeyRange, Query, Update, PRIMARY,
+    coalesce, col, count, days, exists, now, null, scalar, val, when, Batch, Delete, ErrorCode, Expr, Insert, KeyRange,
+    Query, Update, PRIMARY,
 };
 use serde_json::Value;
 
@@ -21,6 +22,9 @@ pub const DOMAIN_COUNT_MAX: i64 = 100;
 pub const DOMAIN_VIEWER_COUNT_MAX: i64 = 100;
 /// The longest DNS name.
 pub const DOMAIN_NAME_MAX_LENGTH: usize = 253;
+/// How many days a verified domain's verification record may be missing
+/// from DNS before the domain is released.
+pub const RECORD_MISSING_DAYS: i64 = 14;
 
 /// The role a person holds on a domain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +60,26 @@ pub struct DomainAccess {
     pub owner_username: String,
     pub role: DomainRole,
     pub verified_at: Option<String>,
+    /// The verification record a verified domain keeps in DNS, and what its
+    /// last checks found; see [`KeptRecord`].
+    pub record: Option<KeptRecord>,
+}
+
+/// The token of the verification record a verified domain keeps in DNS,
+/// when it was last looked for, and since when it has been missing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeptRecord {
+    pub token: String,
+    pub checked_at: Option<String>,
+    pub missing_since: Option<String>,
+}
+
+fn kept_record(row: &Row) -> Option<KeptRecord> {
+    Some(KeptRecord {
+        token: row.opt_text("token").filter(|token| !token.is_empty())?,
+        checked_at: row.opt_text("record_checked_at"),
+        missing_since: row.opt_text("record_missing_since"),
+    })
 }
 
 fn to_access(row: &Row) -> DomainAccess {
@@ -66,6 +90,7 @@ fn to_access(row: &Row) -> DomainAccess {
         owner_username: row.text("owner_username"),
         role: DomainRole::parse(&row.text("role")),
         verified_at: row.opt_text("verified_at"),
+        record: kept_record(row),
     }
 }
 
@@ -86,6 +111,9 @@ fn access_columns(query: Query, role: impl Into<Expr>) -> Query {
         .select("owner_id", col("d.user_id"))
         .select("owner_username", col("o.username"))
         .select("verified_at", col("d.verified_at"))
+        .select("token", col("d.token"))
+        .select("record_checked_at", col("d.record_checked_at"))
+        .select("record_missing_since", col("d.record_missing_since"))
         .select("role", role)
 }
 
@@ -419,14 +447,19 @@ pub async fn promote_claim(user_id: &str, name: &str, token: &str) -> DbResult<P
                 None => {
                     tx.insert(
                         domains
-                            .insert(&[("name", normalized.as_str().into()), ("user_id", user_id.into())])
-                            .set("verified_at", now()),
+                            .insert(&[
+                                ("name", normalized.as_str().into()),
+                                ("user_id", user_id.into()),
+                                ("token", token.into()),
+                            ])
+                            .set("verified_at", now())
+                            .set("record_checked_at", now()),
                     )
                     .await?;
                 }
                 Some(row) if row.text("user_id") == user_id => {
                     let domain = Update::table("domains").key(domains.key([row.text("domain_id")]));
-                    tx.update(domain.set("verified_at", now())).await?;
+                    tx.update(proved(domain, token)).await?;
                 }
                 Some(row) => {
                     let domain_id = row.text("domain_id");
@@ -440,14 +473,13 @@ pub async fn promote_claim(user_id: &str, name: &str, token: &str) -> DbResult<P
                             .on_conflict_do_nothing_on(PRIMARY),
                     )
                     .await?;
-                    tx.update(
-                        domains
-                            .assign(
-                                Update::table("domains").key(domains.key([domain_id.as_str()])),
-                                &[("user_id", user_id.into())],
-                            )
-                            .set("verified_at", now()),
-                    )
+                    tx.update(proved(
+                        domains.assign(
+                            Update::table("domains").key(domains.key([domain_id.as_str()])),
+                            &[("user_id", user_id.into())],
+                        ),
+                        token,
+                    ))
                     .await?;
                     previous_owner_id = Some(previous);
                 }
@@ -456,6 +488,137 @@ pub async fn promote_claim(user_id: &str, name: &str, token: &str) -> DbResult<P
         })
     })
     .await
+}
+
+/// `update` marking its domain verified just now with the record holding
+/// `token`, found just now.
+fn proved(update: Update, token: &str) -> Update {
+    schema::table("domains")
+        .assign(update, &[("token", token.into())])
+        .set("verified_at", now())
+        .set("record_checked_at", now())
+        .set("record_missing_since", null())
+}
+
+/// A domain proved by a DNS record, whose record is looked for again.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VerifiedDomain {
+    pub domain_id: String,
+    pub name: String,
+    pub owner_id: String,
+    /// `None` for a domain verified before the token was kept.
+    pub token: Option<String>,
+    pub missing_since: Option<String>,
+}
+
+impl VerifiedDomain {
+    pub fn of(access: &DomainAccess) -> VerifiedDomain {
+        VerifiedDomain {
+            domain_id: access.domain_id.clone(),
+            name: access.name.clone(),
+            owner_id: access.owner_id.clone(),
+            token: access.record.as_ref().map(|record| record.token.clone()),
+            missing_since: access.record.as_ref().and_then(|record| record.missing_since.clone()),
+        }
+    }
+}
+
+/// Every domain proved by a DNS record, by name. A domain this server or its
+/// operator assigned was never proved, and is not listed.
+pub async fn list_verified_domains() -> DbResult<Vec<VerifiedDomain>> {
+    let rows = pool()
+        .rows(
+            Query::table("domains")
+                .whole()
+                .filter(col("verified_at").is_not_null())
+                .columns(["domain_id", "name", "user_id", "token", "record_missing_since"])
+                .order_by(col("name")),
+        )
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|row| VerifiedDomain {
+            domain_id: row.text("domain_id"),
+            name: row.text("name"),
+            owner_id: row.text("user_id"),
+            token: row.opt_text("token").filter(|token| !token.is_empty()),
+            missing_since: row.opt_text("record_missing_since"),
+        })
+        .collect())
+}
+
+/// The domain row, while `owner_id` still owns it.
+fn owned_row(domain_id: &str, owner_id: &str) -> Update {
+    let domains = schema::table("domains");
+    Update::table("domains").key(domains.key([domain_id])).filter(domains.eq("user_id", owner_id))
+}
+
+/// Gives a domain verified before tokens were kept the token its record is
+/// looked for by from now on. False when the domain has one already, or
+/// has moved to someone else.
+pub async fn keep_record_token(domain_id: &str, owner_id: &str, token: &str) -> DbResult<bool> {
+    let domains = schema::table("domains");
+    let update = domains.assign(owned_row(domain_id, owner_id).filter(col("token").is_null()), &[("token", token.into())]);
+    Ok(pool().update(update).await?.any())
+}
+
+/// The tokens of the claims others hold on `name`, whose records may stand
+/// beside its owner's.
+pub async fn claim_tokens_of_others(name: &str, owner_id: &str) -> DbResult<Vec<String>> {
+    let claims = schema::table("domain_claims");
+    let rows = pool()
+        .rows(
+            Query::table("domain_claims")
+                .index(INDEX_DOMAIN_CLAIMS_NAME_USER, KeyRange::eq([claims.val("name", name.to_lowercase())]))
+                .filter(col("user_id").ne(claims.val("user_id", owner_id)))
+                .columns(["token"]),
+        )
+        .await?;
+    Ok(rows.iter().map(|row| row.text("token")).collect())
+}
+
+/// Records that the domain's record holding `token` was looked for just now,
+/// and found or not: a record found clears its missing time, one missing
+/// keeps the time it was first missed. The time it has been missing since,
+/// or `None` when the domain has moved on (another owner or another token)
+/// and nothing was written.
+pub async fn record_check(domain_id: &str, owner_id: &str, token: &str, found: bool) -> DbResult<Option<Option<String>>> {
+    let domains = schema::table("domains");
+    let missing_since = if found { null() } else { coalesce([col("record_missing_since"), now()]) };
+    let update = owned_row(domain_id, owner_id)
+        .filter(domains.eq("token", token))
+        .set("record_checked_at", now())
+        .set("record_missing_since", missing_since)
+        .returning(["record_missing_since"]);
+    Ok(pool().first(update).await?.map(|row| row.opt_text("record_missing_since")))
+}
+
+/// Releases a domain whose record has been missing for
+/// [`RECORD_MISSING_DAYS`], as its owner removing it would: the row goes,
+/// with its roles, and the name is remembered as one of the owner's former
+/// domains, whose mail stays theirs. Nothing happens unless `owner_id`
+/// still owns it and its record is still missing that long.
+pub async fn release_lapsed_domain(domain_id: &str, owner_id: &str, name: &str) -> DbResult<bool> {
+    let domains = schema::table("domains");
+    let former = schema::table("former_domains");
+    let batch = Batch::new()
+        .add(
+            Delete::from("domains")
+                .key(domains.key([domain_id]))
+                .filter(domains.eq("user_id", owner_id))
+                .filter(col("record_missing_since").le(now().sub(days(RECORD_MISSING_DAYS)))),
+        )
+        .expect(1)
+        .add(
+            former
+                .insert(&[("user_id", owner_id.into()), ("name", name.to_lowercase().into())])
+                .on_conflict_do_nothing_on(PRIMARY),
+        );
+    match run_batch(batch, &[true, true]).await {
+        Ok(_) => Ok(true),
+        Err(error) if matches!(error.kind, Some(ErrorCode::Unmet)) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// A person holding a role on a domain, the owner excluded.

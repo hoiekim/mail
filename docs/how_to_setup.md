@@ -408,6 +408,29 @@ you, and its addresses stay in your accounts list. The same holds when someone
 else verifies a domain you owned: new mail goes to them, and the mail you have
 stays yours.
 
+### Keeping the verification record
+
+A verified domain keeps its TXT record: it shows the domain is still yours.
+The server looks for every verified domain's record every 6 hours, starting 5
+minutes after it starts, and the domain's **Verification** section shows the
+record and what the last look found. **Check now** looks at once
+(`POST /api/domains/record/check`).
+
+When the record is gone, the section opens and says since when, and by when to
+put it back. A record missing for 14 days releases the domain, as removing it
+would: new mail to it is refused, its viewers are dropped, it is removed from
+Mailgun, and the mail already received stays yours. A record that is back
+before then is forgiven. DNS that can't be reached changes nothing. The
+operator gets a `domain.record_missing` alarm when a record first goes missing
+and a `domain.released` alarm when its domain is released.
+
+Domains verified before the server kept their records take the token in their
+record at the first look. A domain whose record is gone by then gets a new
+token: the section shows the record to add, and the 14 days start. Names under
+the served zone, and domains an operator gave an account with
+`mail-server user add-domain`, were never proved by a record and are never
+looked at.
+
 ### Sending from an added domain
 
 Mail sends from a domain outside the served zone through a Mailgun domain of

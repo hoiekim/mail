@@ -9,6 +9,7 @@ pub mod alarm;
 pub mod auth_client;
 pub mod auth_rate_limit;
 pub mod concurrency_env;
+pub mod domain_recheck;
 pub mod domains;
 pub mod env;
 pub mod fifo_semaphore;

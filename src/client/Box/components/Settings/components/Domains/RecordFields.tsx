@@ -38,9 +38,18 @@ export const CHECK_LABELS: Record<SendingRecordCheck, string> = {
 
 /**
  * A record's fields, labelled the way DNS hosts' forms label them, and what
- * the last check found when there was one.
+ * the last check found when there was one, in `checkLabel`'s words when
+ * given.
  */
-const RecordFields = ({ record, check }: { record: DnsRecord; check?: SendingRecordCheck }) => (
+const RecordFields = ({
+  record,
+  check,
+  checkLabel
+}: {
+  record: DnsRecord;
+  check?: SendingRecordCheck;
+  checkLabel?: string;
+}) => (
   <dl className="dns-record">
     <div>
       <dt>Type</dt>
@@ -75,7 +84,7 @@ const RecordFields = ({ record, check }: { record: DnsRecord; check?: SendingRec
     {check === undefined ? null : (
       <div>
         <dt>Status</dt>
-        <dd className={`record-check ${check}`}>{CHECK_LABELS[check]}</dd>
+        <dd className={`record-check ${check}`}>{checkLabel ?? CHECK_LABELS[check]}</dd>
       </div>
     )}
   </dl>

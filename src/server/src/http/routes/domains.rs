@@ -7,9 +7,10 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::route::{auth_required, dispatch, ApiResponse, Reply, Route};
+use crate::domain_recheck::{recheck_domain, release_at, Recheck};
 use crate::domains::{
-    check_verification_record, is_in_served_zone, mail_servers_of, new_verification_token, normalize_domain_name,
-    served_zone, verification_record, MailServer, VerificationCheck, VerificationRecord,
+    check_verification_record, current_resolver, is_in_served_zone, mail_servers_of, new_verification_token,
+    normalize_domain_name, served_zone, verification_record, MailServer, VerificationCheck, VerificationRecord,
 };
 use crate::http::request::HttpRequest;
 use crate::http::respond::Response;
@@ -23,7 +24,8 @@ use crate::models::SignedUser;
 use crate::postgres::repositories::domains::{
     add_claim, delete_claim, delete_owned_domain, find_domain, get_claim, get_domain_access, grant_viewer,
     list_claims, list_domain_access, list_domain_viewers, promote_claim, revoke_role, AddClaimResult, DomainAccess,
-    DomainClaim, DomainRole, GrantViewerResult, PromoteClaimResult, DOMAIN_COUNT_MAX, DOMAIN_VIEWER_COUNT_MAX,
+    DomainClaim, DomainRole, GrantViewerResult, KeptRecord, PromoteClaimResult, VerifiedDomain, DOMAIN_COUNT_MAX,
+    DOMAIN_VIEWER_COUNT_MAX, RECORD_MISSING_DAYS,
 };
 use crate::postgres::repositories::users::find_user_by_username;
 
@@ -42,6 +44,32 @@ pub struct DomainEntry {
     /// The viewers' usernames, shown to the owner only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub viewers: Option<Vec<String>>,
+    /// The record a verified domain keeps in DNS, shown to the owner only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verification: Option<VerificationEntry>,
+}
+
+/// The verification record a verified domain keeps in DNS, and what this
+/// server last found of it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerificationEntry {
+    pub record: VerificationRecord,
+    /// When it was last looked for; `null` before the first look.
+    pub checked_at: Option<String>,
+    /// Since when it has been missing; `null` while it is in place.
+    pub missing_since: Option<String>,
+    /// When the domain is released unless the record is back by then.
+    pub release_at: Option<String>,
+}
+
+fn to_verification_entry(name: &str, kept: &KeptRecord) -> VerificationEntry {
+    VerificationEntry {
+        record: verification_record(name, &kept.token),
+        checked_at: kept.checked_at.clone(),
+        missing_since: kept.missing_since.clone(),
+        release_at: kept.missing_since.as_deref().and_then(release_at),
+    }
 }
 
 /// A claim not verified yet, with the record that proves it.
@@ -74,6 +102,10 @@ async fn to_domain_entry(access: &DomainAccess) -> anyhow::Result<DomainEntry> {
         owner: access.owner_username.clone(),
         managed_by_server: is_in_served_zone(&access.name),
         verified_at: access.verified_at.clone(),
+        verification: match access.role {
+            DomainRole::Owner => access.record.as_ref().map(|kept| to_verification_entry(&access.name, kept)),
+            DomainRole::Viewer => None,
+        },
         viewers,
     })
 }
@@ -204,6 +236,41 @@ async fn delete_domain(req: &mut HttpRequest) -> anyhow::Result<Reply> {
     // Off the answer's path: the domain is gone here whatever Mailgun says.
     tokio::spawn(async move { remove_released_domain(&MailgunApi::from_env(), &name).await });
     Ok(ApiResponse::success().into())
+}
+
+/// Looks for the verification record of a domain the user owns and
+/// verified, now, as the re-check every few hours does.
+async fn post_record_check(req: &mut HttpRequest) -> anyhow::Result<Reply> {
+    let user = session_user(req)?;
+    let Some(domain) = owned_domain(&user.id, name_field(req).as_deref()).await? else {
+        return Ok(ApiResponse::failed("You can only check a domain you own.").into());
+    };
+    if is_in_served_zone(&domain.name) || domain.verified_at.is_none() {
+        return Ok(ApiResponse::failed(format!("{} has no verification record to check.", domain.name)).into());
+    }
+    let name = domain.name.clone();
+    let outcome = recheck_domain(current_resolver().as_ref(), &MailgunApi::from_env(), &VerifiedDomain::of(&domain)).await?;
+    let reply = match outcome {
+        Recheck::Found => match get_domain_access(&user.id, &name).await? {
+            Some(access) => ApiResponse::success_with(to_domain_entry(&access).await?),
+            None => ApiResponse::failed("This domain changed. Reload and try again."),
+        },
+        Recheck::Missing { .. } => match get_domain_access(&user.id, &name).await?.and_then(|access| access.record) {
+            Some(kept) => {
+                let VerificationRecord { host, value, .. } = verification_record(&name, &kept.token);
+                ApiResponse::failed(format!(
+                    "No TXT record {host} with the value {value} was found. DNS changes can take a while to show up."
+                ))
+            }
+            None => ApiResponse::failed("This domain changed. Reload and try again."),
+        },
+        Recheck::Released => ApiResponse::failed(format!(
+            "{name}'s verification record was missing for {RECORD_MISSING_DAYS} days, so it is no longer yours."
+        )),
+        Recheck::Unavailable => ApiResponse::failed("DNS could not be reached. Try again in a minute."),
+        Recheck::Moved => ApiResponse::failed("This domain changed. Reload and try again."),
+    };
+    Ok(reply.into())
 }
 
 /// The domain named, when the user owns it.
@@ -362,6 +429,7 @@ fn routes() -> &'static [Route] {
             Route::new("GET", "/mail-servers", |req| Box::pin(get_mail_servers(req))),
             Route::new("POST", "/", |req| Box::pin(post_domain(req))),
             Route::new("POST", "/verify", |req| Box::pin(post_verify(req))),
+            Route::new("POST", "/record/check", |req| Box::pin(post_record_check(req))),
             Route::new("GET", "/:name/sending", |req| Box::pin(get_sending(req))),
             Route::new("GET", "/:name/direct", |req| Box::pin(get_direct(req))),
             Route::new("POST", "/sending", |req| Box::pin(post_sending(req))),
@@ -402,6 +470,7 @@ mod tests {
         assert_eq!(routed("POST", "/sending"), ["/sending"]);
         assert_eq!(routed("POST", "/sending/verify"), ["/sending/verify"]);
         assert_eq!(routed("POST", "/verify"), ["/verify"]);
+        assert_eq!(routed("POST", "/record/check"), ["/record/check"]);
     }
 
     #[test]
@@ -445,13 +514,35 @@ mod tests {
             managed_by_server: false,
             verified_at: None,
             viewers: Some(vec!["bob".into()]),
+            verification: None,
         };
         assert_eq!(
             serde_json::to_value(&owned).unwrap(),
             json!({ "name": "example.org", "role": "owner", "owner": "alice", "managedByServer": false, "verifiedAt": null, "viewers": ["bob"] })
         );
-        let viewed = DomainEntry { role: "viewer", viewers: None, ..owned };
+        let viewed = DomainEntry { role: "viewer", viewers: None, ..owned.clone() };
         assert!(serde_json::to_value(&viewed).unwrap().get("viewers").is_none());
+        let kept = KeptRecord {
+            token: "tok".into(),
+            checked_at: Some("2026-03-02T00:00:00.000Z".into()),
+            missing_since: Some("2026-03-01T10:00:00.000Z".into()),
+        };
+        let verified = DomainEntry {
+            verified_at: Some("2026-01-01T00:00:00.000Z".into()),
+            verification: Some(to_verification_entry("example.org", &kept)),
+            ..owned
+        };
+        assert_eq!(
+            serde_json::to_value(&verified).unwrap()["verification"],
+            json!({
+                "record": { "type": "TXT", "host": "_mail-verification.example.org", "value": "mail-verification=tok" },
+                "checkedAt": "2026-03-02T00:00:00.000Z",
+                "missingSince": "2026-03-01T10:00:00.000Z",
+                "releaseAt": "2026-03-15T10:00:00.000Z",
+            })
+        );
+        let in_place = to_verification_entry("example.org", &KeptRecord { missing_since: None, ..kept });
+        assert_eq!((in_place.missing_since, in_place.release_at), (None, None));
         let claim = to_claim_entry(&DomainClaim {
             name: "example.info".into(),
             token: "tok".into(),

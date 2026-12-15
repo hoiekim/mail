@@ -202,7 +202,12 @@
     }
   }
 
-  // What Mailgun's last look at a sending record found.
+  // A verified domain whose record has gone missing, and will be released.
+  .domain-warning {
+    color: var(--orange);
+  }
+
+  // What the last look at a record found.
   .record-check {
     color: var(--textDim);
 

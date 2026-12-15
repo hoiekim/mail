@@ -554,6 +554,7 @@ mod domain_scoped_login {
             owner_username: owner_username.into(),
             role,
             verified_at: None,
+            record: None,
         }
     }
 
@@ -838,6 +839,7 @@ mod single_sign_on {
             owner_username: "owner".into(),
             role: DomainRole::Viewer,
             verified_at: None,
+            record: None,
         };
         let backend = FakeBackend {
             sso: Some(sso(false)),

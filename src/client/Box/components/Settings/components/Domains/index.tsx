@@ -1,13 +1,14 @@
 import { useContext, useState, KeyboardEventHandler } from "react";
-import { useMutation, useQuery } from "react-query";
+import { useMutation, useQuery, useQueryClient } from "react-query";
 
 import {
   DomainEntry,
   DomainClaimEntry,
+  DomainVerification,
   DomainsGetResponse,
   MailServersGetResponse
 } from "client/common";
-import { Context, call, queryClient, useIsOnline } from "client";
+import { Context, call, useIsOnline } from "client";
 
 import { mailRecordsOf, verificationRecordOf } from "./records";
 import RecordFields from "./RecordFields";
@@ -21,12 +22,17 @@ const mailServersUrl = "/api/domains/mail-servers";
 
 type Result = { status: string; message?: string };
 
+/** A day as the page writes it: "March 15, 2026". */
+const longDate = (iso: string) =>
+  new Date(iso).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
+
 /**
  * The user's domains: the ones they own (and who views each), the ones they
  * view, and the ones they added and still have to prove with a DNS record.
  */
 const Domains = () => {
   const { refreshDomains } = useContext(Context);
+  const queryClient = useQueryClient();
   const [input, setInput] = useState("");
   const [viewerInputs, setViewerInputs] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
@@ -103,6 +109,19 @@ const Domains = () => {
     }
   );
 
+  // A record found missing, or a domain released for it, changes the list
+  // too: it is re-read either way.
+  const checkRecord = useMutation(
+    (name: string) => call.post<DomainEntry, { name: string }>(`${queryUrl}/record/check`, { name }),
+    {
+      onSuccess: (res, name) => {
+        if (after(res, `${name}'s verification record is in place.`)) return;
+        queryClient.invalidateQueries(queryUrl);
+        refreshDomains?.();
+      }
+    }
+  );
+
   const remove = useMutation(
     (name: string) => call.delete<undefined>(`${queryUrl}/${encodeURIComponent(name)}`),
     {
@@ -150,6 +169,7 @@ const Domains = () => {
   const busy =
     add.isLoading ||
     verify.isLoading ||
+    checkRecord.isLoading ||
     remove.isLoading ||
     addViewer.isLoading ||
     removeViewer.isLoading;
@@ -175,6 +195,45 @@ const Domains = () => {
     ));
   };
 
+  /**
+   * The record that proved `name` is the owner's, which it keeps: this server
+   * looks for it every few hours, and releases a domain whose record stays
+   * missing.
+   */
+  const renderVerification = (name: string, verification: DomainVerification) => {
+    const { checkedAt, missingSince, releaseAt } = verification;
+    return (
+      <details className="domain-dns domain-verification" open={!!missingSince}>
+        <summary>Verification</summary>
+        {missingSince ? (
+          <p className="domain-setup-note domain-warning">
+            This record has been missing since {longDate(missingSince)}. Put it back
+            {releaseAt ? ` by ${longDate(releaseAt)}` : ""}, or {name} is removed from your
+            domains: new mail to it is refused, as if you had removed it.
+          </p>
+        ) : (
+          <p className="domain-setup-note">
+            Keep this record in place: it shows {name} is still yours. This server looks for
+            it every few hours.
+          </p>
+        )}
+        <RecordFields
+          record={verificationRecordOf({ name, record: verification.record })}
+          check={missingSince ? "invalid" : checkedAt ? "valid" : "unknown"}
+          checkLabel={missingSince ? "Missing" : undefined}
+        />
+        <button
+          className="text-button"
+          disabled={busy || !isOnline}
+          title={offlineTitle}
+          onClick={() => checkRecord.mutate(name)}
+        >
+          {checkRecord.isLoading && checkRecord.variables === name ? "Checking…" : "Check now"}
+        </button>
+      </details>
+    );
+  };
+
   const renderOwned = (domain: DomainEntry) => {
     const viewerInput = viewerInputs[domain.name] ?? "";
     return (
@@ -193,6 +252,9 @@ const Domains = () => {
             </button>
           )}
         </div>
+        {domain.managedByServer || !domain.verification
+          ? null
+          : renderVerification(domain.name, domain.verification)}
         {domain.managedByServer ? null : (
           <details className="domain-dns">
             <summary>Receiving</summary>

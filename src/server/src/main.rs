@@ -27,6 +27,8 @@ async fn start() -> anyhow::Result<()> {
     let smtp_servers = smtp::initialize_mail_smtp().await?;
     let imap_servers = mail_server::imap::initialize_imap().await?;
     push::clean_subscriptions();
+    // Verified domains keep their DNS record: each is looked for every 6 hours.
+    mail_server::domain_recheck::start_recheck_scheduler();
 
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let signal = tokio::select! {

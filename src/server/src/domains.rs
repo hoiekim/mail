@@ -87,6 +87,15 @@ pub fn verification_record(name: &str, token: &str) -> VerificationRecord {
     }
 }
 
+/// The token a verification record's value holds, as
+/// [`verification_record`] writes it: `None` for any other value.
+pub fn token_in_record(value: &str) -> Option<&str> {
+    let token = value.trim().strip_prefix("mail-verification=")?;
+    let well_formed = (1..=64).contains(&token.len())
+        && token.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+    well_formed.then_some(token)
+}
+
 pub fn new_verification_token() -> String {
     let bytes: [u8; 24] = rand::random();
     hex::encode(bytes)
@@ -153,7 +162,8 @@ fn resolver_slot() -> &'static RwLock<Arc<dyn DnsResolver>> {
     SLOT.get_or_init(|| RwLock::new(Arc::new(SystemDnsResolver)))
 }
 
-fn current_resolver() -> Arc<dyn DnsResolver> {
+/// The DNS lookups in use: the system's, or a test's.
+pub fn current_resolver() -> Arc<dyn DnsResolver> {
     resolver_slot().read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
 }
 
@@ -174,8 +184,13 @@ pub enum VerificationCheck {
 /// split into several strings, which DNS joins, so each record's chunks are
 /// joined before comparing.
 pub async fn check_verification_record(name: &str, token: &str) -> VerificationCheck {
+    check_verification_record_using(current_resolver().as_ref(), name, token).await
+}
+
+/// [`check_verification_record`] with these lookups.
+pub async fn check_verification_record_using(resolver: &dyn DnsResolver, name: &str, token: &str) -> VerificationCheck {
     let record = verification_record(name, token);
-    match current_resolver().resolve_txt(&record.host).await {
+    match resolver.resolve_txt(&record.host).await {
         Ok(records) => {
             if records.iter().any(|chunks| chunks.concat().trim() == record.value) {
                 VerificationCheck::Found

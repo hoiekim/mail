@@ -108,6 +108,7 @@ mod verify_credential_version {
             owner_username: "owner".into(),
             role,
             verified_at: None,
+            record: None,
         }
     }
 

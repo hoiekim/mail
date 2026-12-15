@@ -269,6 +269,123 @@ describe("Settings › Domains", () => {
     }
   });
 
+  const kept = {
+    record: claim.record,
+    checkedAt: "2026-03-14T12:00:00.000Z",
+    missingSince: null,
+    releaseAt: null
+  };
+
+  /** The verification section, its records and its text. */
+  const verificationOf = (container: HTMLElement) => {
+    const section = container.querySelector(".domain-verification") as HTMLDetailsElement | null;
+    const rows = Array.from(section?.querySelectorAll(".dns-record > div") ?? []).map((row) => {
+      const value = row.querySelector("code")?.textContent ?? row.querySelector("dd")?.textContent;
+      return `${row.querySelector("dt")?.textContent}: ${value}`;
+    });
+    return { section, rows, text: section?.textContent ?? "" };
+  };
+
+  it("keeps a verified domain's record in view, as one to keep in place", async () => {
+    domains = { ...domains, domains: [ownName, { ...ownDomain, verification: kept }] };
+    const { container, teardown } = await mountDomains();
+    try {
+      const { section, rows, text } = verificationOf(container);
+      expect(section?.querySelector("summary")?.textContent).toBe("Verification");
+      expect(section?.open).toBe(false);
+      expect(rows).toEqual([
+        "Type: TXT",
+        "Name: _mail-verification",
+        "Value: mail-verification=tok",
+        "Status: Found"
+      ]);
+      expect(text).toContain("Keep this record in place: it shows example.org is still yours.");
+      // Then how its mail comes here.
+      const sections = Array.from(container.querySelectorAll(".domain-dns > summary"));
+      expect(sections.map((summary) => summary.textContent)).toEqual(["Verification", "Receiving"]);
+    } finally {
+      await teardown();
+    }
+  });
+
+  it("says a record not looked for yet is not checked", async () => {
+    const unchecked = { ...kept, checkedAt: null };
+    domains = { ...domains, domains: [ownName, { ...ownDomain, verification: unchecked }] };
+    const { container, teardown } = await mountDomains();
+    try {
+      expect(verificationOf(container).rows).toContain("Status: Not checked yet");
+    } finally {
+      await teardown();
+    }
+  });
+
+  it("warns, open, when the record has gone missing, and says by when to put it back", async () => {
+    const missing = {
+      ...kept,
+      missingSince: "2026-03-01T12:00:00.000Z",
+      releaseAt: "2026-03-15T12:00:00.000Z"
+    };
+    domains = { ...domains, domains: [ownName, { ...ownDomain, verification: missing }] };
+    const { container, teardown } = await mountDomains();
+    try {
+      const { section, rows, text } = verificationOf(container);
+      expect(section?.open).toBe(true);
+      expect(rows).toContain("Status: Missing");
+      expect(section?.querySelector(".domain-warning")?.textContent).toBe(
+        "This record has been missing since March 1, 2026. Put it back by March 15, 2026, or " +
+          "example.org is removed from your domains: new mail to it is refused, as if you had removed it."
+      );
+      expect(text).not.toContain("Keep this record in place");
+    } finally {
+      await teardown();
+    }
+  });
+
+  it("checks the record now, and re-reads the list whatever it found", async () => {
+    domains = { ...domains, domains: [ownName, { ...ownDomain, verification: kept }] };
+    const refusal =
+      "No TXT record _mail-verification.example.org with the value mail-verification=tok was found.";
+    postAnswers = [
+      { status: "failed", message: refusal },
+      { status: "success", body: { ...ownDomain, verification: kept } } as never
+    ];
+    const { container, press, teardown } = await mountDomains();
+    try {
+      const reads = () => requested.filter((path) => path === "/api/domains").length;
+      const before = reads();
+      await press(verificationOf(container).section!, "Check now");
+      expect(posted).toEqual([{ path: "/api/domains/record/check", body: { name: "example.org" } }]);
+      expect(container.querySelector("[role=alert]")?.textContent).toBe(refusal);
+      expect(reads()).toBe(before + 1);
+
+      await press(verificationOf(container).section!, "Check now");
+      expect(container.querySelector("[role=alert]")).toBeNull();
+      expect(container.querySelector("[role=status]")?.textContent).toBe(
+        "example.org's verification record is in place."
+      );
+      expect(reads()).toBe(before + 2);
+    } finally {
+      await teardown();
+    }
+  });
+
+  it("shows no record to keep for a domain that has none, nor for one shared with the user", async () => {
+    domains = {
+      ...domains,
+      domains: [
+        ownName,
+        ownDomain,
+        { ...ownDomain, name: "shared.example", role: "viewer", owner: "bob", verification: kept }
+      ]
+    };
+    const { container, teardown } = await mountDomains();
+    try {
+      expect(verificationOf(container).section).toBeNull();
+    } finally {
+      await teardown();
+    }
+  });
+
   it("does not look up mail servers without a domain of the user's own", async () => {
     // Someone else's domain, shared read-only, has no record to show here.
     domains = {

@@ -145,6 +145,24 @@ export interface SubscribePostBody {
 
 export type DomainRole = "owner" | "viewer";
 
+/** The TXT record that proves a domain is someone's. */
+export interface VerificationRecord {
+  type: "TXT";
+  host: string;
+  value: string;
+}
+
+/** The record a verified domain keeps in DNS, and what the server last found of it. */
+export interface DomainVerification {
+  record: VerificationRecord;
+  /** When the server last looked for it; null before its first look. */
+  checkedAt: string | null;
+  /** Since when it has been missing; null while it is in place. */
+  missingSince: string | null;
+  /** When the domain stops being the owner's, unless the record is back by then. */
+  releaseAt: string | null;
+}
+
 export interface DomainEntry {
   name: string;
   role: DomainRole;
@@ -156,11 +174,13 @@ export interface DomainEntry {
   verifiedAt: string | null;
   /** The people with the viewer role on it; listed to its owner only. */
   viewers?: string[];
+  /** The record it keeps in DNS: listed to its owner, for a domain proved by one. */
+  verification?: DomainVerification;
 }
 
 export interface DomainClaimEntry {
   name: string;
-  record: { type: "TXT"; host: string; value: string };
+  record: VerificationRecord;
   createdAt: string;
 }
 
