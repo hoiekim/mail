@@ -520,7 +520,7 @@ const isConsentPage = (request: AnsweredRequest, answer: ReceivedAnswer) =>
 
 /** mcp/server.rs `unauthorized` and mcp/oauth.rs `bearer_challenge`. */
 const BEARER_CHALLENGE =
-  /^Bearer resource_metadata="https?:\/\/[^"]+\/\.well-known\/oauth-protected-resource", scope="mail\.read"(, error="invalid_token")?$/;
+  /^Bearer resource_metadata="https?:\/\/[^"]+\/\.well-known\/oauth-protected-resource", scope="mail\.read mail\.send"(, error="invalid_token")?$/;
 
 /** mcp/mod.rs `handle`: the methods each connector path answers, which a 405 names. */
 const CONNECTOR_ALLOW: Record<string, string> = {
