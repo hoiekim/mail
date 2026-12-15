@@ -355,7 +355,8 @@ fn direct_unusable(via: SendsVia) -> &'static str {
     match via {
         SendsVia::Smtp => {
             "This server is set to deliver mail itself, but one of its settings can't be used, \
-             so it sends through Mailgun for now. Whoever runs it can find which in the server's log."
+             so it sends through Mailgun for now, and a send Mailgun doesn't take fails. \
+             Whoever runs it can find which in the server's log."
         }
         SendsVia::Mailgun => {
             "This server can't deliver this domain's mail itself while one of its settings can't be used, \
@@ -467,7 +468,7 @@ mod tests {
 
     #[test]
     fn unusable_settings_are_worded_for_how_the_domain_sends() {
-        assert!(direct_unusable(SendsVia::Smtp).contains("so it sends through Mailgun for now"));
+        assert!(direct_unusable(SendsVia::Smtp).contains("sends through Mailgun for now, and a send Mailgun doesn't take fails"));
         assert!(direct_unusable(SendsVia::Mailgun).contains("goes out only once Mailgun sends for it"));
         assert!(!direct_unusable(SendsVia::Mailgun).contains("sends through Mailgun for now"));
     }

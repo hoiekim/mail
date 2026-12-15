@@ -493,7 +493,8 @@ describe("Settings › Domains", () => {
   it("says why a domain set to SMTP lists no records when this server's settings can't be used", async () => {
     const unusable =
       "This server is set to deliver mail itself, but one of its settings can't be used, " +
-      "so it sends through Mailgun for now. Whoever runs it can find which in the server's log.";
+      "so it sends through Mailgun for now, and a send Mailgun doesn't take fails. " +
+        "Whoever runs it can find which in the server's log.";
     domains = { ...domains, domains: [ownName, { ...ownDomain, sendsVia: "smtp" }], smtpDelivery: true };
     direct = { status: "failed", message: unusable };
     const { sendingSection, teardown } = await mountDomains();

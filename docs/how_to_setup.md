@@ -532,8 +532,8 @@ When `SMTP_FALLBACK` is on but another of these settings can't be used (a
 `DKIM_PRIVATE_KEY`, `SMTP_RELAY` or `SMTP_HELO_NAME` it can't read), each send
 that would use them alarms "SMTP Delivery Can't Be Used" with the reason.
 Until it is fixed, domains set to SMTP send through Mailgun, and a send that
-Mailgun refuses fails. A domain's **Sending** section says which, in place of
-the records.
+Mailgun refuses fails. A domain's **Sending** section says so in place of the
+records.
 
 ### Roles: owner and viewer
 

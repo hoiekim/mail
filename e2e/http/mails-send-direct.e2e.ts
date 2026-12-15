@@ -403,9 +403,9 @@ describe("the served zone, when its owner chose SMTP", () => {
 describe("a server whose SMTP settings can't be used", () => {
   const BAD_HELO = "not a host";
   const reason = `SMTP_HELO_NAME "${BAD_HELO}" is not a host name`;
-  /** Sets OWN to SMTP, which SMTP_FALLBACK still allows, and checks that it took. */
-  const chooseSmtp = async () => {
-    const { body } = await box.client.post("/api/domains/sends-via", { name: OWN, via: "smtp" });
+  /** Sets how OWN sends, which SMTP_FALLBACK still allows for SMTP, and checks that it took. */
+  const choose = async (via: "mailgun" | "smtp") => {
+    const { body } = await box.client.post("/api/domains/sends-via", { name: OWN, via });
     expect(body).toEqual({
       status: "success",
       body: {
@@ -415,7 +415,7 @@ describe("a server whose SMTP settings can't be used", () => {
         managedByServer: false,
         verifiedAt: null,
         viewers: [],
-        sendsVia: "smtp",
+        sendsVia: via,
       },
     });
   };
@@ -429,7 +429,7 @@ describe("a server whose SMTP settings can't be used", () => {
   }, 60_000);
 
   test("sends a domain set to SMTP through Mailgun, and tells whoever runs the server", async () => {
-    await chooseSmtp();
+    await choose("smtp");
     try {
       const { body } = await box.client.post("/api/mails/send", { ...MAIL, senderDomain: OWN });
       expect(body).toEqual({ status: "success" });
@@ -445,26 +445,28 @@ describe("a server whose SMTP settings can't be used", () => {
         },
       ]);
     } finally {
-      await box.client.post("/api/domains/sends-via", { name: OWN, via: "mailgun" });
+      await choose("mailgun");
     }
   });
 
   test("tells the owner of a domain set to SMTP that it sends through Mailgun for now", async () => {
-    await chooseSmtp();
+    await choose("smtp");
     try {
       const { body } = await box.client.get(`/api/domains/${OWN}/direct`);
       expect(body).toEqual(
         failed(
           "This server is set to deliver mail itself, but one of its settings can't be used, " +
-            "so it sends through Mailgun for now. Whoever runs it can find which in the server's log."
+            "so it sends through Mailgun for now, and a send Mailgun doesn't take fails. " +
+        "Whoever runs it can find which in the server's log."
         )
       );
     } finally {
-      await box.client.post("/api/domains/sends-via", { name: OWN, via: "mailgun" });
+      await choose("mailgun");
     }
   });
 
   test("tells the owner of a domain set to Mailgun that this server can't step in", async () => {
+    await choose("mailgun");
     const { body } = await box.client.get(`/api/domains/${OWN}/direct`);
     expect(body).toEqual(
       failed(
