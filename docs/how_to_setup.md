@@ -785,8 +785,7 @@ tool, `send_mail`, which sends a plain-text mail as you, from an address on a
 domain you own, to anyone, and keeps a copy in Sent, as the web app's
 **Send** does. Mail does not ask you before each mail goes out. A reply names
 the mail it answers, and goes out in that conversation. The name shown with
-the From address may not hold `<`, `>`, `@`, `,` or the like, so it cannot
-show another address. A connection allowed
+the From address may not hold `<`, `>`, `@`, `,` or the like. A connection allowed
 to read only is never offered `send_mail`, and a call to it is refused. To
 give an agent other access, remove the connector in the agent, add it again
 and pick on the consent page. Removing it does not end the old connection's

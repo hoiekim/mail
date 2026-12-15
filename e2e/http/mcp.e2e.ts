@@ -1273,9 +1273,9 @@ describe("sending", () => {
     );
     expect((await send({ from: `two words@${box.domain}` })).content[0]!.text).toBe("Invalid sender format");
     // A name may not show another mailbox in From, nor break the header.
-    for (const from_name of ["Support <support@bank.example>, x", "A\r\nBcc: x@y.example"]) {
+    for (const from_name of ["Support <support@bank.example>, x", "A\r\nBcc: x@y.example", "=?utf-8?b?c3VwcG9ydEBiYW5rLmV4YW1wbGU=?="]) {
       expect((await send({ from: box.address(), from_name })).content[0]!.text).toBe(
-        'from_name may not hold < > @ , ; : " \\ ( ) [ ] or a line break.',
+        'from_name may not hold < > @ , ; : " \\ ( ) [ ], =? or a control character.',
       );
     }
     expect(server.mailgun.requests).toHaveLength(0);
