@@ -202,6 +202,14 @@
     }
   }
 
+  .domain-verification {
+    > .text-button,
+    > .allowlist-error,
+    > .allowlist-status {
+      margin-top: 0.4rem;
+    }
+  }
+
   // A verified domain whose record has gone missing, and will be released.
   .domain-warning {
     color: var(--orange);

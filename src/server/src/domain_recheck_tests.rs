@@ -17,14 +17,14 @@ use crate::postgres::{pool, Executor, Row};
 
 /// TXT records by host; any other host has none.
 #[derive(Default)]
-struct Txt(Mutex<HashMap<String, Result<Vec<String>, DnsLookupError>>>);
+pub(crate) struct Txt(Mutex<HashMap<String, Result<Vec<String>, DnsLookupError>>>);
 
 impl Txt {
-    fn set(&self, name: &str, answer: Result<Vec<String>, DnsLookupError>) {
+    pub(crate) fn set(&self, name: &str, answer: Result<Vec<String>, DnsLookupError>) {
         self.0.lock().unwrap().insert(verification_record(name, "").host, answer);
     }
 
-    fn values(&self, name: &str, tokens: &[&str]) {
+    pub(crate) fn values(&self, name: &str, tokens: &[&str]) {
         self.set(name, Ok(tokens.iter().map(|token| verification_record(name, token).value).collect()));
     }
 }
@@ -46,7 +46,12 @@ impl DnsResolver for Txt {
 
 /// Stands in for Mailgun: answers every request 200 and records its
 /// method and path.
-async fn mailgun() -> (MailgunApi, Arc<Mutex<Vec<String>>>) {
+pub(crate) async fn mailgun() -> (MailgunApi, Arc<Mutex<Vec<String>>>) {
+    mailgun_answering(true).await
+}
+
+/// [`mailgun`], or one that records each request and never answers it.
+pub(crate) async fn mailgun_answering(answers: bool) -> (MailgunApi, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let root = format!("http://{}/", listener.local_addr().unwrap());
     let received = Arc::new(Mutex::new(Vec::new()));
@@ -60,6 +65,11 @@ async fn mailgun() -> (MailgunApi, Arc<Mutex<Vec<String>>>) {
             }
             let line = String::from_utf8_lossy(&head).lines().next().unwrap_or("").to_string();
             log.lock().unwrap().push(line.rsplit_once(' ').map_or(line.clone(), |(request, _)| request.to_string()));
+            if !answers {
+                // Held open, unanswered, until the test ends.
+                tokio::spawn(async move { tokio::time::sleep(std::time::Duration::from_secs(60)).await; drop(stream) });
+                continue;
+            }
             let answer = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}";
             let _ = stream.write_all(answer.as_bytes()).await;
         }
@@ -103,7 +113,24 @@ fn the_operator_hears_when_a_record_goes_missing_and_when_its_domain_is_released
     assert!(text.contains("14 days"), "{text}");
 }
 
-async fn new_user(username: &str) -> String {
+#[test]
+fn a_rechecking_run_that_fails_alarms_once_under_one_key() {
+    let listing = recheck_failed_alarm(None, "connection refused").event_json();
+    assert_eq!(listing["kind"], "domain.recheck_failed");
+    assert_eq!(listing["severity"], "error");
+    assert_eq!(listing["key"], "domain.recheck_failed");
+    assert_eq!(listing["detail"], "connection refused");
+    assert!(listing["fields"].get("failed").is_none());
+    assert!(recheck_failed_alarm(None, "x").webhook_description().contains("none was re-checked"));
+    let one = recheck_failed_alarm(Some((1, "example.org")), "x");
+    assert_eq!(one.event_json()["fields"]["failed"], 1);
+    assert!(one.webhook_description().starts_with("**Domain:** example.org\n"), "{}", one.webhook_description());
+    let three = recheck_failed_alarm(Some((3, "example.org")), "x").webhook_description();
+    assert!(three.starts_with("**Domains:** example.org and 2 more\n"), "{three}");
+    assert_eq!(recheck_failed_alarm(Some((3, "a.test")), "x").event_json()["key"], "domain.recheck_failed");
+}
+
+pub(crate) async fn new_user(username: &str) -> String {
     let users = schema::table("users");
     let row = pool().first(users.insert(&[("username", username.into())]).returning(["user_id"])).await.unwrap();
     row.unwrap().text("user_id")
@@ -114,7 +141,7 @@ async fn listed(name: &str) -> Option<VerifiedDomain> {
     list_verified_domains().await.unwrap().into_iter().find(|domain| domain.name == name)
 }
 
-async fn row(name: &str) -> Option<Row> {
+pub(crate) async fn row(name: &str) -> Option<Row> {
     let query = Query::table("domains")
         .index(INDEX_DOMAINS_NAME, KeyRange::eq([name]))
         .columns(["user_id", "token", "record_checked_at", "record_missing_since"]);
@@ -122,7 +149,7 @@ async fn row(name: &str) -> Option<Row> {
 }
 
 /// A domain `owner` proved with a claim holding `token`.
-async fn proved(owner: &str, name: &str, token: &str) -> VerifiedDomain {
+pub(crate) async fn proved(owner: &str, name: &str, token: &str) -> VerifiedDomain {
     add_claim(owner, name, token).await.unwrap();
     assert_eq!(promote_claim(owner, name, token).await.unwrap(), PromoteClaimResult::Verified { previous_owner_id: None });
     listed(name).await.expect("a proved domain is listed")
@@ -135,7 +162,7 @@ async fn verified_without_token(owner: &str, name: &str) -> VerifiedDomain {
     listed(name).await.expect("a verified domain is listed")
 }
 
-async fn missing_for(name: &str, days_missing: i64) {
+pub(crate) async fn missing_for(name: &str, days_missing: i64) {
     let update = Update::table("domains")
         .index(INDEX_DOMAINS_NAME, KeyRange::eq([name]))
         .set("record_missing_since", now().sub(days(days_missing)));
@@ -159,7 +186,7 @@ fn a_proved_domain_keeps_its_token_and_its_record_is_found_while_it_stands() {
 
         let dns = Txt::default();
         dns.values(name, &["found-token"]);
-        assert_eq!(recheck_domain(&dns, &api, &domain).await.unwrap(), Recheck::Found);
+        assert_eq!(recheck_and_remove(&dns, &api, &domain).await.unwrap(), Recheck::Found);
         assert_eq!(row(name).await.unwrap().opt_text("record_missing_since"), None);
     })
 }
@@ -178,19 +205,19 @@ fn a_missing_record_is_dated_once_and_forgiven_when_it_is_back() {
         // Another record at the name proves nothing for this domain.
         dns.values(name, &["someone-elses"]);
 
-        let Recheck::Missing { since, first: true } = recheck_domain(&dns, &api, &domain).await.unwrap() else {
+        let Recheck::Missing { since, first: true } = recheck_and_remove(&dns, &api, &domain).await.unwrap() else {
             panic!("the first look misses the record");
         };
         assert_eq!(row(name).await.unwrap().opt_text("record_missing_since"), Some(since.clone()));
         let domain = listed(name).await.unwrap();
         assert_eq!(
-            recheck_domain(&dns, &api, &domain).await.unwrap(),
+            recheck_and_remove(&dns, &api, &domain).await.unwrap(),
             Recheck::Missing { since: since.clone(), first: false },
             "the time it went missing stays"
         );
 
         dns.values(name, &["someone-elses", "missing-token"]);
-        assert_eq!(recheck_domain(&dns, &api, &listed(name).await.unwrap()).await.unwrap(), Recheck::Found);
+        assert_eq!(recheck_and_remove(&dns, &api, &listed(name).await.unwrap()).await.unwrap(), Recheck::Found);
         assert_eq!(row(name).await.unwrap().opt_text("record_missing_since"), None);
         assert!(mailgun_calls.lock().unwrap().is_empty(), "nothing was released");
     })
@@ -213,20 +240,20 @@ fn a_record_missing_for_fourteen_days_releases_its_domain() {
 
         missing_for(name, RECORD_MISSING_DAYS - 1).await;
         let domain = listed(name).await.unwrap();
-        assert!(matches!(recheck_domain(&dns, &api, &domain).await.unwrap(), Recheck::Missing { first: false, .. }));
+        assert!(matches!(recheck_and_remove(&dns, &api, &domain).await.unwrap(), Recheck::Missing { first: false, .. }));
         assert!(find_domain(name).await.unwrap().is_some(), "a day short of the grace, the domain stays");
         assert!(!release_lapsed_domain(&domain.domain_id, &owner, name).await.unwrap(), "the release itself waits too");
 
         missing_for(name, RECORD_MISSING_DAYS + 1).await;
         let domain = listed(name).await.unwrap();
-        assert_eq!(recheck_domain(&dns, &api, &domain).await.unwrap(), Recheck::Released);
+        assert_eq!(recheck_and_remove(&dns, &api, &domain).await.unwrap(), Recheck::Released);
         assert!(find_domain(name).await.unwrap().is_none());
         assert_eq!(list_former_domains(&owner).await.unwrap(), [name], "its mail stays with the owner");
         let roles = Query::table("domain_roles").range(KeyRange::eq([schema::table("domain_roles").val("domain_id", domain_id.as_str())]));
         assert!(pool().rows(roles).await.unwrap().is_empty(), "the viewer's role went with it");
         assert_eq!(*mailgun_calls.lock().unwrap(), [format!("DELETE /v3/domains/{name}")]);
 
-        assert_eq!(recheck_domain(&dns, &api, &domain).await.unwrap(), Recheck::Moved, "a released domain is gone");
+        assert_eq!(recheck_and_remove(&dns, &api, &domain).await.unwrap(), Recheck::Moved, "a released domain is gone");
     })
 }
 
@@ -244,14 +271,14 @@ fn dns_that_cant_be_asked_changes_nothing() {
         let before = row(name).await.unwrap();
         let dns = Txt::default();
         dns.set(name, Err(DnsLookupError::Unavailable));
-        assert_eq!(recheck_domain(&dns, &api, &listed(name).await.unwrap()).await.unwrap(), Recheck::Unavailable);
+        assert_eq!(recheck_and_remove(&dns, &api, &listed(name).await.unwrap()).await.unwrap(), Recheck::Unavailable);
         assert_eq!(row(name).await.unwrap().as_map(), before.as_map());
         assert!(mailgun_calls.lock().unwrap().is_empty());
 
         let legacy_owner = new_user("recheck-unavailable-legacy").await;
         let legacy = verified_without_token(&legacy_owner, "unavailable-legacy.recheck.test").await;
         dns.set(&legacy.name, Err(DnsLookupError::Unavailable));
-        assert_eq!(recheck_domain(&dns, &api, &legacy).await.unwrap(), Recheck::Unavailable);
+        assert_eq!(recheck_and_remove(&dns, &api, &legacy).await.unwrap(), Recheck::Unavailable);
         assert_eq!(row(&legacy.name).await.unwrap().opt_text("token"), None, "no token is made up meanwhile");
     })
 }
@@ -272,7 +299,7 @@ fn a_domain_verified_before_tokens_were_kept_takes_the_one_in_its_record() {
         let dns = Txt::default();
         dns.values(name, &["claimants-token", "owners-token"]);
 
-        assert_eq!(recheck_domain(&dns, &api, &domain).await.unwrap(), Recheck::Found);
+        assert_eq!(recheck_and_remove(&dns, &api, &domain).await.unwrap(), Recheck::Found);
         let kept = row(name).await.unwrap();
         assert_eq!(kept.opt_text("token").as_deref(), Some("owners-token"), "never the token of someone else's claim");
         assert!(kept.opt_text("record_checked_at").is_some());
@@ -294,7 +321,7 @@ fn a_domain_verified_before_tokens_were_kept_with_no_record_of_its_own_gets_a_ne
         let dns = Txt::default();
         dns.values(name, &["claimants-token"]);
 
-        assert!(matches!(recheck_domain(&dns, &api, &domain).await.unwrap(), Recheck::Missing { first: true, .. }));
+        assert!(matches!(recheck_and_remove(&dns, &api, &domain).await.unwrap(), Recheck::Missing { first: true, .. }));
         let token = row(name).await.unwrap().opt_text("token").expect("a token to add");
         assert_eq!(token.len(), 48);
         assert_ne!(token, "claimants-token");
@@ -302,7 +329,7 @@ fn a_domain_verified_before_tokens_were_kept_with_no_record_of_its_own_gets_a_ne
         let domain = listed(name).await.unwrap();
         assert_eq!(domain.token.as_deref(), Some(token.as_str()), "the next look holds the owner to the new token");
         dns.values(name, &["claimants-token", &token]);
-        assert_eq!(recheck_domain(&dns, &api, &domain).await.unwrap(), Recheck::Found);
+        assert_eq!(recheck_and_remove(&dns, &api, &domain).await.unwrap(), Recheck::Found);
     })
 }
 
@@ -324,13 +351,36 @@ fn a_domain_that_moved_while_it_was_looked_at_is_left_alone() {
         add_claim(&next_owner, name, "next-token").await.unwrap();
         promote_claim(&next_owner, name, "next-token").await.unwrap();
         let dns = Txt::default();
-        assert_eq!(recheck_domain(&dns, &api, &looked_at).await.unwrap(), Recheck::Moved);
+        assert_eq!(recheck_and_remove(&dns, &api, &looked_at).await.unwrap(), Recheck::Moved);
         let after = row(name).await.unwrap();
         assert_eq!(after.text("user_id"), next_owner);
         assert_eq!(after.opt_text("token").as_deref(), Some("next-token"));
         assert_eq!(after.opt_text("record_missing_since"), None, "the new owner's record was found just now");
         assert!(!release_lapsed_domain(&looked_at.domain_id, &owner, name).await.unwrap());
         assert!(mailgun_calls.lock().unwrap().is_empty());
+    })
+}
+
+#[test]
+fn only_the_owner_a_release_names_loses_the_domain() {
+    test_database::run(async {
+        if !test_database::ready().await {
+            return;
+        }
+        let owner = new_user("release-owner").await;
+        let other = new_user("release-other").await;
+        let name = "owner-only.recheck.test";
+        proved(&owner, name, "owner-only-token").await;
+        missing_for(name, RECORD_MISSING_DAYS + 1).await;
+        let domain = listed(name).await.unwrap();
+
+        // Lapsed, but released in someone else's name: nothing happens.
+        assert!(!release_lapsed_domain(&domain.domain_id, &other, name).await.unwrap());
+        assert_eq!(find_domain(name).await.unwrap().map(|row| row.owner_id), Some(owner.clone()));
+        assert!(list_former_domains(&other).await.unwrap().is_empty());
+
+        assert!(release_lapsed_domain(&domain.domain_id, &owner, name).await.unwrap());
+        assert!(find_domain(name).await.unwrap().is_none());
     })
 }
 

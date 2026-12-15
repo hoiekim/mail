@@ -1,4 +1,4 @@
-import { useContext, useState, KeyboardEventHandler } from "react";
+import { useContext, useEffect, useRef, useState, KeyboardEventHandler } from "react";
 import { useMutation, useQuery, useQueryClient } from "react-query";
 
 import {
@@ -22,6 +22,9 @@ const mailServersUrl = "/api/domains/mail-servers";
 
 type Result = { status: string; message?: string };
 
+/** What the last look at a domain's verification record found. */
+type RecordAnswer = { name: string; found: boolean; message: string };
+
 /** A day as the page writes it: "March 15, 2026". */
 const longDate = (iso: string) =>
   new Date(iso).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
@@ -37,6 +40,8 @@ const Domains = () => {
   const [viewerInputs, setViewerInputs] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [recordAnswer, setRecordAnswer] = useState<RecordAnswer | null>(null);
+  const releasedRef = useRef<HTMLDivElement>(null);
 
   const { isOnline } = useIsOnline();
   const offlineTitle = isOnline ? undefined : "You're offline — reconnect to change your domains";
@@ -76,6 +81,7 @@ const Domains = () => {
   // Every change re-reads the list (it is small) and the domains the rest of
   // the app sends from.
   const after = (res: Result, success?: string) => {
+    setRecordAnswer(null);
     if (res.status !== "success") {
       setError(res.message || "Something went wrong. Try again.");
       setNotice(null);
@@ -109,18 +115,37 @@ const Domains = () => {
     }
   );
 
-  // A record found missing, or a domain released for it, changes the list
-  // too: it is re-read either way.
+  // The answer shows under the domain's own button, which can be far down the
+  // page. A record found missing, or a domain released for it, changes the
+  // list too: it is re-read either way.
   const checkRecord = useMutation(
     (name: string) => call.post<DomainEntry, { name: string }>(`${queryUrl}/record/check`, { name }),
     {
+      onMutate: () => setRecordAnswer(null),
       onSuccess: (res, name) => {
-        if (after(res, `${name}'s verification record is in place.`)) return;
+        const found = res.status === "success";
+        setRecordAnswer({
+          name,
+          found,
+          message: found
+            ? `${name}'s verification record is in place.`
+            : res.message || "Something went wrong. Try again."
+        });
         queryClient.invalidateQueries(queryUrl);
         refreshDomains?.();
       }
     }
   );
+
+  // A domain the check released leaves the list with its button, so what
+  // the check said moves to the top of the page, into view.
+  const released =
+    recordAnswer && query.data && !(query.data.domains ?? []).some((d) => d.name === recordAnswer.name)
+      ? recordAnswer
+      : null;
+  useEffect(() => {
+    if (released) releasedRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [released]);
 
   const remove = useMutation(
     (name: string) => call.delete<undefined>(`${queryUrl}/${encodeURIComponent(name)}`),
@@ -230,6 +255,14 @@ const Domains = () => {
         >
           {checkRecord.isLoading && checkRecord.variables === name ? "Checking…" : "Check now"}
         </button>
+        {recordAnswer?.name === name ? (
+          <div
+            className={recordAnswer.found ? "allowlist-status" : "allowlist-error"}
+            role={recordAnswer.found ? "status" : "alert"}
+          >
+            {recordAnswer.message}
+          </div>
+        ) : null}
       </details>
     );
   };
@@ -435,6 +468,11 @@ const Domains = () => {
       {notice ? (
         <div className="allowlist-status" role="status">
           {notice}
+        </div>
+      ) : null}
+      {released ? (
+        <div className="allowlist-error" role="alert" ref={releasedRef}>
+          {released.message}
         </div>
       ) : null}
 

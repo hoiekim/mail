@@ -57,35 +57,51 @@ pub fn start_recheck_scheduler() {
     });
 }
 
-/// Looks for every verified domain's record again, one domain at a time.
+/// Looks for every verified domain's record again, one domain at a time. A
+/// run that fails, wholly or for some domains, alarms once: the database is
+/// failing, as DNS that can't be asked is no failure.
 pub async fn recheck_all() {
     let domains = match list_verified_domains().await {
         Ok(domains) => domains,
         Err(error) => {
             logger::error_with("Failed to list the verified domains to re-check", json!({}), &error);
+            recheck_failed_alarm(None, &error.to_string()).spawn();
             return;
         }
     };
     let (resolver, mailgun) = (current_resolver(), MailgunApi::from_env());
+    let mut failed: Vec<(String, String)> = Vec::new();
     for domain in domains.iter().filter(|domain| !is_in_served_zone(&domain.name)) {
-        if let Err(error) = recheck_domain(resolver.as_ref(), &mailgun, domain).await {
-            logger::error_with(
-                "Failed to re-check a domain's verification record",
-                json!({ "domain": domain.name }),
-                &format!("{error:#}"),
-            );
+        if let Err(error) = recheck_and_remove(resolver.as_ref(), &mailgun, domain).await {
+            let error = format!("{error:#}");
+            logger::error_with("Failed to re-check a domain's verification record", json!({ "domain": domain.name }), &error);
+            failed.push((domain.name.clone(), error));
         }
+    }
+    if let Some((name, error)) = failed.first() {
+        recheck_failed_alarm(Some((failed.len(), name)), error).spawn();
     }
 }
 
-/// Looks for `domain`'s record and writes down what was found. A domain
-/// verified before its token was kept is given one first: the token in its
-/// record, or else a new one, which is then missing.
-pub async fn recheck_domain(
+/// [`recheck_domain`], then the Mailgun domain of one it released removed,
+/// waited for: the job has no one waiting on it.
+pub async fn recheck_and_remove(
     resolver: &dyn DnsResolver,
     mailgun: &MailgunApi,
     domain: &VerifiedDomain,
 ) -> anyhow::Result<Recheck> {
+    let outcome = recheck_domain(resolver, domain).await?;
+    if outcome == Recheck::Released {
+        remove_released_domain(mailgun, &domain.name).await;
+    }
+    Ok(outcome)
+}
+
+/// Looks for `domain`'s record and writes down what was found. A domain
+/// verified before its token was kept is given one first: the token in its
+/// record, or else a new one, which is then missing. A domain this releases
+/// is still in Mailgun: the caller removes it ([`remove_released_domain`]).
+pub async fn recheck_domain(resolver: &dyn DnsResolver, domain: &VerifiedDomain) -> anyhow::Result<Recheck> {
     let token = match &domain.token {
         Some(token) => token.clone(),
         None => match token_to_keep(resolver, domain).await? {
@@ -124,7 +140,6 @@ pub async fn recheck_domain(
             json!({ "domain": domain.name, "ownerId": domain.owner_id, "missingSince": since }),
         );
         released_alarm(&domain.name).spawn();
-        remove_released_domain(mailgun, &domain.name).await;
         return Ok(Recheck::Released);
     }
     Ok(Recheck::Missing { since, first })
@@ -174,6 +189,23 @@ fn missing_alarm(name: &str) -> Alarm {
     .field("domain", name)
 }
 
+/// A re-check run that failed: the listing (`None`), or `count` domains, the
+/// first of them `name`. One key, so a database failing for hours alarms
+/// within the monitor's cooldown rather than for every run.
+fn recheck_failed_alarm(failed: Option<(usize, &str)>, error: &str) -> Alarm {
+    let what = match failed {
+        None => "The verified domains could not be listed, so none was re-checked.".to_string(),
+        Some((1, name)) => format!("**Domain:** {name}\nIts verification record could not be re-checked."),
+        Some((count, name)) => {
+            format!("**Domains:** {name} and {} more\nTheir verification records could not be re-checked.", count - 1)
+        }
+    };
+    Alarm::error("domain.recheck_failed", "Domain Re-check Failed", format!("{what}\n**Error:** {error}"))
+        .key("domain.recheck_failed")
+        .detail(error)
+        .field("failed", failed.map(|(count, _)| count))
+}
+
 fn released_alarm(name: &str) -> Alarm {
     Alarm::warning(
         "domain.released",
@@ -188,4 +220,4 @@ fn released_alarm(name: &str) -> Alarm {
 
 #[cfg(test)]
 #[path = "domain_recheck_tests.rs"]
-mod tests;
+pub(crate) mod tests;

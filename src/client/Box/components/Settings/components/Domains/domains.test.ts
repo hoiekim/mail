@@ -355,15 +355,37 @@ describe("Settings › Domains", () => {
       const before = reads();
       await press(verificationOf(container).section!, "Check now");
       expect(posted).toEqual([{ path: "/api/domains/record/check", body: { name: "example.org" } }]);
-      expect(container.querySelector("[role=alert]")?.textContent).toBe(refusal);
+      // Under the button pressed, which may be far down the page.
+      const { section } = verificationOf(container);
+      expect(section?.querySelector("[role=alert]")?.textContent).toBe(refusal);
+      expect(container.querySelectorAll("[role=alert]").length).toBe(1);
       expect(reads()).toBe(before + 1);
 
       await press(verificationOf(container).section!, "Check now");
       expect(container.querySelector("[role=alert]")).toBeNull();
-      expect(container.querySelector("[role=status]")?.textContent).toBe(
+      expect(verificationOf(container).section?.querySelector("[role=status]")?.textContent).toBe(
         "example.org's verification record is in place."
       );
       expect(reads()).toBe(before + 2);
+    } finally {
+      await teardown();
+    }
+  });
+
+  it("says at the top of the page why a domain the check released is gone", async () => {
+    domains = { ...domains, domains: [ownName, { ...ownDomain, verification: kept }] };
+    const released = "example.org's verification record was missing for 14 days, so it is no longer yours.";
+    postAnswers = [{ status: "failed", message: released }];
+    const { container, press, teardown } = await mountDomains();
+    try {
+      const section = verificationOf(container).section!;
+      // The re-read list no longer has it.
+      domains = { ...domains, domains: [ownName] };
+      await press(section, "Check now");
+      expect(verificationOf(container).section).toBeNull();
+      const alerts = Array.from(container.querySelectorAll("[role=alert]"));
+      expect(alerts.map((alert) => alert.textContent)).toEqual([released]);
+      expect(alerts[0].closest(".domain-verification")).toBeNull();
     } finally {
       await teardown();
     }

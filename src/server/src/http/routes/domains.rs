@@ -10,7 +10,8 @@ use super::route::{auth_required, dispatch, ApiResponse, Reply, Route};
 use crate::domain_recheck::{recheck_domain, release_at, Recheck};
 use crate::domains::{
     check_verification_record, current_resolver, is_in_served_zone, mail_servers_of, new_verification_token,
-    normalize_domain_name, served_zone, verification_record, MailServer, VerificationCheck, VerificationRecord,
+    normalize_domain_name, served_zone, verification_record, DnsResolver, MailServer, VerificationCheck,
+    VerificationRecord,
 };
 use crate::http::request::HttpRequest;
 use crate::http::respond::Response;
@@ -242,35 +243,51 @@ async fn delete_domain(req: &mut HttpRequest) -> anyhow::Result<Reply> {
 /// verified, now, as the re-check every few hours does.
 async fn post_record_check(req: &mut HttpRequest) -> anyhow::Result<Reply> {
     let user = session_user(req)?;
-    let Some(domain) = owned_domain(&user.id, name_field(req).as_deref()).await? else {
-        return Ok(ApiResponse::failed("You can only check a domain you own.").into());
+    let name = name_field(req);
+    Ok(check_record(&user.id, name.as_deref(), current_resolver().as_ref(), MailgunApi::from_env()).await?.into())
+}
+
+/// [`post_record_check`]'s answer, with these DNS lookups. A domain the check
+/// releases is removed from Mailgun off the answer's path, as
+/// [`delete_domain`] does.
+async fn check_record(
+    user_id: &str,
+    name: Option<&str>,
+    resolver: &dyn DnsResolver,
+    mailgun: MailgunApi,
+) -> anyhow::Result<ApiResponse> {
+    let Some(domain) = owned_domain(user_id, name).await? else {
+        return Ok(ApiResponse::failed("You can only check a domain you own."));
     };
     if is_in_served_zone(&domain.name) || domain.verified_at.is_none() {
-        return Ok(ApiResponse::failed(format!("{} has no verification record to check.", domain.name)).into());
+        return Ok(ApiResponse::failed(format!("{} has no verification record to check.", domain.name)));
     }
     let name = domain.name.clone();
-    let outcome = recheck_domain(current_resolver().as_ref(), &MailgunApi::from_env(), &VerifiedDomain::of(&domain)).await?;
-    let reply = match outcome {
-        Recheck::Found => match get_domain_access(&user.id, &name).await? {
+    let changed = || ApiResponse::failed("This domain changed. Reload and try again.");
+    Ok(match recheck_domain(resolver, &VerifiedDomain::of(&domain)).await? {
+        Recheck::Found => match get_domain_access(user_id, &name).await? {
             Some(access) => ApiResponse::success_with(to_domain_entry(&access).await?),
-            None => ApiResponse::failed("This domain changed. Reload and try again."),
+            None => changed(),
         },
-        Recheck::Missing { .. } => match get_domain_access(&user.id, &name).await?.and_then(|access| access.record) {
+        Recheck::Missing { .. } => match get_domain_access(user_id, &name).await?.and_then(|access| access.record) {
             Some(kept) => {
                 let VerificationRecord { host, value, .. } = verification_record(&name, &kept.token);
                 ApiResponse::failed(format!(
                     "No TXT record {host} with the value {value} was found. DNS changes can take a while to show up."
                 ))
             }
-            None => ApiResponse::failed("This domain changed. Reload and try again."),
+            None => changed(),
         },
-        Recheck::Released => ApiResponse::failed(format!(
-            "{name}'s verification record was missing for {RECORD_MISSING_DAYS} days, so it is no longer yours."
-        )),
+        Recheck::Released => {
+            let released = name.clone();
+            tokio::spawn(async move { remove_released_domain(&mailgun, &released).await });
+            ApiResponse::failed(format!(
+                "{name}'s verification record was missing for {RECORD_MISSING_DAYS} days, so it is no longer yours."
+            ))
+        }
         Recheck::Unavailable => ApiResponse::failed("DNS could not be reached. Try again in a minute."),
-        Recheck::Moved => ApiResponse::failed("This domain changed. Reload and try again."),
-    };
-    Ok(reply.into())
+        Recheck::Moved => changed(),
+    })
 }
 
 /// The domain named, when the user owns it.
@@ -453,6 +470,183 @@ pub async fn handle_domains(req: &mut HttpRequest, path: &str) -> anyhow::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod record_check {
+        use std::time::Duration;
+
+        use futures_util::future::BoxFuture;
+        use hoie_database_client::Update;
+
+        use super::*;
+        use crate::domain_recheck::tests::{mailgun_answering, missing_for, new_user, proved, row, Txt};
+        use crate::domains::DnsLookupError;
+        use crate::postgres::pool::test_database;
+        use crate::postgres::repositories::domains::{assign_domain, find_domain};
+        use crate::postgres::schema::{self, INDEX_DOMAINS_NAME};
+        use crate::postgres::{pool, Executor};
+        use hoie_database_client::KeyRange;
+
+        fn answer(response: ApiResponse) -> Value {
+            serde_json::to_value(response).unwrap()
+        }
+
+        /// DNS that, while it is asked, sees the domain proved by someone
+        /// else with a record of their own.
+        struct MovedMeanwhile {
+            name: &'static str,
+            to: String,
+        }
+
+        impl DnsResolver for MovedMeanwhile {
+            fn resolve_txt<'a>(&'a self, _host: &'a str) -> BoxFuture<'a, Result<Vec<Vec<String>>, DnsLookupError>> {
+                Box::pin(async move {
+                    let domains = schema::table("domains");
+                    let update = domains.assign(
+                        Update::table("domains").index(INDEX_DOMAINS_NAME, KeyRange::eq([self.name])),
+                        &[("user_id", self.to.as_str().into()), ("token", "theirs".into())],
+                    );
+                    pool().update(update).await.unwrap();
+                    Err(DnsLookupError::NoRecord)
+                })
+            }
+
+            fn resolve_mx<'a>(&'a self, _host: &'a str) -> BoxFuture<'a, Result<Vec<(u16, String)>, DnsLookupError>> {
+                Box::pin(async { Err(DnsLookupError::NoRecord) })
+            }
+        }
+
+        #[test]
+        fn answers_each_thing_a_look_can_find() {
+            test_database::run(async {
+                if !test_database::ready().await {
+                    return;
+                }
+                let (mailgun, _) = mailgun_answering(true).await;
+                let owner = new_user("route-check-owner").await;
+                let name = "route.recheck.test";
+                proved(&owner, name, "route-token").await;
+                let dns = Txt::default();
+                let check = |dns: &'static dyn DnsResolver| {
+                    let (owner, mailgun) = (owner.clone(), mailgun.clone());
+                    async move { answer(check_record(&owner, Some(name), dns, mailgun).await.unwrap()) }
+                };
+                let dns: &'static Txt = Box::leak(Box::new(dns));
+
+                dns.set(name, Err(DnsLookupError::Unavailable));
+                assert_eq!(
+                    check(dns).await,
+                    json!({ "status": "failed", "message": "DNS could not be reached. Try again in a minute." })
+                );
+
+                dns.set(name, Err(DnsLookupError::NoRecord));
+                assert_eq!(
+                    check(dns).await,
+                    json!({
+                        "status": "failed",
+                        "message": "No TXT record _mail-verification.route.recheck.test with the value mail-verification=route-token was found. DNS changes can take a while to show up.",
+                    })
+                );
+                let missing_since = row(name).await.unwrap().opt_text("record_missing_since").expect("dated");
+
+                dns.values(name, &["route-token"]);
+                let found = check(dns).await;
+                assert_eq!(found["status"], "success");
+                assert_eq!(found["body"]["name"], name);
+                assert_eq!(found["body"]["role"], "owner");
+                let verification = &found["body"]["verification"];
+                assert_eq!(verification["record"]["value"], "mail-verification=route-token");
+                assert_eq!((verification["missingSince"].clone(), verification["releaseAt"].clone()), (Value::Null, Value::Null));
+                assert_ne!(verification["checkedAt"], Value::Null);
+                assert_ne!(Some(missing_since), row(name).await.unwrap().opt_text("record_missing_since"));
+            })
+        }
+
+        #[test]
+        fn a_domain_moved_meanwhile_is_reported_as_changed() {
+            test_database::run(async {
+                if !test_database::ready().await {
+                    return;
+                }
+                let (mailgun, _) = mailgun_answering(true).await;
+                let owner = new_user("route-moved-owner").await;
+                let next = new_user("route-moved-next").await;
+                let name = "route-moved.recheck.test";
+                proved(&owner, name, "route-moved-token").await;
+                let dns = MovedMeanwhile { name, to: next.clone() };
+                assert_eq!(
+                    answer(check_record(&owner, Some(name), &dns, mailgun).await.unwrap()),
+                    json!({ "status": "failed", "message": "This domain changed. Reload and try again." })
+                );
+                assert_eq!(row(name).await.unwrap().text("user_id"), next);
+            })
+        }
+
+        #[test]
+        fn a_release_answers_at_once_and_leaves_mailgun_to_finish_on_its_own() {
+            test_database::run(async {
+                if !test_database::ready().await {
+                    return;
+                }
+                // Mailgun takes the request and never answers it.
+                let (mailgun, calls) = mailgun_answering(false).await;
+                let owner = new_user("route-release-owner").await;
+                let name = "route-release.recheck.test";
+                proved(&owner, name, "route-release-token").await;
+                missing_for(name, RECORD_MISSING_DAYS + 1).await;
+                let dns = Txt::default();
+                let answered = tokio::time::timeout(Duration::from_secs(5), check_record(&owner, Some(name), &dns, mailgun))
+                    .await
+                    .expect("the answer does not wait on Mailgun")
+                    .unwrap();
+                assert_eq!(
+                    answer(answered),
+                    json!({
+                        "status": "failed",
+                        "message": "route-release.recheck.test's verification record was missing for 14 days, so it is no longer yours.",
+                    })
+                );
+                assert!(find_domain(name).await.unwrap().is_none());
+                let removal = format!("DELETE /v3/domains/{name}");
+                for _ in 0..50 {
+                    if calls.lock().unwrap().contains(&removal) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                assert_eq!(*calls.lock().unwrap(), [removal], "Mailgun is still asked to remove it");
+            })
+        }
+
+        #[test]
+        fn only_a_verified_domain_of_ones_own_is_checked() {
+            test_database::run(async {
+                if !test_database::ready().await {
+                    return;
+                }
+                let (mailgun, calls) = mailgun_answering(true).await;
+                let owner = new_user("route-refuse-owner").await;
+                let stranger = new_user("route-refuse-stranger").await;
+                let name = "route-refuse.recheck.test";
+                proved(&owner, name, "route-refuse-token").await;
+                assert!(assign_domain(&owner, "route-assigned.recheck.test").await.unwrap());
+                let dns = Txt::default();
+                let refusal = |message: &str| json!({ "status": "failed", "message": message });
+                let check = |user: &str, name: Option<&'static str>| {
+                    let (user, mailgun) = (user.to_string(), mailgun.clone());
+                    let dns = &dns;
+                    async move { answer(check_record(&user, name, dns, mailgun).await.unwrap()) }
+                };
+                assert_eq!(check(&stranger, Some(name)).await, refusal("You can only check a domain you own."));
+                assert_eq!(check(&owner, None).await, refusal("You can only check a domain you own."));
+                assert_eq!(
+                    check(&owner, Some("route-assigned.recheck.test")).await,
+                    refusal("route-assigned.recheck.test has no verification record to check.")
+                );
+                assert_eq!(row(name).await.unwrap().opt_text("record_missing_since"), None, "nothing was looked at");
+                assert!(calls.lock().unwrap().is_empty());
+            })
+        }
+    }
 
     #[test]
     fn mail_servers_are_routed() {
