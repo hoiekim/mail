@@ -54,7 +54,7 @@ fn send_definition() -> Value {
     json!({
         "name": SEND_MAIL,
         "title": "Send mail",
-        "description": "Sends a mail as the user, at once: it cannot be called back. It goes out from an address on a domain the user sends from, and a copy is kept in their Sent. Give in_reply_to to send it as a reply in that mail's conversation; recipients and subject are still yours to set. Send only what the user asked to send.",
+        "description": "Sends a mail as the user, at once: it cannot be called back. It goes out from an address on a domain the user sends from, and a copy is kept in their Sent. Name at least one recipient in to, cc or bcc. Give in_reply_to to send it as a reply in that mail's conversation; recipients and subject are still yours to set. Send only what the user asked to send.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -67,7 +67,7 @@ fn send_definition() -> Value {
                 "text": { "type": "string", "description": "The body, as plain text. Lines starting with > are shown as quoted." },
                 "in_reply_to": { "type": "string", "description": "The id of the mail this one answers, from search_mail, list_mail or get_thread." },
             },
-            "required": ["from", "to", "subject", "text"],
+            "required": ["from", "subject", "text"],
         },
         "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true },
     })
@@ -658,7 +658,7 @@ mod tests {
         let send = definitions(Access::ReadSend)[5].clone();
         assert_eq!(send["annotations"]["readOnlyHint"], false);
         assert_eq!(send["annotations"]["openWorldHint"], true);
-        assert_eq!(send["inputSchema"]["required"], json!(["from", "to", "subject", "text"]));
+        assert_eq!(send["inputSchema"]["required"], json!(["from", "subject", "text"]));
         let properties: Vec<&String> = send["inputSchema"]["properties"].as_object().unwrap().keys().collect();
         let mut expected = ["from", "from_name", "to", "cc", "bcc", "subject", "text", "in_reply_to"];
         expected.sort();
