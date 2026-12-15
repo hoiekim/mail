@@ -468,7 +468,8 @@ describe("Settings › Domains", () => {
     const chosen = { ...ownDomain, sendsVia: "smtp" as const };
     postAnswers = [
       { status: "failed", message: refusal },
-      { status: "success", body: chosen }
+      { status: "success", body: chosen },
+      { status: "success", body: ownDomain }
     ];
     const { press, sendingSection, teardown } = await mountDomains();
     try {
@@ -479,6 +480,11 @@ describe("Settings › Domains", () => {
       const { section, choice } = sendingSection();
       expect(choice).toEqual(["Mailgun", "SMTP, from this server (chosen)"]);
       expect(section?.querySelector("[role=alert]")).toBeNull();
+      // Nor does it come back with Mailgun.
+      domains = { ...domains, domains: [ownName, ownDomain] };
+      await press(sendingSection().section!, "Mailgun");
+      expect(sendingSection().choice).toEqual(["Mailgun (chosen)", "SMTP, from this server"]);
+      expect(sendingSection().section?.querySelector("[role=alert]")).toBeNull();
     } finally {
       await teardown();
     }
@@ -498,6 +504,25 @@ describe("Settings › Domains", () => {
       expect(buttons).toEqual(["Try again"]);
       expect(section?.open).toBe(true);
       expect(requested.filter((path) => path.endsWith("/sending"))).toEqual([]);
+    } finally {
+      await teardown();
+    }
+  });
+
+  it("says this server can't step in for a domain Mailgun doesn't send for yet, when its settings can't be used", async () => {
+    const unusable =
+      "This server can't deliver this domain's mail itself while one of its settings can't be used, " +
+      "so its mail goes out only once Mailgun sends for it. Whoever runs this server can find which " +
+      "setting in its log.";
+    domains = { ...domains, domains: [ownName, ownDomain], smtpDelivery: true };
+    direct = { status: "failed", message: unusable };
+    const { sendingSection, teardown } = await mountDomains();
+    try {
+      const block = sendingSection().section?.querySelector(".direct-delivery") as HTMLElement | null;
+      expect(block?.textContent).toContain(unusable);
+      // Mailgun's own records still show above it.
+      expect(sendingSection().rows.length).toBe(2);
+      expect(sendingSection().buttons).toEqual(["Check now", "Try again"]);
     } finally {
       await teardown();
     }

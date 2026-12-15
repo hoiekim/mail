@@ -717,7 +717,8 @@ fn unusable_alarm(reason: &str) -> Alarm {
         "SMTP Delivery Can't Be Used",
         format!(
             "**Reason:** {reason}\n\nSMTP_FALLBACK is on, but this server can't deliver mail itself. \
-             Until this is fixed, domains set to SMTP send through Mailgun."
+             Until this is fixed, domains set to SMTP send through Mailgun, \
+             and a send Mailgun refuses fails."
         ),
     )
     .detail(reason.to_string())

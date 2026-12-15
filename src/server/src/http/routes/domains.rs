@@ -348,9 +348,22 @@ async fn post_sending_verify(req: &mut HttpRequest) -> anyhow::Result<Reply> {
 }
 
 /// What the owner is told when this server is set to deliver mail itself
-/// but one of its settings can't be used.
-const DIRECT_UNUSABLE: &str = "This server is set to deliver mail itself, but one of its settings can't be used, \
-     so it sends through Mailgun for now. Whoever runs it can find which in the server's log.";
+/// but one of its settings can't be used: a domain set to SMTP sends through
+/// Mailgun meanwhile, and one set to Mailgun gets no help when Mailgun won't
+/// send for it.
+fn direct_unusable(via: SendsVia) -> &'static str {
+    match via {
+        SendsVia::Smtp => {
+            "This server is set to deliver mail itself, but one of its settings can't be used, \
+             so it sends through Mailgun for now. Whoever runs it can find which in the server's log."
+        }
+        SendsVia::Mailgun => {
+            "This server can't deliver this domain's mail itself while one of its settings can't be used, \
+             so its mail goes out only once Mailgun sends for it. Whoever runs this server can find which \
+             setting in its log."
+        }
+    }
+}
 
 /// The records the domain needs for mail this server delivers itself, when
 /// its owner chose SMTP or Mailgun won't send it, each checked in DNS;
@@ -358,16 +371,16 @@ const DIRECT_UNUSABLE: &str = "This server is set to deliver mail itself, but on
 /// is set to but can't.
 async fn get_direct(req: &mut HttpRequest) -> anyhow::Result<Reply> {
     let user = session_user(req)?;
-    let name = match choosing_domain(&user.id, Some(req.param("name"))).await? {
-        Ok(domain) => domain.name,
+    let domain = match choosing_domain(&user.id, Some(req.param("name"))).await? {
+        Ok(domain) => domain,
         Err(refusal) => return Ok(refusal.into()),
     };
     let records = match DirectDelivery::from_env().await {
-        Ok(Some(direct)) => Some(direct_records(&direct, &name).await),
+        Ok(Some(direct)) => Some(direct_records(&direct, &domain.name).await),
         Ok(None) => None,
         Err(reason) => {
             logger::error("SMTP_FALLBACK is on but can't be used", json!({ "reason": reason }));
-            return Ok(ApiResponse::failed(DIRECT_UNUSABLE).into());
+            return Ok(ApiResponse::failed(direct_unusable(domain.sends_via)).into());
         }
     };
     Ok(ApiResponse::success_with(records).into())
@@ -451,6 +464,13 @@ pub async fn handle_domains(req: &mut HttpRequest, path: &str) -> anyhow::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unusable_settings_are_worded_for_how_the_domain_sends() {
+        assert!(direct_unusable(SendsVia::Smtp).contains("so it sends through Mailgun for now"));
+        assert!(direct_unusable(SendsVia::Mailgun).contains("goes out only once Mailgun sends for it"));
+        assert!(!direct_unusable(SendsVia::Mailgun).contains("sends through Mailgun for now"));
+    }
 
     #[test]
     fn mail_servers_are_routed() {

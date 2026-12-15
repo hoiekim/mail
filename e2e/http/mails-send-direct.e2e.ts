@@ -403,19 +403,10 @@ describe("the served zone, when its owner chose SMTP", () => {
 describe("a server whose SMTP settings can't be used", () => {
   const BAD_HELO = "not a host";
   const reason = `SMTP_HELO_NAME "${BAD_HELO}" is not a host name`;
-
-  beforeAll(async () => {
-    await server.restart({ SMTP_HELO_NAME: BAD_HELO });
-  }, 60_000);
-
-  afterAll(async () => {
-    await server.restart({ SMTP_HELO_NAME: HELO });
-  }, 60_000);
-
-  test("sends a domain set to SMTP through Mailgun, and tells whoever runs the server", async () => {
-    // SMTP_FALLBACK is still on, so SMTP can still be chosen.
-    const chosen = await box.client.post("/api/domains/sends-via", { name: OWN, via: "smtp" });
-    expect(chosen.body).toEqual({
+  /** Sets OWN to SMTP, which SMTP_FALLBACK still allows, and checks that it took. */
+  const chooseSmtp = async () => {
+    const { body } = await box.client.post("/api/domains/sends-via", { name: OWN, via: "smtp" });
+    expect(body).toEqual({
       status: "success",
       body: {
         name: OWN,
@@ -427,6 +418,18 @@ describe("a server whose SMTP settings can't be used", () => {
         sendsVia: "smtp",
       },
     });
+  };
+
+  beforeAll(async () => {
+    await server.restart({ SMTP_HELO_NAME: BAD_HELO });
+  }, 60_000);
+
+  afterAll(async () => {
+    await server.restart({ SMTP_HELO_NAME: HELO });
+  }, 60_000);
+
+  test("sends a domain set to SMTP through Mailgun, and tells whoever runs the server", async () => {
+    await chooseSmtp();
     try {
       const { body } = await box.client.post("/api/mails/send", { ...MAIL, senderDomain: OWN });
       expect(body).toEqual({ status: "success" });
@@ -438,7 +441,7 @@ describe("a server whose SMTP settings can't be used", () => {
           title: "🚨 Mail Server Error: SMTP Delivery Can't Be Used",
           description:
             `**Reason:** ${reason}\n\nSMTP_FALLBACK is on, but this server can't deliver mail itself. ` +
-            "Until this is fixed, domains set to SMTP send through Mailgun.",
+            "Until this is fixed, domains set to SMTP send through Mailgun, and a send Mailgun refuses fails.",
         },
       ]);
     } finally {
@@ -446,12 +449,28 @@ describe("a server whose SMTP settings can't be used", () => {
     }
   });
 
-  test("tells the owner, rather than listing no records", async () => {
+  test("tells the owner of a domain set to SMTP that it sends through Mailgun for now", async () => {
+    await chooseSmtp();
+    try {
+      const { body } = await box.client.get(`/api/domains/${OWN}/direct`);
+      expect(body).toEqual(
+        failed(
+          "This server is set to deliver mail itself, but one of its settings can't be used, " +
+            "so it sends through Mailgun for now. Whoever runs it can find which in the server's log."
+        )
+      );
+    } finally {
+      await box.client.post("/api/domains/sends-via", { name: OWN, via: "mailgun" });
+    }
+  });
+
+  test("tells the owner of a domain set to Mailgun that this server can't step in", async () => {
     const { body } = await box.client.get(`/api/domains/${OWN}/direct`);
     expect(body).toEqual(
       failed(
-        "This server is set to deliver mail itself, but one of its settings can't be used, " +
-          "so it sends through Mailgun for now. Whoever runs it can find which in the server's log."
+        "This server can't deliver this domain's mail itself while one of its settings can't be used, " +
+          "so its mail goes out only once Mailgun sends for it. Whoever runs this server can find which " +
+          "setting in its log."
       )
     );
   });

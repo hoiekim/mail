@@ -612,6 +612,7 @@ fn a_setting_that_cant_be_used_alarms_whoever_runs_the_server() {
     assert_eq!(
         alarm.webhook_description(),
         "**Reason:** SMTP_RELAY \"a:b:c\" is not host[:port]\n\nSMTP_FALLBACK is on, but this server can't \
-         deliver mail itself. Until this is fixed, domains set to SMTP send through Mailgun."
+         deliver mail itself. Until this is fixed, domains set to SMTP send through Mailgun, \
+         and a send Mailgun refuses fails."
     );
 }

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "react-query";
 
 import type {
@@ -60,6 +60,12 @@ const Sending = ({ name, isZone, sendsVia, smtpDelivery, isOnline, offlineTitle 
     { enabled: asksMailgun, retry: false, refetchOnWindowFocus: false, refetchInterval: false }
   );
   const direct = useDirectRecords(name, viaSmtp);
+
+  // What Mailgun answered to Set up sending or Check now stops applying once
+  // the domain stops asking Mailgun.
+  useEffect(() => {
+    if (!asksMailgun) setError(null);
+  }, [asksMailgun]);
 
   // Mailgun's answer replaces what the page shows only once it arrived.
   const settle = (res: ApiResponse<SendingPostResponse>) => {
@@ -228,7 +234,6 @@ const Sending = ({ name, isZone, sendsVia, smtpDelivery, isOnline, offlineTitle 
         offlineTitle={offlineTitle}
       />
       {renderChosen()}
-      {/* What Mailgun answered to Set up sending or Check now, while Mailgun sends. */}
       {asksMailgun && error ? (
         <div className="allowlist-error" role="alert">
           {error}
