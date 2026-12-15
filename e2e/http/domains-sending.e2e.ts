@@ -152,8 +152,13 @@ describe("choosing how a domain sends", () => {
     const viewed = (await viewer.client.get("/api/domains")).body.body.domains.find(
       (domain: { name: string }) => domain.name === OWN
     );
-    expect(viewed).toBeDefined();
-    expect(viewed.sendsVia).toBeUndefined();
+    expect(viewed).toEqual({
+      name: OWN,
+      role: "viewer",
+      owner: owner.username,
+      managedByServer: false,
+      verifiedAt: null,
+    });
   });
 
   test("SMTP is refused while this server doesn't deliver mail itself, and nothing is stored", async () => {

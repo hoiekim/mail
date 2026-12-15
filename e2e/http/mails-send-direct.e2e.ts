@@ -251,6 +251,11 @@ describe("a domain whose owner chose SMTP", () => {
     viewers: [],
     sendsVia,
   });
+  /** Sets OWN to SMTP, and checks that it took, so a later Mailgun request means something. */
+  const chooseSmtp = async () => {
+    const { body } = await box.client.post("/api/domains/sends-via", { name: OWN, via: "smtp" });
+    expect(body).toEqual({ status: "success", body: entry("smtp") });
+  };
 
   test("the owner is told SMTP can be chosen, and chooses it", async () => {
     const listed = await box.client.get("/api/domains");
@@ -266,7 +271,7 @@ describe("a domain whose owner chose SMTP", () => {
   });
 
   test("sends its mail over SMTP without asking Mailgun, signed for the domain, and is kept in Sent", async () => {
-    await box.client.post("/api/domains/sends-via", { name: OWN, via: "smtp" });
+    await chooseSmtp();
     try {
       const before = await countMails(server, box.id);
       const { body } = await box.client.post("/api/mails/send", { ...MAIL, senderDomain: OWN, cc: "pal@remote.example" });
@@ -287,7 +292,7 @@ describe("a domain whose owner chose SMTP", () => {
   });
 
   test("sends one message per Bcc address over SMTP too", async () => {
-    await box.client.post("/api/domains/sends-via", { name: OWN, via: "smtp" });
+    await chooseSmtp();
     try {
       // With no To or Cc outside the served zone, each Bcc address gets its own message.
       const { body } = await box.client.post("/api/mails/send", {
@@ -306,7 +311,7 @@ describe("a domain whose owner chose SMTP", () => {
   });
 
   test("leaves the account's own name, which sends as the served zone does, with Mailgun", async () => {
-    await box.client.post("/api/domains/sends-via", { name: OWN, via: "smtp" });
+    await chooseSmtp();
     try {
       const { body } = await box.client.post("/api/mails/send", MAIL);
       expect(body).toEqual({ status: "success" });
@@ -318,7 +323,7 @@ describe("a domain whose owner chose SMTP", () => {
   });
 
   test("sends through Mailgun again once its owner chooses Mailgun", async () => {
-    await box.client.post("/api/domains/sends-via", { name: OWN, via: "smtp" });
+    await chooseSmtp();
     const { body } = await box.client.post("/api/domains/sends-via", { name: OWN, via: "mailgun" });
     expect(body).toEqual({ status: "success", body: entry("mailgun") });
     expect((await box.client.post("/api/mails/send", { ...MAIL, senderDomain: OWN })).body).toEqual({ status: "success" });
