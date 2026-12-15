@@ -823,12 +823,20 @@ describe("a grant made through single sign-on", () => {
     }
   };
 
-  /** Allows a connector from `client`'s browser, through the provider's sign-in as `who`. */
-  const allowThroughProvider = async (client: ApiClient, who: Identity) => {
+  /**
+   * Allows a connector from `client`'s browser, through the provider's sign-in
+   * as `who`; `scope` is what the client asks for, `extra` what the form posts besides.
+   */
+  const allowThroughProvider = async (
+    client: ApiClient,
+    who: Identity,
+    scope = "mail.read",
+    extra: Record<string, string> = {}
+  ) => {
     const registration = await register(client);
     const { verifier, challenge } = pkce();
-    const params = authorizeParams(registration.client_id, challenge);
-    const sent = await decide(client, params);
+    const params = authorizeParams(registration.client_id, challenge, "state-1", scope);
+    const sent = await decide(client, params, extra);
     expect(sent.status).toBe(302);
     const authorizeUrl = new URL(sent.headers.get("location")!);
     expect(`${authorizeUrl.origin}${authorizeUrl.pathname}`).toBe(`${issuer.issuer}/oauth/authorize`);
@@ -842,8 +850,13 @@ describe("a grant made through single sign-on", () => {
   };
 
   /** Connects as `who` and redeems the code: the tokens. */
-  const connectThroughProvider = async (client: ApiClient, who: Identity = alice) => {
-    const { registration, verifier, back } = await allowThroughProvider(client, who);
+  const connectThroughProvider = async (
+    client: ApiClient,
+    who: Identity = alice,
+    scope = "mail.read",
+    extra: Record<string, string> = {}
+  ) => {
+    const { registration, verifier, back } = await allowThroughProvider(client, who, scope, extra);
     expect(back.status).toBe(302);
     const location = new URL(back.headers.get("location")!);
     expect(`${location.origin}${location.pathname}`).toBe(CALLBACK);
@@ -857,7 +870,10 @@ describe("a grant made through single sign-on", () => {
       code_verifier: verifier,
     });
     expect(status).toBe(200);
-    return { clientId: registration.client_id as string, ...(body as { access_token: string; refresh_token: string }) };
+    return {
+      clientId: registration.client_id as string,
+      ...(body as { access_token: string; refresh_token: string; scope: string }),
+    };
   };
 
   const ping = async (token: string) => (await rpc(sso.client(), token, "ping")).status;
@@ -900,6 +916,25 @@ describe("a grant made through single sign-on", () => {
     });
     expect(asCookie.body.body.user).toBeUndefined();
     expect((await grantRows()).length).toBe(1);
+  });
+
+  test("the access picked on the page survives the provider's sign-in, and its refresh", async () => {
+    const toolNames = async (token: string) => {
+      const { body } = await rpc(sso.client(), token, "tools/list");
+      return (body.result.tools as { name: string }[]).map((tool) => tool.name);
+    };
+    for (const [access, scope, sends] of [
+      ["read", "mail.read", false],
+      ["send", "mail.read mail.send", true],
+    ] as const) {
+      const tokens = await connectThroughProvider(sso.client(), alice, "mail.read mail.send", { access });
+      expect({ access, scope: tokens.scope }).toEqual({ access, scope });
+      expect({ access, sends: (await toolNames(tokens.access_token)).includes("send_mail") }).toEqual({ access, sends });
+      const refreshed = await refresh(tokens.clientId, tokens.refresh_token);
+      expect({ access, status: refreshed.status, scope: refreshed.body.scope }).toEqual({ access, status: 200, scope });
+    }
+    // Nothing picked reads.
+    expect((await connectThroughProvider(sso.client(), alice, "mail.read mail.send")).scope).toBe("mail.read");
   });
 
   test("leaves the browser's own single sign-on session as it was", async () => {
@@ -1180,7 +1215,7 @@ describe("sending", () => {
     const copy = await server.db.one<Record<string, any>>("mails", { user_id: box.id, sent: true });
     expect(copy).toMatchObject({ subject: "Lunch on Friday", sent: true, text: "Are you free?\nSay 12:30." });
 
-    // A refresh keeps what the user allowed: it neither drops sending nor widens reading.
+    // A refresh keeps sending, as the user allowed it.
     const refreshed = await redeem(box.client, {
       grant_type: "refresh_token",
       refresh_token: tokens.refresh_token,
@@ -1237,9 +1272,12 @@ describe("sending", () => {
       "Invalid recipient address: not an address",
     );
     expect((await send({ from: `two words@${box.domain}` })).content[0]!.text).toBe("Invalid sender format");
-    expect((await send({ from: box.address(), from_name: "A\r\nBcc: x@y.example" })).content[0]!.text).toBe(
-      "Invalid sender name",
-    );
+    // A name may not show another mailbox in From, nor break the header.
+    for (const from_name of ["Support <support@bank.example>, x", "A\r\nBcc: x@y.example"]) {
+      expect((await send({ from: box.address(), from_name })).content[0]!.text).toBe(
+        'from_name may not hold < > @ , ; : " \\ ( ) [ ] or a line break.',
+      );
+    }
     expect(server.mailgun.requests).toHaveLength(0);
     expect(await server.db.count("mails", { user_id: box.id })).toBe(0);
   });

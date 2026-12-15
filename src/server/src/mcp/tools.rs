@@ -59,7 +59,7 @@ fn send_definition() -> Value {
             "type": "object",
             "properties": {
                 "from": { "type": "string", "description": "The address to send from, on a domain the user sends from, such as the addresses list_accounts lists under sent." },
-                "from_name": { "type": "string", "description": "The name shown with the From address. Omit for none." },
+                "from_name": { "type": "string", "description": "The name shown with the From address, such as Alice Kim, with none of < > @ , ; : \" \\ ( ) [ ]. Omit for none." },
                 "to": addresses("Recipients"),
                 "cc": addresses("Copied recipients"),
                 "bcc": addresses("Hidden recipients"),
@@ -459,6 +459,10 @@ fn address_list_argument(arguments: &Map<String, Value>, key: &str) -> Result<Op
     Ok(Some(joined).filter(|list| list.split(',').any(|address| !js::trim(address).is_empty())))
 }
 
+/// Characters with a meaning in an address, which a `from_name` may not hold.
+const NAME_MARKS: &str = "<>@,;:\"\\()[]";
+const NAME_REFUSED: &str = "from_name may not hold < > @ , ; : \" \\ ( ) [ ] or a line break.";
+
 /// A `from` address split into its local part and its domain, lower-cased.
 fn split_from(from: &str) -> Option<(String, String)> {
     let (local, domain) = js::trim(from).rsplit_once('@')?;
@@ -485,6 +489,11 @@ fn outgoing(arguments: &Map<String, Value>) -> Result<Outgoing, String> {
     let from = string_argument(arguments, "from")?.ok_or("from is required.")?;
     let (sender, domain) = split_from(&from).ok_or("from must be an address, such as you@example.com.")?;
     let from_name = string_argument(arguments, "from_name")?.filter(|name| !js::trim(name).is_empty());
+    // The name goes into From as it is written: one holding an address's
+    // marks could show another mailbox there, one the user doesn't own.
+    if from_name.as_deref().is_some_and(|name| name.chars().any(|c| NAME_MARKS.contains(c) || c.is_control())) {
+        return Err(NAME_REFUSED.into());
+    }
     let to = address_list_argument(arguments, "to")?;
     let cc = address_list_argument(arguments, "cc")?;
     let bcc = address_list_argument(arguments, "bcc")?;
@@ -649,6 +658,19 @@ mod tests {
         assert_eq!(send["annotations"]["readOnlyHint"], false);
         assert_eq!(send["annotations"]["openWorldHint"], true);
         assert_eq!(send["inputSchema"]["required"], json!(["from", "to", "subject", "text"]));
+        let properties: Vec<&String> = send["inputSchema"]["properties"].as_object().unwrap().keys().collect();
+        let mut expected = ["from", "from_name", "to", "cc", "bcc", "subject", "text", "in_reply_to"];
+        expected.sort();
+        let mut properties: Vec<&str> = properties.iter().map(|key| key.as_str()).collect();
+        properties.sort();
+        assert_eq!(properties, expected);
+        for list in ["to", "cc", "bcc"] {
+            assert_eq!(
+                send["inputSchema"]["properties"][list]["anyOf"],
+                json!([{ "type": "string" }, { "type": "array", "items": { "type": "string" } }]),
+                "{list}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -684,6 +706,12 @@ mod tests {
             parse(json!({ "from": " Alice@Example.TEST ", "to": ["b@x.test", "c@x.test"], "cc": "d@x.test", "bcc": [], "subject": "Hi", "text": "Hello", "from_name": " " })),
             Ok(("Alice".into(), "example.test".into(), None, Some("b@x.test, c@x.test".into()), Some("d@x.test".into()), None, "Hi".into(), "Hello".into(), None))
         );
+        for name in ["Support <support@bank.example>, x", "a@b", "Kim, Alice", "A\r\nBcc: x@y.example", "\"Q\""] {
+            let arguments = json!({ "from": "a@x.test", "to": "b@x.test", "subject": "s", "text": "t", "from_name": name });
+            assert_eq!(parse(arguments).unwrap_err(), NAME_REFUSED, "{name}");
+        }
+        let named = parse(json!({ "from": "a@x.test", "to": "b@x.test", "subject": "s", "text": "t", "from_name": "Alice O'Neil-Kim" }));
+        assert_eq!(named.unwrap().2, Some("Alice O'Neil-Kim".into()));
         // Only Bcc is still a recipient, as in the app.
         assert!(parse(json!({ "from": "a@x.test", "bcc": "b@x.test", "subject": "s", "text": "" })).is_ok());
         assert_eq!(parse(json!({ "from": "a@x.test", "to": " , ", "subject": "s", "text": "t" })).unwrap_err(), "to is required: name at least one recipient.");

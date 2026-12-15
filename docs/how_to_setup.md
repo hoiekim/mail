@@ -784,10 +784,14 @@ start, and **Read and send**; an agent that asks only to read
 tool, `send_mail`, which sends a plain-text mail as you, from an address on a
 domain you own, to anyone, and keeps a copy in Sent, as the web app's
 **Send** does. Mail does not ask you before each mail goes out. A reply names
-the mail it answers, and goes out in that conversation. A connection allowed
+the mail it answers, and goes out in that conversation. The name shown with
+the From address may not hold `<`, `>`, `@`, `,` or the like, so it cannot
+show another address. A connection allowed
 to read only is never offered `send_mail`, and a call to it is refused. To
-change what a connection may do, remove the connector in the agent, add it
-again and pick on the consent page.
+give an agent other access, remove the connector in the agent, add it again
+and pick on the consent page. Removing it does not end the old connection's
+access (see below): a connection allowed to send can still send until its
+thirty days end, or until you change your password, which ends it at once.
 
 How it signs in:
 
