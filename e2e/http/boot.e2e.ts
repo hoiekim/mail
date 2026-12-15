@@ -113,7 +113,7 @@ const SCHEMA: Record<string, { columns: string[]; primaryKey: string[]; indexes:
   domains: {
     columns: [
       "domain_id uuid", "name text", "user_id uuid", "verified_at timestamp", "created_at timestamp",
-      "token text", "record_checked_at timestamp", "record_missing_since timestamp",
+      "sends_via text", "token text", "record_checked_at timestamp", "record_missing_since timestamp",
     ],
     primaryKey: ["domain_id"],
     indexes: ["domains_name_key", "domains_user"],

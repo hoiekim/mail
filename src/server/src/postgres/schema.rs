@@ -507,6 +507,8 @@ fn domains() -> TableDef {
         .column(ColumnDef::new("user_id", Type::Uuid))
         .column(optional("verified_at", Type::Timestamp))
         .column(created("created_at"))
+        // How mail from it goes out: `smtp`, or none for Mailgun.
+        .column(optional("sends_via", Type::Text))
         // A verified domain keeps the record that proved it in DNS: the
         // token it holds, when it was last looked for, and since when it has
         // been missing. NULL for a domain this server or its operator

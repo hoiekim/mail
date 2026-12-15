@@ -1,11 +1,22 @@
 /**
  * POST /api/mails/send with `SMTP_FALLBACK` on: when Mailgun refuses a
- * message for good, the server delivers it itself, signed, here to a sink
- * that `SMTP_RELAY` names in place of each recipient's mail server.
+ * message for good, or the domain's owner chose SMTP, the server delivers it
+ * itself, signed, here to a sink that `SMTP_RELAY` names in place of each
+ * recipient's mail server.
  */
 import { createHash, createPublicKey, generateKeyPairSync, verify } from "crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { DOMAIN, giveDomains, startServer, startSmtpSink, waitFor, type SmtpSink, type TestServer } from "../harness";
+import {
+  ADMIN_PASSWORD,
+  DOMAIN,
+  giveDomains,
+  startServer,
+  startSmtpSink,
+  waitFor,
+  type ApiClient,
+  type SmtpSink,
+  type TestServer,
+} from "../harness";
 import { countMails, failed, latestMail, multipart, newMailbox, type Mailbox } from "./mails-helpers";
 
 const OWN = "direct.example.org";
@@ -219,12 +230,250 @@ describe("GET /api/domains/:name/direct", () => {
     });
   });
 
-  test("answers only for a domain the user owns outside the served zone", async () => {
+  test("answers only for a domain the user owns outside the served zone, or the zone", async () => {
     const { body } = await box.client.get(`/api/domains/${box.domain}/direct`);
-    expect(body).toEqual(failed(`${box.domain} sends through ${DOMAIN}, which this server sets up itself.`));
+    expect(body).toEqual(failed(`${box.domain} sends as ${DOMAIN} does, which its owner chooses.`));
     const stranger = await newMailbox(server, "stranger");
     expect((await stranger.client.get(`/api/domains/${OWN}/direct`)).body).toEqual(
-      failed("You can only set up sending for a domain you own.")
+      failed("You can only choose how a domain you own sends.")
+    );
+  });
+});
+
+describe("a domain whose owner chose SMTP", () => {
+  /** The owner's entry for OWN, as `GET /api/domains` and the route answer it. */
+  const entry = (sendsVia: "mailgun" | "smtp") => ({
+    name: OWN,
+    role: "owner",
+    owner: box.username,
+    managedByServer: false,
+    verifiedAt: null,
+    viewers: [],
+    sendsVia,
+  });
+  /** Sets OWN to SMTP, and checks that it took, so a later Mailgun request means something. */
+  const chooseSmtp = async () => {
+    const { body } = await box.client.post("/api/domains/sends-via", { name: OWN, via: "smtp" });
+    expect(body).toEqual({ status: "success", body: entry("smtp") });
+  };
+
+  test("the owner is told SMTP can be chosen, and chooses it", async () => {
+    const listed = await box.client.get("/api/domains");
+    expect(listed.body.body.smtpDelivery).toBe(true);
+    expect(listed.body.body.domains).toContainEqual(entry("mailgun"));
+    try {
+      const { body } = await box.client.post("/api/domains/sends-via", { name: OWN, via: "smtp" });
+      expect(body).toEqual({ status: "success", body: entry("smtp") });
+      expect((await box.client.get("/api/domains")).body.body.domains).toContainEqual(entry("smtp"));
+    } finally {
+      await box.client.post("/api/domains/sends-via", { name: OWN, via: "mailgun" });
+    }
+  });
+
+  test("sends its mail over SMTP without asking Mailgun, signed for the domain, and is kept in Sent", async () => {
+    await chooseSmtp();
+    try {
+      const before = await countMails(server, box.id);
+      const { body } = await box.client.post("/api/mails/send", { ...MAIL, senderDomain: OWN, cc: "pal@remote.example" });
+      expect(body).toEqual({ status: "success" });
+      expect(server.mailgun.requests).toEqual([]);
+      expect(sink.messages.length).toBe(1);
+      const [message] = sink.messages;
+      expect(message!.from).toBe(`box@${OWN}`);
+      expect(message!.to).toEqual(["friend@remote.example", "pal@remote.example"]);
+      expect(header(message!.data, "DKIM-Signature")).toContain(`d=${OWN}; s=e2e;`);
+      expect(dkimVerifies(message!.data, publicKey)).toBe(true);
+      expect(await countMails(server, box.id)).toBe(before + 1);
+      // Nothing was refused, so there is nothing for the operator to fix.
+      expect(server.alarms.alarms).toEqual([]);
+    } finally {
+      await box.client.post("/api/domains/sends-via", { name: OWN, via: "mailgun" });
+    }
+  });
+
+  test("sends one message per Bcc address over SMTP too", async () => {
+    await chooseSmtp();
+    try {
+      // With no To or Cc outside the served zone, each Bcc address gets its own message.
+      const { body } = await box.client.post("/api/mails/send", {
+        sender: MAIL.sender,
+        subject: MAIL.subject,
+        html: MAIL.html,
+        senderDomain: OWN,
+        bcc: "one@remote.example, two@remote.example",
+      });
+      expect(body).toEqual({ status: "success" });
+      expect(server.mailgun.requests).toEqual([]);
+      expect(sink.messages.map((message) => message.to).sort()).toEqual([["one@remote.example"], ["two@remote.example"]]);
+    } finally {
+      await box.client.post("/api/domains/sends-via", { name: OWN, via: "mailgun" });
+    }
+  });
+
+  test("leaves the account's own name, which sends as the served zone does, with Mailgun", async () => {
+    await chooseSmtp();
+    try {
+      const { body } = await box.client.post("/api/mails/send", MAIL);
+      expect(body).toEqual({ status: "success" });
+      expect(server.mailgun.requests.length).toBe(1);
+      expect(sink.messages).toEqual([]);
+    } finally {
+      await box.client.post("/api/domains/sends-via", { name: OWN, via: "mailgun" });
+    }
+  });
+
+  test("sends through Mailgun again once its owner chooses Mailgun", async () => {
+    await chooseSmtp();
+    const { body } = await box.client.post("/api/domains/sends-via", { name: OWN, via: "mailgun" });
+    expect(body).toEqual({ status: "success", body: entry("mailgun") });
+    expect((await box.client.post("/api/mails/send", { ...MAIL, senderDomain: OWN })).body).toEqual({ status: "success" });
+    expect(server.mailgun.requests.length).toBe(1);
+    expect(sink.messages).toEqual([]);
+  });
+});
+
+describe("the served zone, when its owner chose SMTP", () => {
+  let admin: ApiClient;
+  // The zone's whole entry, as its owner sees it.
+  const zoneEntry = (sendsVia: "mailgun" | "smtp") => ({
+    name: DOMAIN,
+    role: "owner",
+    owner: "admin",
+    managedByServer: true,
+    verifiedAt: null,
+    viewers: [],
+    sendsVia,
+  });
+
+  beforeAll(async () => {
+    admin = server.client();
+    await admin.login("admin", ADMIN_PASSWORD);
+  });
+
+  test("only the zone's owner chooses for it", async () => {
+    expect((await box.client.post("/api/domains/sends-via", { name: DOMAIN, via: "smtp" })).body).toEqual(
+      failed("You can only choose how a domain you own sends.")
+    );
+    const { body } = await admin.get("/api/domains");
+    expect(body.body.domains).toContainEqual(zoneEntry("mailgun"));
+  });
+
+  test("every account's own name sends over SMTP, signed for the zone, without asking Mailgun", async () => {
+    const chosen = await admin.post("/api/domains/sends-via", { name: DOMAIN, via: "smtp" });
+    expect(chosen.body).toEqual({
+      status: "success",
+      body: zoneEntry("smtp"),
+    });
+    try {
+      const { body } = await box.client.post("/api/mails/send", MAIL);
+      expect(body).toEqual({ status: "success" });
+      expect(server.mailgun.requests).toEqual([]);
+      expect(sink.messages.length).toBe(1);
+      const [message] = sink.messages;
+      expect(message!.from).toBe(`box@${box.domain}`);
+      expect(header(message!.data, "DKIM-Signature")).toContain(`d=${DOMAIN}; s=e2e;`);
+      expect(dkimVerifies(message!.data, publicKey)).toBe(true);
+      // A domain outside the zone keeps its own choice: Mailgun.
+      server.mailgun.reset();
+      sink.reset();
+      expect((await box.client.post("/api/mails/send", { ...MAIL, senderDomain: OWN })).body).toEqual({
+        status: "success",
+      });
+      expect(server.mailgun.requests.length).toBe(1);
+      expect(sink.messages).toEqual([]);
+    } finally {
+      await admin.post("/api/domains/sends-via", { name: DOMAIN, via: "mailgun" });
+    }
+  });
+
+  test("the zone's owner reads the records the zone needs", async () => {
+    const { body } = await admin.get(`/api/domains/${DOMAIN}/direct`);
+    const unpublished = expect.stringMatching(/^(invalid|unknown)$/);
+    expect(body).toEqual({
+      status: "success",
+      body: {
+        dkim: { type: "TXT", name: `e2e._domainkey.${DOMAIN}`, value: `v=DKIM1; k=rsa; p=${publicKey}`, valid: unpublished },
+        spfTerm: "ip4:127.0.0.1",
+        spf: unpublished,
+      },
+    });
+  });
+});
+
+describe("a server whose SMTP settings can't be used", () => {
+  const BAD_HELO = "not a host";
+  const reason = `SMTP_HELO_NAME "${BAD_HELO}" is not a host name`;
+  /** Sets how OWN sends, which SMTP_FALLBACK still allows for SMTP, and checks that it took. */
+  const choose = async (via: "mailgun" | "smtp") => {
+    const { body } = await box.client.post("/api/domains/sends-via", { name: OWN, via });
+    expect(body).toEqual({
+      status: "success",
+      body: {
+        name: OWN,
+        role: "owner",
+        owner: box.username,
+        managedByServer: false,
+        verifiedAt: null,
+        viewers: [],
+        sendsVia: via,
+      },
+    });
+  };
+
+  beforeAll(async () => {
+    await server.restart({ SMTP_HELO_NAME: BAD_HELO });
+  }, 60_000);
+
+  afterAll(async () => {
+    await server.restart({ SMTP_HELO_NAME: HELO });
+  }, 60_000);
+
+  test("sends a domain set to SMTP through Mailgun, and tells whoever runs the server", async () => {
+    await choose("smtp");
+    try {
+      const { body } = await box.client.post("/api/mails/send", { ...MAIL, senderDomain: OWN });
+      expect(body).toEqual({ status: "success" });
+      expect(server.mailgun.requests.length).toBe(1);
+      expect(sink.messages).toEqual([]);
+      await waitFor(() => server.alarms.alarms.length > 0, { what: "the alarm" });
+      expect(server.alarms.alarms.map(({ title, description }) => ({ title, description }))).toEqual([
+        {
+          title: "🚨 Mail Server Error: SMTP Delivery Can't Be Used",
+          description:
+            `**Reason:** ${reason}\n\nSMTP_FALLBACK is on, but this server can't deliver mail itself. ` +
+            "Until this is fixed, domains set to SMTP send through Mailgun, and a send Mailgun refuses fails.",
+        },
+      ]);
+    } finally {
+      await choose("mailgun");
+    }
+  });
+
+  test("tells the owner of a domain set to SMTP that it sends through Mailgun for now", async () => {
+    await choose("smtp");
+    try {
+      const { body } = await box.client.get(`/api/domains/${OWN}/direct`);
+      expect(body).toEqual(
+        failed(
+          "This server is set to deliver mail itself, but one of its settings can't be used, " +
+            "so it sends through Mailgun for now, and a send Mailgun doesn't take fails. " +
+        "Whoever runs it can find which in the server's log."
+        )
+      );
+    } finally {
+      await choose("mailgun");
+    }
+  });
+
+  test("tells the owner of a domain set to Mailgun that this server can't step in", async () => {
+    await choose("mailgun");
+    const { body } = await box.client.get(`/api/domains/${OWN}/direct`);
+    expect(body).toEqual(
+      failed(
+        "This server can't deliver this domain's mail itself while one of its settings can't be used, " +
+          "so its mail goes out only once Mailgun sends for it. Whoever runs this server can find which " +
+          "setting in its log."
+      )
     );
   });
 });

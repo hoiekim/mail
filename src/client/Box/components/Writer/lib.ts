@@ -61,7 +61,13 @@ export const signatureHtml = (signature: string) => {
   return `<p>${escaped.split(/\r?\n/).join("<br>")}</p>`;
 };
 
+/**
+ * The original under a reply or forward, with the line naming its sender,
+ * or nothing when there is none to quote: a new mail, or a reply sent
+ * without the quote.
+ */
 export const getReplyContainerHtml = (originalMessage: OriginalMessage) => {
+  if (!originalMessage.prefix && !originalMessage.html) return "";
   const inner =
     `<p>${originalMessage.prefix
       .replace("<", "&lt;")

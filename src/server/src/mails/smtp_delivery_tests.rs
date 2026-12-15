@@ -599,3 +599,20 @@ async fn a_large_signed_message_is_held_once_from_composing_to_the_end_of_data()
     // sign it, nor of the text and HTML to encode them.
     assert!(peak < bound + 512 * 1024, "{peak} held for a message of at most {bound}");
 }
+
+#[test]
+fn a_setting_that_cant_be_used_alarms_whoever_runs_the_server() {
+    let alarm = unusable_alarm("SMTP_RELAY \"a:b:c\" is not host[:port]");
+    let event = alarm.event_json();
+    assert_eq!(
+        (event["kind"].as_str(), event["severity"].as_str(), event["title"].as_str()),
+        (Some("send.direct_unusable"), Some("error"), Some("SMTP Delivery Can't Be Used"))
+    );
+    assert_eq!(event["detail"].as_str(), Some("SMTP_RELAY \"a:b:c\" is not host[:port]"));
+    assert_eq!(
+        alarm.webhook_description(),
+        "**Reason:** SMTP_RELAY \"a:b:c\" is not host[:port]\n\nSMTP_FALLBACK is on, but this server can't \
+         deliver mail itself. Until this is fixed, domains set to SMTP send through Mailgun, \
+         and a send Mailgun refuses fails."
+    );
+}

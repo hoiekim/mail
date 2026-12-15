@@ -537,11 +537,11 @@ const Writer = () => {
 
     const formData = new FormData();
 
+    const quoted = getReplyContainerHtml(originalMessage);
     const html =
       processHtmlToSendMail(editor.getHTML()) +
       signatureHtml(signature) +
-      "\n\n\n" +
-      getReplyContainerHtml(originalMessage);
+      (quoted && `\n\n\n${quoted}`);
 
     const mailData: SendMailPostBody = {
       senderFullName: name,

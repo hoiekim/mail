@@ -174,6 +174,8 @@ export interface DomainEntry {
   verifiedAt: string | null;
   /** The people with the viewer role on it; listed to its owner only. */
   viewers?: string[];
+  /** How its mail goes out; told to its owner only. */
+  sendsVia?: SendsVia;
   /** The record it keeps in DNS: listed to its owner, for a domain proved by one. */
   verification?: DomainVerification;
 }
@@ -189,6 +191,8 @@ export interface DomainsGetResponse {
   zone: string;
   domains: DomainEntry[];
   claims: DomainClaimEntry[];
+  /** Whether this server delivers mail itself, so SMTP can be chosen. */
+  smtpDelivery: boolean;
 }
 
 /** A host that takes a domain's mail, as an MX record names it. */
@@ -233,12 +237,28 @@ export interface SendingPostBody {
 
 export type SendingPostResponse = SendingStatus;
 
+// /api/domains/sends-via
+
+/**
+ * How a domain's mail goes out: "mailgun" through Mailgun's API, "smtp"
+ * delivered by this server itself to each recipient's mail server. The
+ * served zone's choice covers every name under it.
+ */
+export type SendsVia = "mailgun" | "smtp";
+
+export interface SendsViaPostBody {
+  name: string;
+  via: SendsVia;
+}
+
+export type SendsViaPostResponse = DomainEntry;
+
 // /api/domains/:name/direct
 
 /**
  * The records a domain needs before receiving servers trust the mail this
- * server delivers for it itself, when Mailgun won't send it, and what DNS
- * has of each now.
+ * server delivers for it itself, when its owner chose SMTP or Mailgun won't
+ * send it, and what DNS has of each now.
  */
 export interface DirectRecords {
   /** The TXT record of the key that signs the mail; null when unsigned. */

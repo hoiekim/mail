@@ -376,7 +376,8 @@ fn sending_failure(error: &anyhow::Error, domain: &str) -> MailSendingError {
         return undelivered_failure(direct, domain);
     }
     if let Some(too_large) = error.downcast_ref::<MessageTooLargeError>() {
-        // The sender's to change, and Mailgun's refusal has alarmed already.
+        // The sender's to change. When Mailgun refused it first, that refusal
+        // has alarmed already.
         logger::warn("Mail too large to deliver over SMTP", json!({ "domain": domain, "size": too_large.size }));
         return MailSendingError(too_large.user_message());
     }
@@ -447,8 +448,9 @@ pub(crate) fn alarm_fallback(error: &anyhow::Error, domain: &str) {
     }
 }
 
-/// The alarm for mail that Mailgun refused and no recipient's server took
-/// either, at most once a day per domain: a server that turns this one away
+/// The alarm for mail this server delivered itself, because its domain's
+/// owner chose SMTP or Mailgun refused it, that no recipient's server took,
+/// at most once a day per domain: a server that turns this one away
 /// may be the operator's DNS to fix, but a mistyped address is the sender's.
 fn undelivered_alarm(
     direct: &DirectDeliveryError,
@@ -461,8 +463,8 @@ fn undelivered_alarm(
     }
     let reasons: Vec<String> = direct.undelivered.iter().map(ToString::to_string).collect();
     let text = format!(
-        "**Domain:** {domain}\n**Undelivered:**\n{}\nMailgun refused this mail and this server delivered it \
-         itself, but no recipient's server took it. Check the server's PTR record, and the SPF and DKIM \
+        "**Domain:** {domain}\n**Undelivered:**\n{}\nThis server delivered this mail itself over SMTP, but no \
+         recipient's server took it. Check the server's PTR record, and the SPF and DKIM \
          records under Settings › Domains. This alarm repeats at most once a day per domain.",
         reasons.join("\n")
     );

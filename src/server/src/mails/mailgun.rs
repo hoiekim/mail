@@ -1,5 +1,6 @@
-//! Sending through Mailgun's HTTP API, and straight over SMTP when Mailgun
-//! refuses a message and the server is set up to deliver it itself.
+//! Sending through Mailgun's HTTP API, or straight over SMTP: when the
+//! domain's owner chose that in Settings › Domains, or when Mailgun refuses a
+//! message and the server is set up to deliver it itself.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -11,6 +12,7 @@ use serde_json::{json, Value};
 use crate::alarm::{http_client, Alarm};
 use crate::http::upload::UploadedFile;
 use crate::domains::mailgun_domain_for;
+use crate::postgres::repositories::domains::{sends_via_of, SendsVia};
 use crate::{env, js, logger};
 
 use super::send::{alarm_fallback, js_string, MailDataToSend};
@@ -333,21 +335,63 @@ fn refused_for_good(error: &anyhow::Error) -> bool {
     error.downcast_ref::<MailgunApiError>().is_some_and(|api| matches!(api.status, 401 | 403 | 404))
 }
 
-/// Sends one message through Mailgun or, when Mailgun refuses it for good
-/// and `SMTP_FALLBACK` is on, straight to its recipients' mail servers.
-async fn send_one(sending_domain: &str, message: &MailgunMessage) -> anyhow::Result<MailgunResponse> {
+/// How the mail of one send goes out.
+#[derive(Debug)]
+enum Outbound {
+    /// Through Mailgun, and over SMTP when Mailgun refuses it for good and
+    /// `SMTP_FALLBACK` is on.
+    Mailgun,
+    /// Straight to the recipients' mail servers, as the domain's owner chose,
+    /// without asking Mailgun.
+    Smtp(Box<DirectDelivery>),
+}
+
+/// How mail from `sending_domain` goes out: as its owner chose in Settings ›
+/// Domains, while this server can deliver mail itself. When the owner chose
+/// SMTP and it can't (`SMTP_FALLBACK` was turned off, or another setting
+/// can't be used), the mail goes through Mailgun as before the choice.
+async fn outbound_for(sending_domain: &str) -> anyhow::Result<Outbound> {
+    if sends_via_of(sending_domain).await? != SendsVia::Smtp {
+        return Ok(Outbound::Mailgun);
+    }
+    if !DirectDelivery::enabled() {
+        logger::warn(
+            "The domain sends over SMTP but SMTP_FALLBACK is off; sending through Mailgun",
+            json!({ "domain": sending_domain }),
+        );
+        return Ok(Outbound::Mailgun);
+    }
+    match DirectDelivery::from_env_or_alarm().await {
+        Some(direct) => Ok(Outbound::Smtp(Box::new(direct))),
+        None => {
+            logger::warn(
+                "The domain sends over SMTP but this server can't; sending through Mailgun",
+                json!({ "domain": sending_domain }),
+            );
+            Ok(Outbound::Mailgun)
+        }
+    }
+}
+
+/// Sends one message the way `outbound` says: over SMTP when the domain's
+/// owner chose it, and otherwise through Mailgun or, when Mailgun refuses it
+/// for good and `SMTP_FALLBACK` is on, straight to its recipients' mail
+/// servers.
+async fn send_one(
+    sending_domain: &str,
+    message: &MailgunMessage,
+    outbound: &Outbound,
+) -> anyhow::Result<MailgunResponse> {
+    if let Outbound::Smtp(direct) = outbound {
+        return direct.deliver(sending_domain, message).await;
+    }
     let refusal = match create_mailgun_message(sending_domain, message).await {
         Ok(response) => return Ok(response),
         Err(error) if refused_for_good(&error) => error,
         Err(error) => return Err(error),
     };
-    let direct = match DirectDelivery::from_env().await {
-        Ok(Some(direct)) => direct,
-        Ok(None) => return Err(refusal),
-        Err(reason) => {
-            logger::error("SMTP_FALLBACK is on but can't be used", json!({ "reason": reason }));
-            return Err(refusal);
-        }
+    let Some(direct) = DirectDelivery::from_env_or_alarm().await else {
+        return Err(refusal);
     };
     logger::warn_with("Mailgun refused the send; delivering it over SMTP", json!({ "domain": sending_domain }), &refusal);
     alarm_fallback(&refusal, sending_domain);
@@ -454,6 +498,7 @@ pub async fn send_mailgun_mail(
     } else {
         from_address
     };
+    let outbound = outbound_for(&sending_domain).await?;
     let attachment = attachments_of(files);
     let message = |to: Vec<String>, cc: Option<String>, bcc: Option<String>| MailgunMessage {
         from: from.clone(),
@@ -471,17 +516,18 @@ pub async fn send_mailgun_mail(
     let bcc = match plan {
         MailgunPlan::Local => unreachable!("answered above"),
         MailgunPlan::One { to, cc, bcc } => {
-            let data = send_one(&sending_domain, &message(to, cc, bcc)).await?;
+            let data = send_one(&sending_domain, &message(to, cc, bcc), &outbound).await?;
             logger::info("Email sending request succeeded", json!({}));
             return Ok(Some(data));
         }
         MailgunPlan::PerBcc(bcc) => bcc,
     };
 
+    let outbound = &outbound;
     let results = send_batched(&bcc, |address| {
         let message = message(vec![address], None, None);
         let domain = sending_domain.clone();
-        async move { send_one(&domain, &message).await }
+        async move { send_one(&domain, &message, outbound).await }
     })
     .await;
     let failed: Vec<&str> = bcc

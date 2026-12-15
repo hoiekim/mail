@@ -102,6 +102,14 @@ describe("getReplyContainerHtml", () => {
     expect(out.endsWith("</div>")).toBe(true);
   });
 
+  it("is empty when there is nothing to quote: a new mail, or a reply without the quote", () => {
+    expect(getReplyContainerHtml({ ...EMPTY_ORIGINAL_META, html: "" })).toBe("");
+    expect(getReplyContainerHtml(replyDataToOriginalMessage({} as ReplyData))).toBe("");
+    expect(
+      getReplyContainerHtml({ ...EMPTY_ORIGINAL_META, messageId: "<m>", html: "" })
+    ).toBe("");
+  });
+
   it("escapes the first < and > in the prefix", () => {
     const out = getReplyContainerHtml({
       ...EMPTY_ORIGINAL_META,

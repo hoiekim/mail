@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "react-query";
 
 import type {
@@ -6,11 +6,13 @@ import type {
   SendingGetResponse,
   SendingPostBody,
   SendingPostResponse,
-  SendingStatus
+  SendingStatus,
+  SendsVia as SendsViaChoice
 } from "client/common";
 import { call } from "client";
 
-import DirectDelivery from "./DirectDelivery";
+import DirectDelivery, { directRecordsInPlace, useDirectRecords } from "./DirectDelivery";
+import SendsVia from "./SendsVia";
 import RecordFields from "./RecordFields";
 import { sendingRecordsOf, spfIncludesOf } from "./records";
 
@@ -20,20 +22,33 @@ const addUrl = "/api/domains/sending";
 const checkUrl = "/api/domains/sending/verify";
 
 interface Props {
-  /** A domain the user owns, outside the server's own zone. */
+  /** A domain the user owns that chooses how it sends: outside the server's own zone, or the zone. */
   name: string;
+  /** It is the served zone, whose choice every account's name under it sends by. */
+  isZone: boolean;
+  /** How its owner chose to send its mail; Mailgun when not told. */
+  sendsVia?: SendsViaChoice;
+  /** This server delivers mail itself, so SMTP can be chosen. */
+  smtpDelivery: boolean;
   isOnline: boolean;
   offlineTitle?: string;
 }
 
 /**
- * Whether mail from one of the user's own domains can go out, and the DNS
- * records Mailgun needs before it sends for it.
+ * How mail from one of the user's own domains goes out, and the DNS records
+ * that need to be in place for it: Mailgun's, or the ones for mail this
+ * server delivers itself.
  */
-const Sending = ({ name, isOnline, offlineTitle }: Props) => {
+const Sending = ({ name, isZone, sendsVia, smtpDelivery, isOnline, offlineTitle }: Props) => {
   const url = sendingUrl(name);
   const queryClient = useQueryClient();
   const [error, setError] = useState<string | null>(null);
+
+  // SMTP goes out only while this server delivers mail itself; otherwise the
+  // server sends through Mailgun, as before the choice.
+  const viaSmtp = sendsVia === "smtp" && smtpDelivery;
+  // The zone's Mailgun domain is the server's own, which its operator sets up.
+  const asksMailgun = !viaSmtp && !isZone;
 
   const query = useQuery<SendingStatus>(
     url,
@@ -42,8 +57,15 @@ const Sending = ({ name, isOnline, offlineTitle }: Props) => {
       if (status === "success" && body) return body;
       throw new Error(message || "Couldn't read how sending is set up.");
     },
-    { retry: false, refetchOnWindowFocus: false, refetchInterval: false }
+    { enabled: asksMailgun, retry: false, refetchOnWindowFocus: false, refetchInterval: false }
   );
+  const direct = useDirectRecords(name, viaSmtp);
+
+  // What Mailgun answered to Set up sending or Check now stops applying once
+  // the domain stops asking Mailgun.
+  useEffect(() => {
+    if (!asksMailgun) setError(null);
+  }, [asksMailgun]);
 
   // Mailgun's answer replaces what the page shows only once it arrived.
   const settle = (res: ApiResponse<SendingPostResponse>) => {
@@ -173,17 +195,52 @@ const Sending = ({ name, isOnline, offlineTitle }: Props) => {
     }
   };
 
+  const renderChosen = () => {
+    if (viaSmtp) {
+      return (
+        <DirectDelivery
+          name={name}
+          chosen
+          spfIncludes={[]}
+          isOnline={isOnline}
+          offlineTitle={offlineTitle}
+        />
+      );
+    }
+    if (isZone) {
+      return (
+        <p className="domain-setup-note">
+          Mail from {name} goes out through Mailgun, as whoever runs this server set it up.
+        </p>
+      );
+    }
+    return renderStatus();
+  };
+
+  // Open while something is left to set up.
+  const open = viaSmtp
+    ? !direct.data || !directRecordsInPlace(direct.data)
+    : !isZone && query.data?.state !== "active";
+
   return (
-    <details className="domain-sending" open={query.data?.state !== "active"}>
+    <details className="domain-sending" open={open}>
       <summary>Sending</summary>
-      {renderStatus()}
-      {error ? (
+      <SendsVia
+        name={name}
+        isZone={isZone}
+        sendsVia={sendsVia ?? "mailgun"}
+        smtpDelivery={smtpDelivery}
+        isOnline={isOnline}
+        offlineTitle={offlineTitle}
+      />
+      {renderChosen()}
+      {asksMailgun && error ? (
         <div className="allowlist-error" role="alert">
           {error}
         </div>
       ) : null}
       {/* Only once Mailgun has said it doesn't send for the domain, or can't be asked. */}
-      {(query.data && query.data.state !== "active") || query.error ? (
+      {asksMailgun && ((query.data && query.data.state !== "active") || query.error) ? (
         <DirectDelivery
           name={name}
           spfIncludes={

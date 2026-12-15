@@ -4,6 +4,7 @@ import { call } from "client";
 import type {
   ApiResponse,
   DirectGetResponse,
+  DomainEntry,
   DomainsGetResponse,
   MailServersGetResponse,
   SendingStatus
@@ -69,7 +70,7 @@ let mailServers: MailServersGetResponse;
 /** What `GET /api/domains/example.org/sending` answers, or a promise of it to hold the answer back. */
 let sending: ApiResponse<SendingStatus> | Promise<ApiResponse<SendingStatus>>;
 /** What each `POST` answers, in turn. */
-let postAnswers: ApiResponse<SendingStatus>[];
+let postAnswers: ApiResponse<SendingStatus | DomainEntry>[];
 /** What `GET /api/domains/example.org/direct` answers. */
 let direct: ApiResponse<DirectGetResponse>;
 
@@ -87,7 +88,7 @@ const directRecords = {
 beforeEach(() => {
   originalGet = call.get;
   requested = [];
-  domains = { zone: "example.com", domains: [ownName], claims: [] };
+  domains = { zone: "example.com", domains: [ownName], claims: [], smtpDelivery: false };
   mailServers = { mailServers: [{ priority: 10, host: "mail.example.com" }] };
   call.get = (async (path: string) => {
     requested.push(path);
@@ -183,10 +184,18 @@ const mountDomains = async () => {
         return `${row.querySelector("dt")?.textContent}: ${value}`;
       })
     );
+    // The choice of how it sends is read on its own, below.
     const buttons = Array.from(section?.querySelectorAll("button") ?? [])
+      .filter((button) => !button.closest(".domain-sends-via"))
       .map((button) => button.textContent)
       .filter((label) => label !== "Copy");
-    return { section, rows, buttons, text: section?.textContent ?? "" };
+    const choice = Array.from(section?.querySelectorAll(".domain-sends-via button") ?? []).map(
+      (button) => {
+        const { textContent, disabled } = button as HTMLButtonElement;
+        return `${textContent}${button.getAttribute("aria-pressed") === "true" ? " (chosen)" : ""}${disabled ? " (off)" : ""}`;
+      }
+    );
+    return { section, rows, buttons, choice, text: section?.textContent ?? "" };
   };
 
   return {
@@ -586,6 +595,208 @@ describe("Settings › Domains", () => {
       direct = { status: "success", body: directRecords };
       await press(block(), "Try again");
       expect(sendingSection().rows.length).toBe(4);
+    } finally {
+      await teardown();
+    }
+  });
+
+  it("drops what Mailgun refused once SMTP is chosen", async () => {
+    domains = { ...domains, domains: [ownName, ownDomain], smtpDelivery: true };
+    direct = { status: "success", body: directRecords };
+    const refusal = "Mailgun could not be reached. Try again in a minute.";
+    const chosen = { ...ownDomain, sendsVia: "smtp" as const };
+    postAnswers = [
+      { status: "failed", message: refusal },
+      { status: "success", body: chosen },
+      { status: "success", body: ownDomain }
+    ];
+    const { press, sendingSection, teardown } = await mountDomains();
+    try {
+      await press(sendingSection().section!, "Check now");
+      expect(sendingSection().section?.querySelector("[role=alert]")?.textContent).toBe(refusal);
+      domains = { ...domains, domains: [ownName, chosen] };
+      await press(sendingSection().section!, "SMTP, from this server");
+      const { section, choice } = sendingSection();
+      expect(choice).toEqual(["Mailgun", "SMTP, from this server (chosen)"]);
+      expect(section?.querySelector("[role=alert]")).toBeNull();
+      // Nor does it come back with Mailgun.
+      domains = { ...domains, domains: [ownName, ownDomain] };
+      await press(sendingSection().section!, "Mailgun");
+      expect(sendingSection().choice).toEqual(["Mailgun (chosen)", "SMTP, from this server"]);
+      expect(sendingSection().section?.querySelector("[role=alert]")).toBeNull();
+    } finally {
+      await teardown();
+    }
+  });
+
+  it("says why a domain set to SMTP lists no records when this server's settings can't be used", async () => {
+    const unusable =
+      "This server is set to deliver mail itself, but one of its settings can't be used, " +
+      "so it sends through Mailgun for now, and a send Mailgun doesn't take fails. " +
+        "Whoever runs it can find which in the server's log.";
+    domains = { ...domains, domains: [ownName, { ...ownDomain, sendsVia: "smtp" }], smtpDelivery: true };
+    direct = { status: "failed", message: unusable };
+    const { sendingSection, teardown } = await mountDomains();
+    try {
+      const { section, rows, buttons, text } = sendingSection();
+      expect(text).toContain(unusable);
+      expect(rows).toEqual([]);
+      expect(buttons).toEqual(["Try again"]);
+      expect(section?.open).toBe(true);
+      expect(requested.filter((path) => path.endsWith("/sending"))).toEqual([]);
+    } finally {
+      await teardown();
+    }
+  });
+
+  it("says this server can't step in for a domain Mailgun doesn't send for yet, when its settings can't be used", async () => {
+    const unusable =
+      "This server can't deliver this domain's mail itself while one of its settings can't be used, " +
+      "so its mail goes out only once Mailgun sends for it. Whoever runs this server can find which " +
+      "setting in its log.";
+    domains = { ...domains, domains: [ownName, ownDomain], smtpDelivery: true };
+    direct = { status: "failed", message: unusable };
+    const { sendingSection, teardown } = await mountDomains();
+    try {
+      const block = sendingSection().section?.querySelector(".direct-delivery") as HTMLElement | null;
+      expect(block?.textContent).toContain(unusable);
+      // Mailgun's own records still show above it.
+      expect(sendingSection().rows.length).toBe(2);
+      expect(sendingSection().buttons).toEqual(["Check now", "Try again"]);
+    } finally {
+      await teardown();
+    }
+  });
+
+  it("offers Mailgun or SMTP for a domain, Mailgun chosen until its owner picks", async () => {
+    domains = { ...domains, domains: [ownName, ownDomain], smtpDelivery: true };
+    const { sendingSection, teardown } = await mountDomains();
+    try {
+      expect(sendingSection().choice).toEqual(["Mailgun (chosen)", "SMTP, from this server"]);
+      expect(requested).toContain("/api/domains/example.org/sending");
+    } finally {
+      await teardown();
+    }
+  });
+
+  it("chooses SMTP, then lists only what mail this server delivers itself needs", async () => {
+    domains = { ...domains, domains: [ownName, ownDomain], smtpDelivery: true };
+    direct = { status: "success", body: directRecords };
+    const chosen = { ...ownDomain, sendsVia: "smtp" as const };
+    postAnswers = [{ status: "success", body: chosen }];
+    const { press, sendingSection, teardown } = await mountDomains();
+    try {
+      // What the server lists once it has the choice.
+      domains = { ...domains, domains: [ownName, chosen] };
+      await press(sendingSection().section!, "SMTP, from this server");
+      expect(posted).toEqual([{ path: "/api/domains/sends-via", body: { name: "example.org", via: "smtp" } }]);
+      const { section, rows, buttons, choice, text } = sendingSection();
+      expect(choice).toEqual(["Mailgun", "SMTP, from this server (chosen)"]);
+      expect(text).toContain("This server delivers mail from example.org itself");
+      expect(text).not.toContain("Until Mailgun sends");
+      // No Mailgun include: Mailgun sends nothing for it.
+      expect(rows).toEqual([
+        ["Type: TXT", "Name: out._domainkey", "Value: v=DKIM1; k=rsa; p=MIIB", "Status: Not found yet"],
+        ["Type: TXT", "Name: @", "Value: v=spf1 a:mail.example.com ~all", "Status: Not found yet"]
+      ]);
+      expect(buttons).toEqual([]);
+      expect(section?.open).toBe(true);
+    } finally {
+      await teardown();
+    }
+  });
+
+  it("asks Mailgun nothing for a domain that sends over SMTP, and folds it away once its records are in place", async () => {
+    domains = {
+      ...domains,
+      domains: [ownName, { ...ownDomain, sendsVia: "smtp" }],
+      smtpDelivery: true
+    };
+    direct = {
+      status: "success",
+      body: { ...directRecords, dkim: { ...directRecords.dkim, valid: "valid" }, spf: "valid" }
+    };
+    const { sendingSection, teardown } = await mountDomains();
+    try {
+      expect(requested).not.toContain("/api/domains/example.org/sending");
+      expect(requested).toContain("/api/domains/example.org/direct");
+      expect(sendingSection().rows.map((row) => row[3])).toEqual(["Status: Found", "Status: Found"]);
+      expect(sendingSection().section?.open).toBe(false);
+    } finally {
+      await teardown();
+    }
+  });
+
+  it("goes back to Mailgun", async () => {
+    const chosen = { ...ownDomain, sendsVia: "smtp" as const };
+    domains = { ...domains, domains: [ownName, chosen], smtpDelivery: true };
+    direct = { status: "success", body: directRecords };
+    postAnswers = [{ status: "success", body: { ...chosen, sendsVia: "mailgun" } }];
+    const { press, sendingSection, teardown } = await mountDomains();
+    try {
+      domains = { ...domains, domains: [ownName, { ...chosen, sendsVia: "mailgun" }] };
+      await press(sendingSection().section!, "Mailgun");
+      expect(posted).toEqual([{ path: "/api/domains/sends-via", body: { name: "example.org", via: "mailgun" } }]);
+      expect(requested).toContain("/api/domains/example.org/sending");
+      expect(sendingSection().buttons).toEqual(["Check now"]);
+      expect(sendingSection().text).toContain("Until Mailgun sends for example.org");
+    } finally {
+      await teardown();
+    }
+  });
+
+  it("says why the choice didn't take, and keeps what was chosen", async () => {
+    domains = { ...domains, domains: [ownName, ownDomain], smtpDelivery: true };
+    const refusal = "This domain's owner changed. Reload and try again.";
+    postAnswers = [{ status: "failed", message: refusal }];
+    const { press, sendingSection, teardown } = await mountDomains();
+    try {
+      await press(sendingSection().section!, "SMTP, from this server");
+      const { section, choice } = sendingSection();
+      expect(section?.querySelector(".domain-sends-via [role=alert]")?.textContent).toBe(refusal);
+      expect(choice).toEqual(["Mailgun (chosen)", "SMTP, from this server"]);
+    } finally {
+      await teardown();
+    }
+  });
+
+  it("doesn't offer SMTP while this server doesn't deliver mail itself", async () => {
+    domains = { ...domains, domains: [ownName, ownDomain] };
+    const { sendingSection, teardown } = await mountDomains();
+    try {
+      expect(sendingSection().choice).toEqual(["Mailgun (chosen)", "SMTP, from this server (off)"]);
+      expect(sendingSection().text).toContain("This server doesn't deliver mail itself, so SMTP can't be chosen.");
+    } finally {
+      await teardown();
+    }
+  });
+
+  it("says mail goes through Mailgun when SMTP was chosen but this server stopped delivering mail itself", async () => {
+    domains = { ...domains, domains: [ownName, { ...ownDomain, sendsVia: "smtp" }] };
+    const { sendingSection, teardown } = await mountDomains();
+    try {
+      expect(sendingSection().choice).toEqual(["Mailgun", "SMTP, from this server (chosen)"]);
+      expect(sendingSection().text).toContain("so mail goes out through Mailgun");
+      expect(requested).toContain("/api/domains/example.org/sending");
+      expect(sendingSection().buttons).toEqual(["Check now"]);
+    } finally {
+      await teardown();
+    }
+  });
+
+  it("lets the served zone's owner choose for every account, without asking Mailgun", async () => {
+    const zone = { ...ownName, name: "example.com", sendsVia: "mailgun" as const };
+    domains = { ...domains, domains: [ownName, zone], smtpDelivery: true };
+    const { container, sendingSection, teardown } = await mountDomains();
+    try {
+      // Only the zone's: the account's own name sends as the zone does.
+      expect(container.querySelectorAll(".domain-sending").length).toBe(1);
+      const { choice, text, section } = sendingSection();
+      expect(choice).toEqual(["Mailgun (chosen)", "SMTP, from this server"]);
+      expect(text).toContain("This choice covers mail from every account on example.com.");
+      expect(text).toContain("Mail from example.com goes out through Mailgun");
+      expect(section?.open).toBe(false);
+      expect(requested.filter((path) => path.endsWith("/sending"))).toEqual([]);
     } finally {
       await teardown();
     }

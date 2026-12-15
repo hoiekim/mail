@@ -627,6 +627,7 @@ describe("Writer compose settings", () => {
       const html = String(posted!.get("html"));
       expect(html).not.toContain("quoted body");
       expect(html).not.toContain("wrote:");
+      expect(html).not.toContain("replace_with_details");
     } finally {
       await mount.teardown();
     }
@@ -685,6 +686,25 @@ describe("Writer compose settings", () => {
         buttonByText(mount.container, "Discard").click();
       });
       expect(setHasDraftCalls[setHasDraftCalls.length - 1]).toBe(false);
+    } finally {
+      await mount.teardown();
+    }
+  });
+
+  it("sends a new mail as what was written, with no empty quote after it", async () => {
+    const mount = await mountWriter({ selectedAccount: "maple@example.com" });
+    try {
+      await mount.act(async () => {
+        setInputValue(
+          inputByPlaceholder(mount.container, "Recipients, separated by commas"),
+          "bob@example.com"
+        );
+      });
+      const posted = await send(mount);
+      expect(posted).not.toBeNull();
+      const html = String(posted!.get("html"));
+      expect(html).not.toContain("replace_with_details");
+      expect(html).not.toContain("\n\n\n");
     } finally {
       await mount.teardown();
     }
