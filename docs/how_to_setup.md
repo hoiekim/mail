@@ -528,6 +528,12 @@ this one away may be the DNS above to fix, but an unknown address is the
 sender's. When some recipients took it and others didn't, the send succeeds and
 "Mail Send Partially Failed" names the others.
 
+When `SMTP_FALLBACK` is on but another of these settings can't be used (a
+`DKIM_PRIVATE_KEY`, `SMTP_RELAY` or `SMTP_HELO_NAME` it can't read), each send
+that would use them alarms "SMTP Delivery Can't Be Used" with the reason, and
+domains set to SMTP send through Mailgun until it is fixed. Their **Sending**
+section says so in place of the records.
+
 ### Roles: owner and viewer
 
 | | viewer | owner |
