@@ -127,6 +127,57 @@ describe("sending setup for a domain the user owns", () => {
   });
 });
 
+describe("choosing how a domain sends", () => {
+  test("needs a session", async () => {
+    const { status, body } = await server.client().post("/api/domains/sends-via", { name: OWN, via: "mailgun" });
+    expect({ status, body }).toEqual({ status: 401, body: NOT_LOGGED_IN });
+  });
+
+  test("the owner is told it sends through Mailgun, and that SMTP can't be chosen here", async () => {
+    const { body } = await owner.client.get("/api/domains");
+    expect(body.body.smtpDelivery).toBe(false);
+    expect(body.body.domains).toContainEqual(expect.objectContaining({ name: OWN, role: "owner", sendsVia: "mailgun" }));
+    // Only the owner chooses, so only the owner is told.
+    const viewed = (await viewer.client.get("/api/domains")).body.body.domains.find(
+      (domain: { name: string }) => domain.name === OWN
+    );
+    expect(viewed).toBeDefined();
+    expect(viewed.sendsVia).toBeUndefined();
+  });
+
+  test("SMTP is refused while this server doesn't deliver mail itself, and nothing is stored", async () => {
+    const { body } = await owner.client.post("/api/domains/sends-via", { name: OWN, via: "smtp" });
+    expect(body).toEqual(
+      failed(
+        "This server doesn't deliver mail itself, so it can only send through Mailgun. " +
+          "Whoever runs it can turn that on with SMTP_FALLBACK."
+      )
+    );
+    expect((await server.db.one("domains", { name: OWN }))!.sends_via).toBeNull();
+    const chosen = await owner.client.post("/api/domains/sends-via", { name: OWN, via: "mailgun" });
+    expect(chosen.body).toEqual({ status: "success", body: expect.objectContaining({ name: OWN, sendsVia: "mailgun" }) });
+    expect(mailgunCalls()).toEqual([]);
+  });
+
+  test("only the owner chooses, only for a domain outside the server's zone, and only Mailgun or SMTP", async () => {
+    const notOwned = failed("You can only choose how a domain you own sends.");
+    expect((await viewer.client.post("/api/domains/sends-via", { name: OWN, via: "mailgun" })).body).toEqual(notOwned);
+    expect((await owner.client.post("/api/domains/sends-via", { name: "nobody.example", via: "mailgun" })).body).toEqual(
+      notOwned
+    );
+    expect((await owner.client.post("/api/domains/sends-via", { via: "mailgun" })).body).toEqual(notOwned);
+    const ownName = `${owner.username}.${DOMAIN}`;
+    expect((await owner.client.post("/api/domains/sends-via", { name: ownName, via: "mailgun" })).body).toEqual(
+      failed(`${ownName} sends as ${DOMAIN} does, which its owner chooses.`)
+    );
+    for (const via of ["SMTP", "sendgrid", "", 1, null]) {
+      expect((await owner.client.post("/api/domains/sends-via", { name: OWN, via })).body).toEqual(
+        failed("Choose Mailgun or SMTP.")
+      );
+    }
+  });
+});
+
 describe("removing a domain", () => {
   const GONE = "removed.example.org";
 

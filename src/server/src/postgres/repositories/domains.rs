@@ -56,6 +56,8 @@ pub struct DomainAccess {
     pub owner_username: String,
     pub role: DomainRole,
     pub verified_at: Option<String>,
+    /// How mail from the domain goes out.
+    pub sends_via: SendsVia,
 }
 
 fn to_access(row: &Row) -> DomainAccess {
@@ -66,6 +68,7 @@ fn to_access(row: &Row) -> DomainAccess {
         owner_username: row.text("owner_username"),
         role: DomainRole::parse(&row.text("role")),
         verified_at: row.opt_text("verified_at"),
+        sends_via: SendsVia::stored(row.opt_text("sends_via").as_deref()),
     }
 }
 
@@ -86,6 +89,7 @@ fn access_columns(query: Query, role: impl Into<Expr>) -> Query {
         .select("owner_id", col("d.user_id"))
         .select("owner_username", col("o.username"))
         .select("verified_at", col("d.verified_at"))
+        .select("sends_via", col("d.sends_via"))
         .select("role", role)
 }
 
@@ -169,6 +173,66 @@ pub async fn find_domain(name: &str) -> DbResult<Option<DomainRow>> {
         // `is_deleted IS TRUE`: NULL is not deleted.
         owner_deleted: row.opt_bool("owner_deleted") == Some(true),
     }))
+}
+
+/// How mail from a domain goes out: through Mailgun, or delivered by this
+/// server itself over SMTP. Kept on the domain's row as `sends_via`; no
+/// value is Mailgun, as every domain sent before the choice existed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SendsVia {
+    #[default]
+    Mailgun,
+    Smtp,
+}
+
+impl SendsVia {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SendsVia::Mailgun => "mailgun",
+            SendsVia::Smtp => "smtp",
+        }
+    }
+
+    /// The choice a request names, or `None` for anything else.
+    pub fn parse(value: &str) -> Option<SendsVia> {
+        match value {
+            "mailgun" => Some(SendsVia::Mailgun),
+            "smtp" => Some(SendsVia::Smtp),
+            _ => None,
+        }
+    }
+
+    /// The stored value: only `smtp` is SMTP, so a row the column was added
+    /// to, with none, sends as it did.
+    fn stored(value: Option<&str>) -> SendsVia {
+        if value == Some("smtp") {
+            SendsVia::Smtp
+        } else {
+            SendsVia::Mailgun
+        }
+    }
+}
+
+/// How mail from the domain `name` goes out; Mailgun when no row has the
+/// name.
+pub async fn sends_via_of(name: &str) -> DbResult<SendsVia> {
+    let query = Query::table("domains")
+        .index(INDEX_DOMAINS_NAME, KeyRange::eq([name.to_lowercase()]))
+        .columns(["sends_via"]);
+    Ok(pool().first(query).await?.map_or(SendsVia::Mailgun, |row| SendsVia::stored(row.opt_text("sends_via").as_deref())))
+}
+
+/// Sets how mail from the domain goes out. Mailgun is stored as no value,
+/// as it reads. Returns whether the row exists.
+pub async fn set_sends_via(domain_id: &str, via: SendsVia) -> DbResult<bool> {
+    let domains = schema::table("domains");
+    let value: Option<&str> = match via {
+        SendsVia::Mailgun => None,
+        SendsVia::Smtp => Some(SendsVia::Smtp.as_str()),
+    };
+    let update = domains
+        .assign(Update::table("domains").key(domains.key([domain_id])), &[("sends_via", value.into())]);
+    Ok(pool().update(update).await?.any())
 }
 
 /// The user ids of everyone who can read mail delivered to `name`: the
@@ -444,7 +508,8 @@ pub async fn promote_claim(user_id: &str, name: &str, token: &str) -> DbResult<P
                         domains
                             .assign(
                                 Update::table("domains").key(domains.key([domain_id.as_str()])),
-                                &[("user_id", user_id.into())],
+                                // The previous owner's choice of how it sends is theirs.
+                                &[("user_id", user_id.into()), ("sends_via", Option::<&str>::None.into())],
                             )
                             .set("verified_at", now()),
                     )
@@ -551,4 +616,29 @@ pub async fn revoke_role(domain_id: &str, user_id: &str) -> DbResult<bool> {
     let roles = schema::table("domain_roles");
     let delete = Delete::from("domain_roles").key(roles.key([domain_id, user_id]));
     Ok(pool().delete(delete).await?.row_count.unwrap_or(0) > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SendsVia;
+
+    #[test]
+    fn a_request_names_mailgun_or_smtp_and_nothing_else() {
+        assert_eq!(SendsVia::parse("mailgun"), Some(SendsVia::Mailgun));
+        assert_eq!(SendsVia::parse("smtp"), Some(SendsVia::Smtp));
+        assert_eq!(SendsVia::parse("SMTP"), None);
+        assert_eq!(SendsVia::parse(""), None);
+        for via in [SendsVia::Mailgun, SendsVia::Smtp] {
+            assert_eq!(SendsVia::parse(via.as_str()), Some(via));
+        }
+    }
+
+    #[test]
+    fn a_row_sends_through_mailgun_unless_it_says_smtp() {
+        assert_eq!(SendsVia::stored(None), SendsVia::Mailgun);
+        assert_eq!(SendsVia::stored(Some("mailgun")), SendsVia::Mailgun);
+        assert_eq!(SendsVia::stored(Some("something else")), SendsVia::Mailgun);
+        assert_eq!(SendsVia::stored(Some("smtp")), SendsVia::Smtp);
+        assert_eq!(SendsVia::default(), SendsVia::Mailgun);
+    }
 }

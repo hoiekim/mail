@@ -36,9 +36,10 @@ For detailed instruction, please keep reading this document.
                             // sends for its own domain only and can't add domains.
 
    SMTP_FALLBACK            // (optional) `true` delivers mail Mailgun refuses straight to
-                            // the recipients' mail servers. See "Delivering mail itself"
-                            // below, with SMTP_HELO_NAME, SMTP_RELAY, DKIM_SELECTOR and
-                            // DKIM_PRIVATE_KEY.
+                            // the recipients' mail servers, and lets each domain's owner
+                            // choose to send all its mail that way. See "Delivering mail
+                            // itself" below, with SMTP_HELO_NAME, SMTP_RELAY, DKIM_SELECTOR
+                            // and DKIM_PRIVATE_KEY.
 
    OPENAI_KEY               // (optional) API key issued by OpenAI. Used to get insight of emails.
 
@@ -476,6 +477,23 @@ whole until its servers have answered, so the server holds at most 25 MB of
 them at once: one of the largest size, or many smaller ones side by side.
 Another waits up to 30 seconds for its turn, then fails as "Mail Send Failed".
 
+#### Choosing SMTP for a domain
+
+With `SMTP_FALLBACK=true`, each domain's owner can also choose, under
+**Sending** in **Settings > Domains**, to send all of the domain's mail this
+way: **Mailgun** or **SMTP, from this server**. Mail from a domain set to SMTP
+never goes to Mailgun, so it needs no Mailgun setup, and nothing alarms "Mail
+Sent Without Mailgun" for it. Mailgun stays the default for every domain.
+
+The choice is kept on the domain's row (`domains.sends_via`: `smtp`, or empty
+for Mailgun; `POST /api/domains/sends-via` with `{ name, via }`). Names under
+the served zone send as the zone does, so the owner of the zone's own row
+chooses for every account's mail, the server's own sign-up and password-reset
+mail included. A domain that moves to a new owner goes back to Mailgun. When
+`SMTP_FALLBACK` is turned off, SMTP can't be chosen and a domain set to it
+sends through Mailgun again, logging a warning on each send; turning it back on
+restores the choice.
+
 | Setting | |
 |---|---|
 | `SMTP_FALLBACK` | `true` turns it on. |
@@ -492,8 +510,9 @@ Receiving servers trust such mail only when:
   the relay when `SMTP_RELAY` is set: `a:<host>`, `ip4:<address>`), and
   publishes the DKIM key. Mail under the served zone is signed for the zone, so
   the zone needs both too; for an added domain, its **Sending** section lists
-  them (`GET /api/domains/:name/direct`) until Mailgun sends for it, each with
-  what DNS has of it now.
+  them (`GET /api/domains/:name/direct`) until Mailgun sends for it, or for as
+  long as its owner chose SMTP, each with what DNS has of it now. The zone's
+  owner sees the zone's once they choose SMTP for it.
 
 Mail delivered this way still means Mailgun refused it, so it alarms "Mail
 Sent Without Mailgun", at most once a day per domain: what made Mailgun refuse

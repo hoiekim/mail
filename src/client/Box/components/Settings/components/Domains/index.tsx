@@ -202,8 +202,16 @@ const Domains = () => {
             {renderMailRecords(domain.name)}
           </details>
         )}
-        {domain.managedByServer ? null : (
-          <Sending name={domain.name} isOnline={isOnline} offlineTitle={offlineTitle} />
+        {/* The zone's choice covers every name under it; theirs isn't asked. */}
+        {domain.managedByServer && domain.name !== query.data?.zone ? null : (
+          <Sending
+            name={domain.name}
+            isZone={domain.name === query.data?.zone}
+            sendsVia={domain.sendsVia}
+            smtpDelivery={query.data?.smtpDelivery ?? false}
+            isOnline={isOnline}
+            offlineTitle={offlineTitle}
+          />
         )}
         <div className="domain-viewers">
           {(domain.viewers ?? []).map((username) => (

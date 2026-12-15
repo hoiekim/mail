@@ -22,8 +22,9 @@ use crate::mails::smtp_delivery::DirectDelivery;
 use crate::models::SignedUser;
 use crate::postgres::repositories::domains::{
     add_claim, delete_claim, delete_owned_domain, find_domain, get_claim, get_domain_access, grant_viewer,
-    list_claims, list_domain_access, list_domain_viewers, promote_claim, revoke_role, AddClaimResult, DomainAccess,
-    DomainClaim, DomainRole, GrantViewerResult, PromoteClaimResult, DOMAIN_COUNT_MAX, DOMAIN_VIEWER_COUNT_MAX,
+    list_claims, list_domain_access, list_domain_viewers, promote_claim, revoke_role, set_sends_via, AddClaimResult,
+    DomainAccess, DomainClaim, DomainRole, GrantViewerResult, PromoteClaimResult, SendsVia, DOMAIN_COUNT_MAX,
+    DOMAIN_VIEWER_COUNT_MAX,
 };
 use crate::postgres::repositories::users::find_user_by_username;
 
@@ -42,6 +43,9 @@ pub struct DomainEntry {
     /// The viewers' usernames, shown to the owner only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub viewers: Option<Vec<String>>,
+    /// How its mail goes out, `mailgun` or `smtp`, shown to the owner only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sends_via: Option<&'static str>,
 }
 
 /// A claim not verified yet, with the record that proves it.
@@ -62,11 +66,12 @@ fn to_claim_entry(claim: &DomainClaim) -> DomainClaimEntry {
 }
 
 async fn to_domain_entry(access: &DomainAccess) -> anyhow::Result<DomainEntry> {
-    let viewers = match access.role {
-        DomainRole::Owner => {
-            Some(list_domain_viewers(&access.domain_id).await?.into_iter().map(|viewer| viewer.username).collect())
-        }
-        DomainRole::Viewer => None,
+    let (viewers, sends_via) = match access.role {
+        DomainRole::Owner => (
+            Some(list_domain_viewers(&access.domain_id).await?.into_iter().map(|viewer| viewer.username).collect()),
+            Some(access.sends_via.as_str()),
+        ),
+        DomainRole::Viewer => (None, None),
     };
     Ok(DomainEntry {
         name: access.name.clone(),
@@ -75,6 +80,7 @@ async fn to_domain_entry(access: &DomainAccess) -> anyhow::Result<DomainEntry> {
         managed_by_server: is_in_served_zone(&access.name),
         verified_at: access.verified_at.clone(),
         viewers,
+        sends_via,
     })
 }
 
@@ -95,7 +101,14 @@ async fn get_domains(req: &mut HttpRequest) -> anyhow::Result<Reply> {
         domains.push(to_domain_entry(access).await?);
     }
     let claims: Vec<DomainClaimEntry> = claims.iter().map(to_claim_entry).collect();
-    Ok(ApiResponse::success_with(json!({ "zone": served_zone(), "domains": domains, "claims": claims })).into())
+    Ok(ApiResponse::success_with(json!({
+        "zone": served_zone(),
+        "domains": domains,
+        "claims": claims,
+        // Whether SMTP can be chosen for a domain's mail.
+        "smtpDelivery": DirectDelivery::enabled(),
+    }))
+    .into())
 }
 
 /// Where a domain added here points its MX records: the served zone's most
@@ -229,6 +242,52 @@ async fn sending_domain(user_id: &str, raw_name: Option<&str>) -> anyhow::Result
     Ok(Ok(domain.name))
 }
 
+/// The domain named, when the user owns it and chooses how it sends: one
+/// outside the served zone, or the zone itself, whose choice every name
+/// under it sends by. Otherwise the answer that says why.
+async fn choosing_domain(user_id: &str, raw_name: Option<&str>) -> anyhow::Result<Result<DomainAccess, ApiResponse>> {
+    let Some(domain) = owned_domain(user_id, raw_name).await? else {
+        return Ok(Err(ApiResponse::failed("You can only choose how a domain you own sends.")));
+    };
+    let zone = served_zone();
+    if is_in_served_zone(&domain.name) && domain.name != zone {
+        return Ok(Err(ApiResponse::failed(format!("{} sends as {zone} does, which its owner chooses.", domain.name))));
+    }
+    Ok(Ok(domain))
+}
+
+/// Sets how the domain's mail goes out: `{ name, via }`, `via` being
+/// `mailgun` or `smtp`. SMTP only while this server delivers mail itself.
+async fn post_sends_via(req: &mut HttpRequest) -> anyhow::Result<Reply> {
+    let user = session_user(req)?;
+    let via = req.body_object().and_then(|body| body.get("via")).and_then(Value::as_str).and_then(SendsVia::parse);
+    let domain = match choosing_domain(&user.id, name_field(req).as_deref()).await? {
+        Ok(domain) => domain,
+        Err(refusal) => return Ok(refusal.into()),
+    };
+    let Some(via) = via else {
+        return Ok(ApiResponse::failed("Choose Mailgun or SMTP.").into());
+    };
+    if via == SendsVia::Smtp && !DirectDelivery::enabled() {
+        return Ok(ApiResponse::failed(
+            "This server doesn't deliver mail itself, so it can only send through Mailgun. \
+             Whoever runs it can turn that on with SMTP_FALLBACK.",
+        )
+        .into());
+    }
+    if !set_sends_via(&domain.domain_id, via).await? {
+        return Ok(ApiResponse::failed("This domain's owner changed. Reload and try again.").into());
+    }
+    logger::info(
+        "Chose how a domain sends",
+        json!({ "domain": domain.name, "via": via.as_str(), "by": user.username }),
+    );
+    let Some(access) = get_domain_access(&user.id, &domain.name).await? else {
+        return Ok(ApiResponse::failed("This domain could not be read back.").into());
+    };
+    Ok(ApiResponse::success_with(to_domain_entry(&access).await?).into())
+}
+
 /// The page's words for a Mailgun request that failed.
 fn mailgun_failure(name: &str, error: &DomainApiError) -> ApiResponse {
     logger::warn_with("A Mailgun domain request failed", json!({ "domain": name }), error);
@@ -289,12 +348,12 @@ async fn post_sending_verify(req: &mut HttpRequest) -> anyhow::Result<Reply> {
 }
 
 /// The records the domain needs for mail this server delivers itself, when
-/// Mailgun won't send it, each checked in DNS; `null` when this server
-/// doesn't deliver mail itself.
+/// its owner chose SMTP or Mailgun won't send it, each checked in DNS;
+/// `null` when this server doesn't deliver mail itself.
 async fn get_direct(req: &mut HttpRequest) -> anyhow::Result<Reply> {
     let user = session_user(req)?;
-    let name = match sending_domain(&user.id, Some(req.param("name"))).await? {
-        Ok(name) => name,
+    let name = match choosing_domain(&user.id, Some(req.param("name"))).await? {
+        Ok(domain) => domain.name,
         Err(refusal) => return Ok(refusal.into()),
     };
     let records = match DirectDelivery::from_env().await {
@@ -366,6 +425,7 @@ fn routes() -> &'static [Route] {
             Route::new("GET", "/:name/direct", |req| Box::pin(get_direct(req))),
             Route::new("POST", "/sending", |req| Box::pin(post_sending(req))),
             Route::new("POST", "/sending/verify", |req| Box::pin(post_sending_verify(req))),
+            Route::new("POST", "/sends-via", |req| Box::pin(post_sends_via(req))),
             Route::new("POST", "/viewers", |req| Box::pin(post_viewer(req))),
             Route::new("DELETE", "/viewers/:name/:username", |req| Box::pin(delete_viewer(req))),
             Route::new("DELETE", "/:name", |req| Box::pin(delete_domain(req))),
@@ -402,6 +462,7 @@ mod tests {
         assert_eq!(routed("POST", "/sending"), ["/sending"]);
         assert_eq!(routed("POST", "/sending/verify"), ["/sending/verify"]);
         assert_eq!(routed("POST", "/verify"), ["/verify"]);
+        assert_eq!(routed("POST", "/sends-via"), ["/sends-via"]);
     }
 
     #[test]
@@ -445,13 +506,16 @@ mod tests {
             managed_by_server: false,
             verified_at: None,
             viewers: Some(vec!["bob".into()]),
+            sends_via: Some("smtp"),
         };
         assert_eq!(
             serde_json::to_value(&owned).unwrap(),
-            json!({ "name": "example.org", "role": "owner", "owner": "alice", "managedByServer": false, "verifiedAt": null, "viewers": ["bob"] })
+            json!({ "name": "example.org", "role": "owner", "owner": "alice", "managedByServer": false, "verifiedAt": null, "viewers": ["bob"], "sendsVia": "smtp" })
         );
-        let viewed = DomainEntry { role: "viewer", viewers: None, ..owned };
-        assert!(serde_json::to_value(&viewed).unwrap().get("viewers").is_none());
+        let viewed = DomainEntry { role: "viewer", viewers: None, sends_via: None, ..owned };
+        let viewed = serde_json::to_value(&viewed).unwrap();
+        assert!(viewed.get("viewers").is_none());
+        assert!(viewed.get("sendsVia").is_none());
         let claim = to_claim_entry(&DomainClaim {
             name: "example.info".into(),
             token: "tok".into(),

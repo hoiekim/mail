@@ -90,7 +90,7 @@ impl DirectDelivery {
     /// - `SMTP_RELAY`: `host[:port]` to hand every message to instead.
     /// - `DKIM_SELECTOR` and `DKIM_PRIVATE_KEY`: the key that signs.
     pub async fn from_env() -> Result<Option<DirectDelivery>, String> {
-        if env::var("SMTP_FALLBACK").as_deref() != Some("true") {
+        if !DirectDelivery::enabled() {
             return Ok(None);
         }
         let relay = env::non_empty("SMTP_RELAY").map(|value| parse_relay(&value)).transpose()?;
@@ -100,6 +100,13 @@ impl DirectDelivery {
             None => own_host_name().await,
         };
         Ok(Some(DirectDelivery { helo, relay, dkim }))
+    }
+
+    /// Whether this server delivers mail itself at all: `SMTP_FALLBACK` is
+    /// `true`. Reads no other setting, so a setting that can't be used only
+    /// shows when a send reads them ([`DirectDelivery::from_env`]).
+    pub fn enabled() -> bool {
+        env::var("SMTP_FALLBACK").as_deref() == Some("true")
     }
 
     /// The name this server greets with, which the SPF record of a domain it

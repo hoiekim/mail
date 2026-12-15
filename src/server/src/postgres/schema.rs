@@ -507,6 +507,8 @@ fn domains() -> TableDef {
         .column(ColumnDef::new("user_id", Type::Uuid))
         .column(optional("verified_at", Type::Timestamp))
         .column(created("created_at"))
+        // How mail from it goes out: `smtp`, or none for Mailgun.
+        .column(optional("sends_via", Type::Text))
         .primary_key(["domain_id"])
         .unique(INDEX_DOMAINS_NAME, ["name"])
         .index(IndexDef::new(INDEX_DOMAINS_USER).on(["user_id"]))
