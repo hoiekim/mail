@@ -128,6 +128,17 @@ describe("sending setup for a domain the user owns", () => {
 });
 
 describe("choosing how a domain sends", () => {
+  // The domain's whole entry, as its owner sees it.
+  const ownEntry = (sendsVia: "mailgun" | "smtp") => ({
+    name: OWN,
+    role: "owner",
+    owner: owner.username,
+    managedByServer: false,
+    verifiedAt: null,
+    viewers: [viewer.username],
+    sendsVia,
+  });
+
   test("needs a session", async () => {
     const { status, body } = await server.client().post("/api/domains/sends-via", { name: OWN, via: "mailgun" });
     expect({ status, body }).toEqual({ status: 401, body: NOT_LOGGED_IN });
@@ -136,7 +147,7 @@ describe("choosing how a domain sends", () => {
   test("the owner is told it sends through Mailgun, and that SMTP can't be chosen here", async () => {
     const { body } = await owner.client.get("/api/domains");
     expect(body.body.smtpDelivery).toBe(false);
-    expect(body.body.domains).toContainEqual(expect.objectContaining({ name: OWN, role: "owner", sendsVia: "mailgun" }));
+    expect(body.body.domains).toContainEqual(ownEntry("mailgun"));
     // Only the owner chooses, so only the owner is told.
     const viewed = (await viewer.client.get("/api/domains")).body.body.domains.find(
       (domain: { name: string }) => domain.name === OWN
@@ -155,18 +166,7 @@ describe("choosing how a domain sends", () => {
     );
     expect((await server.db.one("domains", { name: OWN }))!.sends_via).toBeNull();
     const chosen = await owner.client.post("/api/domains/sends-via", { name: OWN, via: "mailgun" });
-    expect(chosen.body).toEqual({
-      status: "success",
-      body: {
-        name: OWN,
-        role: "owner",
-        owner: owner.username,
-        managedByServer: false,
-        verifiedAt: null,
-        viewers: [viewer.username],
-        sendsVia: "mailgun",
-      },
-    });
+    expect(chosen.body).toEqual({ status: "success", body: ownEntry("mailgun") });
     expect(mailgunCalls()).toEqual([]);
   });
 
@@ -184,7 +184,7 @@ describe("choosing how a domain sends", () => {
       expect(body).toEqual({ status: "success" });
       expect(mailgunCalls()).toEqual([`POST /v3/${OWN}/messages`]);
       const listed = (await owner.client.get("/api/domains")).body.body.domains;
-      expect(listed).toContainEqual(expect.objectContaining({ name: OWN, sendsVia: "smtp" }));
+      expect(listed).toContainEqual(ownEntry("smtp"));
     } finally {
       await server.db.update("domains", { name: OWN }, { sends_via: null });
     }

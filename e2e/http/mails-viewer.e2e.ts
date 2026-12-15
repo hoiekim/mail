@@ -50,7 +50,7 @@ beforeAll(async () => {
   const share = await owner.client.post("/api/domains/viewers", { name: SHARED, username: viewer.username });
   expect(share.body).toEqual({
     status: "success",
-    body: { name: SHARED, role: "owner", owner: owner.username, managedByServer: false, verifiedAt: null, viewers: [viewer.username] },
+    body: { name: SHARED, role: "owner", owner: owner.username, managedByServer: false, verifiedAt: null, viewers: [viewer.username], sendsVia: "mailgun" },
   });
 }, 90_000);
 

@@ -329,6 +329,16 @@ describe("a domain whose owner chose SMTP", () => {
 
 describe("the served zone, when its owner chose SMTP", () => {
   let admin: ApiClient;
+  // The zone's whole entry, as its owner sees it.
+  const zoneEntry = (sendsVia: "mailgun" | "smtp") => ({
+    name: DOMAIN,
+    role: "owner",
+    owner: "admin",
+    managedByServer: true,
+    verifiedAt: null,
+    viewers: [],
+    sendsVia,
+  });
 
   beforeAll(async () => {
     admin = server.client();
@@ -340,16 +350,14 @@ describe("the served zone, when its owner chose SMTP", () => {
       failed("You can only choose how a domain you own sends.")
     );
     const { body } = await admin.get("/api/domains");
-    expect(body.body.domains).toContainEqual(
-      expect.objectContaining({ name: DOMAIN, role: "owner", managedByServer: true, sendsVia: "mailgun" })
-    );
+    expect(body.body.domains).toContainEqual(zoneEntry("mailgun"));
   });
 
   test("every account's own name sends over SMTP, signed for the zone, without asking Mailgun", async () => {
     const chosen = await admin.post("/api/domains/sends-via", { name: DOMAIN, via: "smtp" });
     expect(chosen.body).toEqual({
       status: "success",
-      body: expect.objectContaining({ name: DOMAIN, sendsVia: "smtp" }),
+      body: zoneEntry("smtp"),
     });
     try {
       const { body } = await box.client.post("/api/mails/send", MAIL);
@@ -375,9 +383,14 @@ describe("the served zone, when its owner chose SMTP", () => {
 
   test("the zone's owner reads the records the zone needs", async () => {
     const { body } = await admin.get(`/api/domains/${DOMAIN}/direct`);
+    const unpublished = expect.stringMatching(/^(invalid|unknown)$/);
     expect(body).toEqual({
       status: "success",
-      body: expect.objectContaining({ spfTerm: "ip4:127.0.0.1" }),
+      body: {
+        dkim: { type: "TXT", name: `e2e._domainkey.${DOMAIN}`, value: `v=DKIM1; k=rsa; p=${publicKey}`, valid: unpublished },
+        spfTerm: "ip4:127.0.0.1",
+        spf: unpublished,
+      },
     });
   });
 });
