@@ -381,6 +381,46 @@ describe("Settings › Domains", () => {
     }
   });
 
+  it("keeps the section open when a check finds a missing record back", async () => {
+    const missing = { ...kept, missingSince: "2026-03-01T12:00:00.000Z", releaseAt: "2026-03-15T12:00:00.000Z" };
+    domains = { ...domains, domains: [ownName, { ...ownDomain, verification: missing }] };
+    postAnswers = [{ status: "success", body: { ...ownDomain, verification: kept } } as never];
+    const { container, press, teardown } = await mountDomains();
+    try {
+      expect(verificationOf(container).section?.open).toBe(true);
+      // The re-read list has it in place again.
+      domains = { ...domains, domains: [ownName, { ...ownDomain, verification: kept }] };
+      await press(verificationOf(container).section!, "Check now");
+      const { section, rows } = verificationOf(container);
+      expect(rows).toContain("Status: Found");
+      expect(section?.open).toBe(true);
+      expect(section?.querySelector("[role=status]")?.textContent).toBe(
+        "example.org's verification record is in place."
+      );
+    } finally {
+      await teardown();
+    }
+  });
+
+  it("opens the section when a check finds the record gone", async () => {
+    domains = { ...domains, domains: [ownName, { ...ownDomain, verification: kept }] };
+    const refusal = "No TXT record _mail-verification.example.org with the value mail-verification=tok was found.";
+    postAnswers = [{ status: "failed", message: refusal }];
+    const { container, press, teardown } = await mountDomains();
+    try {
+      expect(verificationOf(container).section?.open).toBe(false);
+      const missing = { ...kept, missingSince: "2026-03-16T12:00:00.000Z", releaseAt: "2026-03-30T12:00:00.000Z" };
+      domains = { ...domains, domains: [ownName, { ...ownDomain, verification: missing }] };
+      await press(verificationOf(container).section!, "Check now");
+      const { section, rows } = verificationOf(container);
+      expect(rows).toContain("Status: Missing");
+      expect(section?.open).toBe(true);
+      expect(section?.querySelector("[role=alert]")?.textContent).toBe(refusal);
+    } finally {
+      await teardown();
+    }
+  });
+
   it("says at the top of the page why a domain the check released is gone", async () => {
     domains = { ...domains, domains: [ownName, { ...ownDomain, verification: kept }] };
     const released = "example.org's verification record was missing for 14 days, so it is no longer yours.";

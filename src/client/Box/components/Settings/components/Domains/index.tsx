@@ -4,7 +4,6 @@ import { useMutation, useQuery, useQueryClient } from "react-query";
 import {
   DomainEntry,
   DomainClaimEntry,
-  DomainVerification,
   DomainsGetResponse,
   MailServersGetResponse
 } from "client/common";
@@ -13,6 +12,7 @@ import { Context, call, useIsOnline } from "client";
 import { mailRecordsOf, verificationRecordOf } from "./records";
 import RecordFields from "./RecordFields";
 import Sending from "./Sending";
+import Verification, { type RecordAnswer } from "./Verification";
 
 import "../Allowlist/index.scss";
 import "./index.scss";
@@ -21,13 +21,6 @@ const queryUrl = "/api/domains";
 const mailServersUrl = "/api/domains/mail-servers";
 
 type Result = { status: string; message?: string };
-
-/** What the last look at a domain's verification record found. */
-type RecordAnswer = { name: string; found: boolean; message: string };
-
-/** A day as the page writes it: "March 15, 2026". */
-const longDate = (iso: string) =>
-  new Date(iso).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
 
 /**
  * The user's domains: the ones they own (and who views each), the ones they
@@ -220,53 +213,6 @@ const Domains = () => {
     ));
   };
 
-  /**
-   * The record that proved `name` is the owner's, which it keeps: this server
-   * looks for it every few hours, and releases a domain whose record stays
-   * missing.
-   */
-  const renderVerification = (name: string, verification: DomainVerification) => {
-    const { checkedAt, missingSince, releaseAt } = verification;
-    return (
-      <details className="domain-dns domain-verification" open={!!missingSince}>
-        <summary>Verification</summary>
-        {missingSince ? (
-          <p className="domain-setup-note domain-warning">
-            This record has been missing since {longDate(missingSince)}. Put it back
-            {releaseAt ? ` by ${longDate(releaseAt)}` : ""}, or {name} is removed from your
-            domains: new mail to it is refused, as if you had removed it.
-          </p>
-        ) : (
-          <p className="domain-setup-note">
-            Keep this record in place: it shows {name} is still yours. This server looks for
-            it every few hours.
-          </p>
-        )}
-        <RecordFields
-          record={verificationRecordOf({ name, record: verification.record })}
-          check={missingSince ? "invalid" : checkedAt ? "valid" : "unknown"}
-          checkLabel={missingSince ? "Missing" : undefined}
-        />
-        <button
-          className="text-button"
-          disabled={busy || !isOnline}
-          title={offlineTitle}
-          onClick={() => checkRecord.mutate(name)}
-        >
-          {checkRecord.isLoading && checkRecord.variables === name ? "Checking…" : "Check now"}
-        </button>
-        {recordAnswer?.name === name ? (
-          <div
-            className={recordAnswer.found ? "allowlist-status" : "allowlist-error"}
-            role={recordAnswer.found ? "status" : "alert"}
-          >
-            {recordAnswer.message}
-          </div>
-        ) : null}
-      </details>
-    );
-  };
-
   const renderOwned = (domain: DomainEntry) => {
     const viewerInput = viewerInputs[domain.name] ?? "";
     return (
@@ -287,7 +233,17 @@ const Domains = () => {
         </div>
         {domain.managedByServer || !domain.verification
           ? null
-          : renderVerification(domain.name, domain.verification)}
+          : (
+            <Verification
+              name={domain.name}
+              verification={domain.verification}
+              answer={recordAnswer?.name === domain.name ? recordAnswer : null}
+              checking={checkRecord.isLoading && checkRecord.variables === domain.name}
+              disabled={busy || !isOnline}
+              title={offlineTitle}
+              onCheck={() => checkRecord.mutate(domain.name)}
+            />
+          )}
         {domain.managedByServer ? null : (
           <details className="domain-dns">
             <summary>Receiving</summary>
