@@ -514,8 +514,9 @@ Receiving servers trust such mail only when:
   long as its owner chose SMTP, each with what DNS has of it now. The zone's
   owner sees the zone's once they choose SMTP for it.
 
-Mail delivered this way still means Mailgun refused it, so it alarms "Mail
-Sent Without Mailgun", at most once a day per domain: what made Mailgun refuse
+Mail delivered this way because Mailgun refused it alarms "Mail Sent Without
+Mailgun", at most once a day per domain (mail from a domain set to SMTP never
+asked Mailgun, so it doesn't): what made Mailgun refuse
 (a revoked key, a domain dropped from the account) is still to fix, and mail
 the server sends itself is likelier to land in spam. It is a warning for an
 added domain and an error for the served zone; a domain Mailgun doesn't have

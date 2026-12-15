@@ -434,8 +434,9 @@ pub(crate) fn alarm_fallback(error: &anyhow::Error, domain: &str) {
     }
 }
 
-/// The alarm for mail that Mailgun refused and no recipient's server took
-/// either, at most once a day per domain: a server that turns this one away
+/// The alarm for mail this server delivered itself, because its domain's
+/// owner chose SMTP or Mailgun refused it, that no recipient's server took,
+/// at most once a day per domain: a server that turns this one away
 /// may be the operator's DNS to fix, but a mistyped address is the sender's.
 fn undelivered_alarm(
     direct: &DirectDeliveryError,

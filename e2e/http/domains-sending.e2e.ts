@@ -155,8 +155,39 @@ describe("choosing how a domain sends", () => {
     );
     expect((await server.db.one("domains", { name: OWN }))!.sends_via).toBeNull();
     const chosen = await owner.client.post("/api/domains/sends-via", { name: OWN, via: "mailgun" });
-    expect(chosen.body).toEqual({ status: "success", body: expect.objectContaining({ name: OWN, sendsVia: "mailgun" }) });
+    expect(chosen.body).toEqual({
+      status: "success",
+      body: {
+        name: OWN,
+        role: "owner",
+        owner: owner.username,
+        managedByServer: false,
+        verifiedAt: null,
+        viewers: [viewer.username],
+        sendsVia: "mailgun",
+      },
+    });
     expect(mailgunCalls()).toEqual([]);
+  });
+
+  test("a domain set to SMTP sends through Mailgun while this server doesn't deliver mail itself", async () => {
+    // As SMTP_FALLBACK was on when its owner chose, and is off now.
+    await server.db.update("domains", { name: OWN }, { sends_via: "smtp" });
+    try {
+      const { body } = await owner.client.post("/api/mails/send", {
+        sender: "box",
+        senderDomain: OWN,
+        to: "friend@remote.example",
+        subject: "Hello",
+        html: "<p>Hi</p>",
+      });
+      expect(body).toEqual({ status: "success" });
+      expect(mailgunCalls()).toEqual([`POST /v3/${OWN}/messages`]);
+      const listed = (await owner.client.get("/api/domains")).body.body.domains;
+      expect(listed).toContainEqual(expect.objectContaining({ name: OWN, sendsVia: "smtp" }));
+    } finally {
+      await server.db.update("domains", { name: OWN }, { sends_via: null });
+    }
   });
 
   test("only the owner chooses, only for a domain outside the server's zone, and only Mailgun or SMTP", async () => {

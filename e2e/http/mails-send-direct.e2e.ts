@@ -6,7 +6,17 @@
  */
 import { createHash, createPublicKey, generateKeyPairSync, verify } from "crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { DOMAIN, giveDomains, startServer, startSmtpSink, waitFor, type SmtpSink, type TestServer } from "../harness";
+import {
+  ADMIN_PASSWORD,
+  DOMAIN,
+  giveDomains,
+  startServer,
+  startSmtpSink,
+  waitFor,
+  type ApiClient,
+  type SmtpSink,
+  type TestServer,
+} from "../harness";
 import { countMails, failed, latestMail, multipart, newMailbox, type Mailbox } from "./mails-helpers";
 
 const OWN = "direct.example.org";
@@ -231,16 +241,25 @@ describe("GET /api/domains/:name/direct", () => {
 });
 
 describe("a domain whose owner chose SMTP", () => {
+  /** The owner's entry for OWN, as `GET /api/domains` and the route answer it. */
+  const entry = (sendsVia: "mailgun" | "smtp") => ({
+    name: OWN,
+    role: "owner",
+    owner: box.username,
+    managedByServer: false,
+    verifiedAt: null,
+    viewers: [],
+    sendsVia,
+  });
+
   test("the owner is told SMTP can be chosen, and chooses it", async () => {
     const listed = await box.client.get("/api/domains");
     expect(listed.body.body.smtpDelivery).toBe(true);
-    expect(listed.body.body.domains).toContainEqual(expect.objectContaining({ name: OWN, sendsVia: "mailgun" }));
+    expect(listed.body.body.domains).toContainEqual(entry("mailgun"));
     try {
       const { body } = await box.client.post("/api/domains/sends-via", { name: OWN, via: "smtp" });
-      expect(body).toEqual({ status: "success", body: expect.objectContaining({ name: OWN, sendsVia: "smtp" }) });
-      expect((await box.client.get("/api/domains")).body.body.domains).toContainEqual(
-        expect.objectContaining({ name: OWN, sendsVia: "smtp" })
-      );
+      expect(body).toEqual({ status: "success", body: entry("smtp") });
+      expect((await box.client.get("/api/domains")).body.body.domains).toContainEqual(entry("smtp"));
     } finally {
       await box.client.post("/api/domains/sends-via", { name: OWN, via: "mailgun" });
     }
@@ -301,9 +320,64 @@ describe("a domain whose owner chose SMTP", () => {
   test("sends through Mailgun again once its owner chooses Mailgun", async () => {
     await box.client.post("/api/domains/sends-via", { name: OWN, via: "smtp" });
     const { body } = await box.client.post("/api/domains/sends-via", { name: OWN, via: "mailgun" });
-    expect(body).toEqual({ status: "success", body: expect.objectContaining({ name: OWN, sendsVia: "mailgun" }) });
+    expect(body).toEqual({ status: "success", body: entry("mailgun") });
     expect((await box.client.post("/api/mails/send", { ...MAIL, senderDomain: OWN })).body).toEqual({ status: "success" });
     expect(server.mailgun.requests.length).toBe(1);
     expect(sink.messages).toEqual([]);
+  });
+});
+
+describe("the served zone, when its owner chose SMTP", () => {
+  let admin: ApiClient;
+
+  beforeAll(async () => {
+    admin = server.client();
+    await admin.login("admin", ADMIN_PASSWORD);
+  });
+
+  test("only the zone's owner chooses for it", async () => {
+    expect((await box.client.post("/api/domains/sends-via", { name: DOMAIN, via: "smtp" })).body).toEqual(
+      failed("You can only choose how a domain you own sends.")
+    );
+    const { body } = await admin.get("/api/domains");
+    expect(body.body.domains).toContainEqual(
+      expect.objectContaining({ name: DOMAIN, role: "owner", managedByServer: true, sendsVia: "mailgun" })
+    );
+  });
+
+  test("every account's own name sends over SMTP, signed for the zone, without asking Mailgun", async () => {
+    const chosen = await admin.post("/api/domains/sends-via", { name: DOMAIN, via: "smtp" });
+    expect(chosen.body).toEqual({
+      status: "success",
+      body: expect.objectContaining({ name: DOMAIN, sendsVia: "smtp" }),
+    });
+    try {
+      const { body } = await box.client.post("/api/mails/send", MAIL);
+      expect(body).toEqual({ status: "success" });
+      expect(server.mailgun.requests).toEqual([]);
+      expect(sink.messages.length).toBe(1);
+      const [message] = sink.messages;
+      expect(message!.from).toBe(`box@${box.domain}`);
+      expect(header(message!.data, "DKIM-Signature")).toContain(`d=${DOMAIN}; s=e2e;`);
+      expect(dkimVerifies(message!.data, publicKey)).toBe(true);
+      // A domain outside the zone keeps its own choice: Mailgun.
+      server.mailgun.reset();
+      sink.reset();
+      expect((await box.client.post("/api/mails/send", { ...MAIL, senderDomain: OWN })).body).toEqual({
+        status: "success",
+      });
+      expect(server.mailgun.requests.length).toBe(1);
+      expect(sink.messages).toEqual([]);
+    } finally {
+      await admin.post("/api/domains/sends-via", { name: DOMAIN, via: "mailgun" });
+    }
+  });
+
+  test("the zone's owner reads the records the zone needs", async () => {
+    const { body } = await admin.get(`/api/domains/${DOMAIN}/direct`);
+    expect(body).toEqual({
+      status: "success",
+      body: expect.objectContaining({ spfTerm: "ip4:127.0.0.1" }),
+    });
   });
 });

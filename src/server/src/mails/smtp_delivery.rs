@@ -1,6 +1,7 @@
-//! Delivery straight to each recipient's mail server over SMTP, for mail
-//! Mailgun won't send: its domain isn't set up there, or the key can't send
-//! for it. Off unless `SMTP_FALLBACK` is `true`.
+//! Delivery straight to each recipient's mail server over SMTP: for a domain
+//! whose owner chose it in Settings › Domains, and for mail Mailgun won't
+//! send (its domain isn't set up there, or the key can't send for it). Off
+//! unless `SMTP_FALLBACK` is `true`.
 //!
 //! Each message gets one attempt and there is no queue: a server that defers
 //! the mail (a 4xx answer) or can't be reached fails it for its recipients,

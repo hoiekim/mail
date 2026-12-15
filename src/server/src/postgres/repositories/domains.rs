@@ -222,16 +222,19 @@ pub async fn sends_via_of(name: &str) -> DbResult<SendsVia> {
     Ok(pool().first(query).await?.map_or(SendsVia::Mailgun, |row| SendsVia::stored(row.opt_text("sends_via").as_deref())))
 }
 
-/// Sets how mail from the domain goes out. Mailgun is stored as no value,
-/// as it reads. Returns whether the row exists.
-pub async fn set_sends_via(domain_id: &str, via: SendsVia) -> DbResult<bool> {
+/// Sets how mail from the domain goes out, while `owner_id` still owns it.
+/// Mailgun is stored as no value, as it reads. Returns whether the row was
+/// theirs: `false` when the domain is gone or moved to another owner.
+pub async fn set_sends_via(domain_id: &str, owner_id: &str, via: SendsVia) -> DbResult<bool> {
     let domains = schema::table("domains");
     let value: Option<&str> = match via {
         SendsVia::Mailgun => None,
         SendsVia::Smtp => Some(SendsVia::Smtp.as_str()),
     };
-    let update = domains
-        .assign(Update::table("domains").key(domains.key([domain_id])), &[("sends_via", value.into())]);
+    let update = domains.assign(
+        Update::table("domains").key(domains.key([domain_id])).filter(domains.eq("user_id", owner_id)),
+        &[("sends_via", value.into())],
+    );
     Ok(pool().update(update).await?.any())
 }
 

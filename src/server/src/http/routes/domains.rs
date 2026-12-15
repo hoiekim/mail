@@ -275,7 +275,7 @@ async fn post_sends_via(req: &mut HttpRequest) -> anyhow::Result<Reply> {
         )
         .into());
     }
-    if !set_sends_via(&domain.domain_id, via).await? {
+    if !set_sends_via(&domain.domain_id, &user.id, via).await? {
         return Ok(ApiResponse::failed("This domain's owner changed. Reload and try again.").into());
     }
     logger::info(
