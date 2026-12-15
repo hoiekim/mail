@@ -228,7 +228,8 @@ const Sending = ({ name, isZone, sendsVia, smtpDelivery, isOnline, offlineTitle 
         offlineTitle={offlineTitle}
       />
       {renderChosen()}
-      {error ? (
+      {/* What Mailgun answered to Set up sending or Check now, while Mailgun sends. */}
+      {asksMailgun && error ? (
         <div className="allowlist-error" role="alert">
           {error}
         </div>

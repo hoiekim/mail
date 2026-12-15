@@ -343,7 +343,7 @@ enum Outbound {
     Mailgun,
     /// Straight to the recipients' mail servers, as the domain's owner chose,
     /// without asking Mailgun.
-    Smtp(DirectDelivery),
+    Smtp(Box<DirectDelivery>),
 }
 
 /// How mail from `sending_domain` goes out: as its owner chose in Settings ›
@@ -354,19 +354,19 @@ async fn outbound_for(sending_domain: &str) -> anyhow::Result<Outbound> {
     if sends_via_of(sending_domain).await? != SendsVia::Smtp {
         return Ok(Outbound::Mailgun);
     }
-    match DirectDelivery::from_env().await {
-        Ok(Some(direct)) => Ok(Outbound::Smtp(direct)),
-        Ok(None) => {
+    if !DirectDelivery::enabled() {
+        logger::warn(
+            "The domain sends over SMTP but SMTP_FALLBACK is off; sending through Mailgun",
+            json!({ "domain": sending_domain }),
+        );
+        return Ok(Outbound::Mailgun);
+    }
+    match DirectDelivery::from_env_or_alarm().await {
+        Some(direct) => Ok(Outbound::Smtp(Box::new(direct))),
+        None => {
             logger::warn(
-                "The domain sends over SMTP but SMTP_FALLBACK is off; sending through Mailgun",
-                json!({ "domain": sending_domain }),
-            );
-            Ok(Outbound::Mailgun)
-        }
-        Err(reason) => {
-            logger::error(
                 "The domain sends over SMTP but this server can't; sending through Mailgun",
-                json!({ "domain": sending_domain, "reason": reason }),
+                json!({ "domain": sending_domain }),
             );
             Ok(Outbound::Mailgun)
         }
@@ -390,13 +390,8 @@ async fn send_one(
         Err(error) if refused_for_good(&error) => error,
         Err(error) => return Err(error),
     };
-    let direct = match DirectDelivery::from_env().await {
-        Ok(Some(direct)) => direct,
-        Ok(None) => return Err(refusal),
-        Err(reason) => {
-            logger::error("SMTP_FALLBACK is on but can't be used", json!({ "reason": reason }));
-            return Err(refusal);
-        }
+    let Some(direct) = DirectDelivery::from_env_or_alarm().await else {
+        return Err(refusal);
     };
     logger::warn_with("Mailgun refused the send; delivering it over SMTP", json!({ "domain": sending_domain }), &refusal);
     alarm_fallback(&refusal, sending_domain);

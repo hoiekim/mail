@@ -347,9 +347,15 @@ async fn post_sending_verify(req: &mut HttpRequest) -> anyhow::Result<Reply> {
     Ok(sending_response(&name, MailgunApi::from_env().verify_domain(&name).await).into())
 }
 
+/// What the owner is told when this server is set to deliver mail itself
+/// but one of its settings can't be used.
+const DIRECT_UNUSABLE: &str = "This server is set to deliver mail itself, but one of its settings can't be used, \
+     so it sends through Mailgun for now. Whoever runs it can find which in the server's log.";
+
 /// The records the domain needs for mail this server delivers itself, when
 /// its owner chose SMTP or Mailgun won't send it, each checked in DNS;
-/// `null` when this server doesn't deliver mail itself.
+/// `null` when this server doesn't deliver mail itself, and a refusal when it
+/// is set to but can't.
 async fn get_direct(req: &mut HttpRequest) -> anyhow::Result<Reply> {
     let user = session_user(req)?;
     let name = match choosing_domain(&user.id, Some(req.param("name"))).await? {
@@ -361,7 +367,7 @@ async fn get_direct(req: &mut HttpRequest) -> anyhow::Result<Reply> {
         Ok(None) => None,
         Err(reason) => {
             logger::error("SMTP_FALLBACK is on but can't be used", json!({ "reason": reason }));
-            None
+            return Ok(ApiResponse::failed(DIRECT_UNUSABLE).into());
         }
     };
     Ok(ApiResponse::success_with(records).into())

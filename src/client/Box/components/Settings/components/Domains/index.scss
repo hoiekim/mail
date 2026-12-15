@@ -213,6 +213,23 @@
       gap: 0.6rem;
     }
 
+    // Outranks the global `button:disabled`, which would leave a choice that
+    // can't be made nearly unreadable. The chosen one keeps its look while
+    // the page is offline or saving.
+    .small-button:disabled {
+      background: transparent;
+      color: var(--textDim);
+      border: none;
+      opacity: 0.5;
+      cursor: default;
+
+      &.active {
+        background-color: var(--surfaceRaised);
+        color: var(--textBright);
+        opacity: 1;
+      }
+    }
+
     .domain-setup-note {
       margin-top: 0.4rem;
     }

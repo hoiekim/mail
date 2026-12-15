@@ -103,6 +103,20 @@ impl DirectDelivery {
         Ok(Some(DirectDelivery { helo, relay, dkim }))
     }
 
+    /// [`DirectDelivery::from_env`], with a setting that can't be used
+    /// logged and alarmed, as only whoever runs the server can fix it:
+    /// `None` then, as when `SMTP_FALLBACK` is off.
+    pub async fn from_env_or_alarm() -> Option<DirectDelivery> {
+        match DirectDelivery::from_env().await {
+            Ok(direct) => direct,
+            Err(reason) => {
+                logger::error("SMTP_FALLBACK is on but can't be used", json!({ "reason": reason }));
+                unusable_alarm(&reason).spawn();
+                None
+            }
+        }
+    }
+
     /// Whether this server delivers mail itself at all: `SMTP_FALLBACK` is
     /// `true`. Reads no other setting, so a setting that can't be used only
     /// shows when a send reads them ([`DirectDelivery::from_env`]).
@@ -692,6 +706,21 @@ async fn own_host_name() -> String {
     let zone = served_zone();
     let named = mail_servers_of(&zone).await.and_then(|servers| servers.into_iter().next());
     named.and_then(|server| normalize_domain_name(&server.host)).unwrap_or(zone)
+}
+
+/// The alarm for a setting of mail this server delivers itself that can't
+/// be used: until it is fixed, a domain set to SMTP sends through Mailgun,
+/// and a send Mailgun refuses fails.
+fn unusable_alarm(reason: &str) -> Alarm {
+    Alarm::error(
+        "send.direct_unusable",
+        "SMTP Delivery Can't Be Used",
+        format!(
+            "**Reason:** {reason}\n\nSMTP_FALLBACK is on, but this server can't deliver mail itself. \
+             Until this is fixed, domains set to SMTP send through Mailgun."
+        ),
+    )
+    .detail(reason.to_string())
 }
 
 #[cfg(test)]

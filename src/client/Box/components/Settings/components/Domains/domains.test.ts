@@ -461,6 +461,48 @@ describe("Settings › Domains", () => {
     }
   });
 
+  it("drops what Mailgun refused once SMTP is chosen", async () => {
+    domains = { ...domains, domains: [ownName, ownDomain], smtpDelivery: true };
+    direct = { status: "success", body: directRecords };
+    const refusal = "Mailgun could not be reached. Try again in a minute.";
+    const chosen = { ...ownDomain, sendsVia: "smtp" as const };
+    postAnswers = [
+      { status: "failed", message: refusal },
+      { status: "success", body: chosen }
+    ];
+    const { press, sendingSection, teardown } = await mountDomains();
+    try {
+      await press(sendingSection().section!, "Check now");
+      expect(sendingSection().section?.querySelector("[role=alert]")?.textContent).toBe(refusal);
+      domains = { ...domains, domains: [ownName, chosen] };
+      await press(sendingSection().section!, "SMTP, from this server");
+      const { section, choice } = sendingSection();
+      expect(choice).toEqual(["Mailgun", "SMTP, from this server (chosen)"]);
+      expect(section?.querySelector("[role=alert]")).toBeNull();
+    } finally {
+      await teardown();
+    }
+  });
+
+  it("says why a domain set to SMTP lists no records when this server's settings can't be used", async () => {
+    const unusable =
+      "This server is set to deliver mail itself, but one of its settings can't be used, " +
+      "so it sends through Mailgun for now. Whoever runs it can find which in the server's log.";
+    domains = { ...domains, domains: [ownName, { ...ownDomain, sendsVia: "smtp" }], smtpDelivery: true };
+    direct = { status: "failed", message: unusable };
+    const { sendingSection, teardown } = await mountDomains();
+    try {
+      const { section, rows, buttons, text } = sendingSection();
+      expect(text).toContain(unusable);
+      expect(rows).toEqual([]);
+      expect(buttons).toEqual(["Try again"]);
+      expect(section?.open).toBe(true);
+      expect(requested.filter((path) => path.endsWith("/sending"))).toEqual([]);
+    } finally {
+      await teardown();
+    }
+  });
+
   it("offers Mailgun or SMTP for a domain, Mailgun chosen until its owner picks", async () => {
     domains = { ...domains, domains: [ownName, ownDomain], smtpDelivery: true };
     const { sendingSection, teardown } = await mountDomains();

@@ -399,3 +399,60 @@ describe("the served zone, when its owner chose SMTP", () => {
     });
   });
 });
+
+describe("a server whose SMTP settings can't be used", () => {
+  const BAD_HELO = "not a host";
+  const reason = `SMTP_HELO_NAME "${BAD_HELO}" is not a host name`;
+
+  beforeAll(async () => {
+    await server.restart({ SMTP_HELO_NAME: BAD_HELO });
+  }, 60_000);
+
+  afterAll(async () => {
+    await server.restart({ SMTP_HELO_NAME: HELO });
+  }, 60_000);
+
+  test("sends a domain set to SMTP through Mailgun, and tells whoever runs the server", async () => {
+    // SMTP_FALLBACK is still on, so SMTP can still be chosen.
+    const chosen = await box.client.post("/api/domains/sends-via", { name: OWN, via: "smtp" });
+    expect(chosen.body).toEqual({
+      status: "success",
+      body: {
+        name: OWN,
+        role: "owner",
+        owner: box.username,
+        managedByServer: false,
+        verifiedAt: null,
+        viewers: [],
+        sendsVia: "smtp",
+      },
+    });
+    try {
+      const { body } = await box.client.post("/api/mails/send", { ...MAIL, senderDomain: OWN });
+      expect(body).toEqual({ status: "success" });
+      expect(server.mailgun.requests.length).toBe(1);
+      expect(sink.messages).toEqual([]);
+      await waitFor(() => server.alarms.alarms.length > 0, { what: "the alarm" });
+      expect(server.alarms.alarms.map(({ title, description }) => ({ title, description }))).toEqual([
+        {
+          title: "🚨 Mail Server Error: SMTP Delivery Can't Be Used",
+          description:
+            `**Reason:** ${reason}\n\nSMTP_FALLBACK is on, but this server can't deliver mail itself. ` +
+            "Until this is fixed, domains set to SMTP send through Mailgun.",
+        },
+      ]);
+    } finally {
+      await box.client.post("/api/domains/sends-via", { name: OWN, via: "mailgun" });
+    }
+  });
+
+  test("tells the owner, rather than listing no records", async () => {
+    const { body } = await box.client.get(`/api/domains/${OWN}/direct`);
+    expect(body).toEqual(
+      failed(
+        "This server is set to deliver mail itself, but one of its settings can't be used, " +
+          "so it sends through Mailgun for now. Whoever runs it can find which in the server's log."
+      )
+    );
+  });
+});
