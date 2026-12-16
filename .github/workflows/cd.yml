@@ -4,6 +4,15 @@ on:
   push:
     branches: ["main"]
 
+# One run at a time, in the order main moved. Every run pushes `:latest` and
+# then has the stack deploy it, so two runs that overlap can push out of order
+# and leave the older build live, as two merges 18 seconds apart once did. A
+# run still waiting when a newer push arrives is dropped: the newer run builds
+# a main that has its commit too.
+concurrency:
+  group: cd-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   check-secrets:
     runs-on: ubuntu-latest
