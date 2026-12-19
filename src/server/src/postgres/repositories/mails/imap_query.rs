@@ -41,7 +41,7 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use hoie_database_client::{all, any, col, count, exists, val, when, Bound, Expr, KeyRange, Query, Value as DbValue};
+use hoie_database_client::{all, any, col, count, exists, min, sum, val, when, Bound, Expr, KeyRange, Query, Value as DbValue};
 use serde_json::json;
 
 use super::domain_scope::mail_in_domains_on_side;
@@ -56,8 +56,9 @@ use crate::imap::types::SequenceRange;
 use crate::imap::util::JsDate;
 use crate::logger;
 use crate::postgres::schema::{
-    self, TableSchema, INDEX_MAILS_USER_INBOX_MODSEQ, INDEX_MAILS_USER_INBOX_UID, INDEX_MAILS_USER_SENT_MODSEQ,
-    INDEX_MAILS_USER_SENT_UID, INDEX_MAIL_MAILBOX_UID_BOX_UID, INDEX_MAIL_MAILBOX_UID_MAIL,
+    self, TableSchema, INDEX_MAILS_INBOX_SUMMARY, INDEX_MAILS_SENT_SUMMARY, INDEX_MAILS_USER_INBOX_MODSEQ,
+    INDEX_MAILS_USER_INBOX_UID, INDEX_MAILS_USER_SENT_MODSEQ, INDEX_MAILS_USER_SENT_UID,
+    INDEX_MAIL_MAILBOX_UID_BOX_UID, INDEX_MAIL_MAILBOX_UID_MAIL,
 };
 use crate::postgres::{DbError, DbResult, Param};
 
@@ -332,10 +333,39 @@ impl Window {
 /// The statement behind a mailbox's message and unread counts: one row,
 /// `total` and `unread`.
 ///
+/// The summary entries for an unscoped IMAP domain view (`INBOX`, `Drafts`,
+/// `Junk`, or unified `Sent Messages`): at most four groups per user, zero
+/// table rows read.
+fn domain_summary_rows(user_id: &str, mailbox: Option<&str>, sent: bool) -> Query {
+    let index = if sent { INDEX_MAILS_SENT_SUMMARY } else { INDEX_MAILS_INBOX_SUMMARY };
+    let uid = mails().val(USER_ID, user_id);
+    let filter = membership_filter(mailbox, sent);
+    let mut is_spam = None;
+    let mut draft = None;
+    for (column, value) in filter {
+        if column == "is_spam" {
+            is_spam = Some(value);
+        } else if column == "draft" {
+            draft = Some(value);
+        }
+    }
+    match (is_spam, draft) {
+        (Some(s), Some(d)) => Query::table("mails").index(index, KeyRange::eq([uid, val(s), val(d)])),
+        (Some(s), None) => Query::table("mails").index(index, KeyRange::eq([uid, val(s)])),
+        (None, Some(d)) => Query::table("mails").index(index, KeyRange::eq([uid])).filter(col("draft").eq(d)),
+        (None, None) => Query::table("mails").index(index, KeyRange::eq([uid])),
+    }
+}
+
 /// `total` and `unread` describe what the mailbox contains, so they honour
 /// its membership rule. UIDNEXT is not computed here: it comes from
 /// `get_uid_next`, which reads the counter that assigns UIDs.
 pub fn build_count_messages_query(user_id: &str, mailbox: Option<&str>, sent: bool, domains: Option<&[String]>) -> Query {
+    if mapped_box(mailbox).is_none() && domains.is_none() {
+        return domain_summary_rows(user_id, mailbox, sent)
+            .select("total", sum(col("total")))
+            .select("unread", sum(col("unread")));
+    }
     // In a mapped box the mapping row is the membership: a row exists exactly
     // when the mail is in this mailbox, so the join encodes it.
     let rows = match mapped_box(mailbox) {
@@ -1079,6 +1109,9 @@ pub fn build_all_uids_query(user_id: &str, mailbox: Option<&str>, sent: bool, do
 /// The statement behind `[UNSEEN <seq>]`: the lowest UID (`uid`) among the
 /// mailbox's unread messages.
 pub fn build_first_unseen_uid_query(user_id: &str, mailbox: Option<&str>, sent: bool, domains: Option<&[String]>) -> Query {
+    if mapped_box(mailbox).is_none() && domains.is_none() {
+        return domain_summary_rows(user_id, mailbox, sent).select("uid", min(col("first_unseen_uid")));
+    }
     let (rows, uid) = shown_rows(user_id, mailbox, sent, domains);
     rows.filter(col("m.read").eq(false)).select("uid", uid).limit(1)
 }
@@ -1358,15 +1391,26 @@ mod tests {
 
     #[test]
     fn every_mailbox_read_goes_through_the_uid_index_of_its_box() {
+        let scoped = ["example.test".to_string()];
         for mailbox in BOXES {
-            reads_the_uid_space(&build_count_messages_query(USER, mailbox, false, None), mailbox);
+            if uses_domain_uid_space(mailbox) {
+                let expected = INDEX_MAILS_INBOX_SUMMARY;
+                assert_eq!(way_in(&build_count_messages_query(USER, mailbox, false, None)).0, expected, "{mailbox:?}");
+                assert_eq!(way_in(&build_first_unseen_uid_query(USER, mailbox, false, None)).0, expected, "{mailbox:?}");
+                reads_the_uid_space(&build_count_messages_query(USER, mailbox, false, Some(&scoped)), mailbox);
+                reads_the_uid_space(&build_first_unseen_uid_query(USER, mailbox, false, Some(&scoped)), mailbox);
+            } else {
+                reads_the_uid_space(&build_count_messages_query(USER, mailbox, false, None), mailbox);
+                reads_the_uid_space(&build_first_unseen_uid_query(USER, mailbox, false, None), mailbox);
+            }
             reads_the_uid_space(&build_all_uids_query(USER, mailbox, false, None), mailbox);
-            reads_the_uid_space(&build_first_unseen_uid_query(USER, mailbox, false, None), mailbox);
             reads_the_uid_space(&build_search_mails_by_uid_query(USER, mailbox, false, &[], None).unwrap(), mailbox);
             for use_uid in [true, false] {
                 reads_the_uid_space(&range(mailbox, 3.0, 9.0, use_uid, None).unwrap().query, mailbox);
             }
         }
+        assert_eq!(way_in(&build_count_messages_query(USER, None, true, None)).0, INDEX_MAILS_SENT_SUMMARY);
+        assert_eq!(way_in(&build_first_unseen_uid_query(USER, None, true, None)).0, INDEX_MAILS_SENT_SUMMARY);
     }
 
     #[test]

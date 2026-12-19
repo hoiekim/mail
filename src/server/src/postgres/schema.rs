@@ -31,7 +31,7 @@
 use std::sync::LazyLock;
 
 use hoie_database_client::{
-    call, col, count, max, val, when, ColumnDef, Expr, Func, IndexDef, Insert, OnDelete, TableDef, TextConfig, Type,
+    call, col, count, max, min, val, when, ColumnDef, Expr, Func, IndexDef, Insert, OnDelete, TableDef, TextConfig, Type,
     Update, Value,
 };
 use md5::{Digest, Md5};
@@ -80,6 +80,12 @@ pub const INDEX_MAILS_RECEIVED_ACCOUNTS: &str = "mails_received_accounts";
 pub const INDEX_MAILS_SENT_ACCOUNTS: &str = "mails_sent_accounts";
 /// The spam accounts: the same per recipient address, over received spam.
 pub const INDEX_MAILS_SPAM_ACCOUNTS: &str = "mails_spam_accounts";
+/// Per-user IMAP domain-view counts and lowest unseen UID on the received side
+/// (`INBOX`, `Drafts`, `Junk`), grouped by `(user_id, is_spam, draft)`.
+pub const INDEX_MAILS_INBOX_SUMMARY: &str = "mails_inbox_summary";
+/// Per-user IMAP domain-view counts and lowest unseen UID on the sent side
+/// (`Sent Messages`), grouped by `(user_id, is_spam, draft)`.
+pub const INDEX_MAILS_SENT_SUMMARY: &str = "mails_sent_summary";
 
 pub const INDEX_USERS_USERNAME: &str = "users_username_key";
 pub const INDEX_USERS_AUTH_SUB: &str = "users_auth_sub_key";
@@ -337,6 +343,21 @@ fn account_summary(name: &str, addresses: Expr, filter: Expr) -> IndexDef {
     )
 }
 
+/// A summary index of non-expunged mails on one IMAP domain side, grouped by
+/// `(user_id, is_spam, draft)` (at most four entries per user): answers
+/// `count_messages` and `get_first_unseen_uid` for `INBOX`, `Drafts`, `Junk`
+/// and unified `Sent Messages` without scanning rows.
+fn imap_domain_summary(name: &str, uid: Expr, filter: Expr) -> IndexDef {
+    IndexDef::new(name).on(["user_id", "is_spam", "draft"]).filter(col("expunged").eq(false).and(filter)).summary(
+        ["user_id", "is_spam", "draft"],
+        [
+            ("total", count()),
+            ("unread", count().filter(col("read").eq(false))),
+            ("first_unseen_uid", min(uid).filter(col("read").eq(false))),
+        ],
+    )
+}
+
 fn mails() -> TableDef {
     let mut table = TableDef::new("mails")
         .column(uuid_key("mail_id"))
@@ -403,6 +424,8 @@ fn mails() -> TableDef {
         .index(account_summary(INDEX_MAILS_RECEIVED_ACCOUNTS, recipient_addresses(), counted_for_accounts(false)))
         .index(account_summary(INDEX_MAILS_SENT_ACCOUNTS, sender_addresses(), counted_for_accounts(false)))
         .index(account_summary(INDEX_MAILS_SPAM_ACCOUNTS, recipient_addresses(), counted_for_accounts(true)))
+        .index(imap_domain_summary(INDEX_MAILS_INBOX_SUMMARY, inbox_uid(), on_received_side()))
+        .index(imap_domain_summary(INDEX_MAILS_SENT_SUMMARY, col("uid_domain"), col("sent").eq(true)))
         .index(
             IndexDef::new(INDEX_MAILS_THREAD_SUBJECT)
                 .on(["user_id", "thread_subject_key"])
