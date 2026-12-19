@@ -23,7 +23,7 @@
 //! ```ignore
 //! let users = schema::table("users");
 //! let row = pool()
-//!     .first(Query::table("users").filter(users.eq("user_id", user_id)).filter(not_deleted()))
+//!     .first(Query::table("users").key([users.val("user_id", user_id)]).filter(not_deleted()))
 //!     .await?;
 //! let name = row.map(|row| row.text("username"));
 //! ```

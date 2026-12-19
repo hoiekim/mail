@@ -952,7 +952,13 @@ mod tests {
             assert_eq!(found.len(), 2);
             let unknown = MAILS.query_one(&by_attachment, Some(&["nope"])).await.unwrap_err();
             assert_eq!(unknown.message, "queryOne: unknown columns nope for table mails");
-            assert!(MAILS.query_one(&[("in_reply_to", SelectFilter::Equals(Param::Null))], None).await.unwrap().is_some());
+            assert!(
+                MAILS
+                    .query_one(&[("user_id", SelectFilter::from(user.as_str())), ("in_reply_to", SelectFilter::Equals(Param::Null))], None)
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
 
             // An IN list, a NULL-guarded comparison, and the clock stamp.
             let marked = MAILS
