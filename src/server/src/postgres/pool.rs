@@ -255,7 +255,7 @@ fn is_unindexed_access(access: &Access) -> bool {
     match access {
         Access::Whole => true,
         Access::Primary { ranges, .. } | Access::Index { ranges, .. } => {
-            ranges.is_empty() || ranges.iter().any(is_unbounded_range)
+            ranges.iter().any(is_unbounded_range)
         }
         Access::Walk { .. } | Access::Search { .. } => false,
     }
@@ -353,6 +353,7 @@ fn check_query(query: &Query, allow_unindexed: bool) -> DbResult<()> {
 /// or unbounded `Primary`/`Index` ranges) unless explicitly opted in, and never
 /// allows them on `mails` (where full-text `.search(...)`, bounded indexes, or
 /// primary keys must be used instead).
+#[inline(never)]
 pub fn check_indexed_statement(statement: &Statement, allow_unindexed: bool) -> DbResult<()> {
     match statement {
         Statement::Query(query) => check_query(query, allow_unindexed),
@@ -552,12 +553,12 @@ impl Pool {
 // pointer in every future that awaits a statement, so the IMAP session's
 // future stays small enough for a test thread's stack in a debug build.
 impl Executor for Pool {
-    async fn run(&self, statement: Statement) -> DbResult<QueryResult> {
-        Box::pin(run_on(self.raw()?, statement, false)).await
+    fn run(&self, statement: Statement) -> impl Future<Output = DbResult<QueryResult>> + Send {
+        Box::pin(async move { run_on(self.raw()?, statement, false).await })
     }
 
-    async fn run_unindexed(&self, statement: Statement) -> DbResult<QueryResult> {
-        Box::pin(run_on(self.raw()?, statement, true)).await
+    fn run_unindexed(&self, statement: Statement) -> impl Future<Output = DbResult<QueryResult>> + Send {
+        Box::pin(async move { run_on(self.raw()?, statement, true).await })
     }
 }
 
@@ -585,12 +586,12 @@ pub struct Tx {
 }
 
 impl Executor for Tx {
-    async fn run(&self, statement: Statement) -> DbResult<QueryResult> {
-        Box::pin(run_on(&self.transaction, statement, false)).await
+    fn run(&self, statement: Statement) -> impl Future<Output = DbResult<QueryResult>> + Send {
+        Box::pin(run_on(&self.transaction, statement, false))
     }
 
-    async fn run_unindexed(&self, statement: Statement) -> DbResult<QueryResult> {
-        Box::pin(run_on(&self.transaction, statement, true)).await
+    fn run_unindexed(&self, statement: Statement) -> impl Future<Output = DbResult<QueryResult>> + Send {
+        Box::pin(run_on(&self.transaction, statement, true))
     }
 }
 
@@ -612,18 +613,20 @@ impl Tx {
 }
 
 impl Executor for Option<&Tx> {
-    async fn run(&self, statement: Statement) -> DbResult<QueryResult> {
-        match self {
-            Some(tx) => tx.run(statement).await,
-            None => pool().run(statement).await,
-        }
+    fn run(&self, statement: Statement) -> impl Future<Output = DbResult<QueryResult>> + Send {
+        let fut: BoxFuture<'_, DbResult<QueryResult>> = match *self {
+            Some(tx) => Box::pin(tx.run(statement)),
+            None => Box::pin(pool().run(statement)),
+        };
+        fut
     }
 
-    async fn run_unindexed(&self, statement: Statement) -> DbResult<QueryResult> {
-        match self {
-            Some(tx) => tx.run_unindexed(statement).await,
-            None => pool().run_unindexed(statement).await,
-        }
+    fn run_unindexed(&self, statement: Statement) -> impl Future<Output = DbResult<QueryResult>> + Send {
+        let fut: BoxFuture<'_, DbResult<QueryResult>> = match *self {
+            Some(tx) => Box::pin(tx.run_unindexed(statement)),
+            None => Box::pin(pool().run_unindexed(statement)),
+        };
+        fut
     }
 }
 
@@ -883,13 +886,20 @@ mod tests {
         // Opting in allows non-mails tables.
         assert!(check_indexed_statement(&Statement::Query(Query::table("users").whole()), true).is_ok());
 
-        // Single-sided bounded range (e.g. sessions expiry sweep) stays allowed.
+        // Single-sided bounded range (e.g. sessions expiry sweep) and empty ranges (0-row reads) stay allowed.
         assert!(
             check_indexed_statement(
                 &Statement::Query(Query::table("sessions").index(
                     "sessions_cookie_expires",
                     KeyRange { lower: Bound::Unbounded, upper: Bound::Included(vec![val(100)]), nulls: false },
                 )),
+                false,
+            )
+            .is_ok()
+        );
+        assert!(
+            check_indexed_statement(
+                &Statement::Query(Query::table("mails").index_ranges("mails_user_date", [])),
                 false,
             )
             .is_ok()
