@@ -330,9 +330,6 @@ impl Window {
 // Counts
 // ---------------------------------------------------------------------------
 
-/// The statement behind a mailbox's message and unread counts: one row,
-/// `total` and `unread`.
-///
 /// The summary entries for an unscoped IMAP domain view (`INBOX`, `Drafts`,
 /// `Junk`, or unified `Sent Messages`): at most four groups per user, zero
 /// table rows read.
@@ -357,6 +354,9 @@ fn domain_summary_rows(user_id: &str, mailbox: Option<&str>, sent: bool) -> Quer
     }
 }
 
+/// The statement behind a mailbox's message and unread counts: one row,
+/// `total` and `unread`.
+///
 /// `total` and `unread` describe what the mailbox contains, so they honour
 /// its membership rule. UIDNEXT is not computed here: it comes from
 /// `get_uid_next`, which reads the counter that assigns UIDs.
@@ -1411,6 +1411,60 @@ mod tests {
         }
         assert_eq!(way_in(&build_count_messages_query(USER, None, true, None)).0, INDEX_MAILS_SENT_SUMMARY);
         assert_eq!(way_in(&build_first_unseen_uid_query(USER, None, true, None)).0, INDEX_MAILS_SENT_SUMMARY);
+    }
+
+    #[test]
+    fn domain_summary_queries_match_each_domain_views_key_range_and_filter() {
+        let uid = mails().val(USER_ID, USER);
+        for build in [build_count_messages_query, build_first_unseen_uid_query] {
+            let inbox = build(USER, None, false, None);
+            assert_eq!(way_in(&inbox), (INDEX_MAILS_INBOX_SUMMARY, [KeyRange::eq([uid.clone(), val(false), val(false)])].as_slice()));
+            assert_eq!(inbox.filter, None);
+
+            let junk = build(USER, Some("Junk"), false, None);
+            assert_eq!(way_in(&junk), (INDEX_MAILS_INBOX_SUMMARY, [KeyRange::eq([uid.clone(), val(true)])].as_slice()));
+            assert_eq!(junk.filter, None);
+
+            let drafts = build(USER, Some("Drafts"), false, None);
+            assert_eq!(way_in(&drafts), (INDEX_MAILS_INBOX_SUMMARY, [KeyRange::eq([uid.clone()])].as_slice()));
+            assert_eq!(drafts.filter, Some(col("draft").eq(true)));
+
+            let sent = build(USER, None, true, None);
+            assert_eq!(way_in(&sent), (INDEX_MAILS_SENT_SUMMARY, [KeyRange::eq([uid.clone()])].as_slice()));
+            assert_eq!(sent.filter, None);
+        }
+
+        let mails_def = schema::definitions().into_iter().find(|t| t.name == "mails").unwrap();
+        let inbox_idx = mails_def.indexes.iter().find(|i| i.name == INDEX_MAILS_INBOX_SUMMARY).unwrap();
+        let sent_idx = mails_def.indexes.iter().find(|i| i.name == INDEX_MAILS_SENT_SUMMARY).unwrap();
+        assert_eq!(
+            inbox_idx,
+            &hoie_database_client::IndexDef::new(INDEX_MAILS_INBOX_SUMMARY)
+                .on(["user_id", "is_spam", "draft"])
+                .filter(col("expunged").eq(false).and(schema::on_received_side()))
+                .summary(
+                    ["user_id", "is_spam", "draft"],
+                    [
+                        ("total", count()),
+                        ("unread", count().filter(col("read").eq(false))),
+                        ("first_unseen_uid", min(schema::inbox_uid()).filter(col("read").eq(false))),
+                    ],
+                )
+        );
+        assert_eq!(
+            sent_idx,
+            &hoie_database_client::IndexDef::new(INDEX_MAILS_SENT_SUMMARY)
+                .on(["user_id", "is_spam", "draft"])
+                .filter(col("expunged").eq(false).and(col("sent").eq(true)))
+                .summary(
+                    ["user_id", "is_spam", "draft"],
+                    [
+                        ("total", count()),
+                        ("unread", count().filter(col("read").eq(false))),
+                        ("first_unseen_uid", min(col("uid_domain")).filter(col("read").eq(false))),
+                    ],
+                )
+        );
     }
 
     #[test]
