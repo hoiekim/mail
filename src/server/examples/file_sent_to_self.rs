@@ -127,7 +127,7 @@ impl Repair {
 /// counts it and writes nothing. One owner's failure is reported and the
 /// others go on.
 pub async fn file_sent_to_self(dry_run: bool) -> Result<Repair> {
-    let users = pool().rows(Query::table("users").whole().columns(["user_id"])).await?;
+    let users = pool().rows_unindexed(Query::table("users").whole().columns(["user_id"])).await?;
     let mut repair = Repair::default();
     for user in users {
         let user_id = user.text("user_id");

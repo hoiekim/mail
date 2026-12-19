@@ -309,24 +309,19 @@ fn is_raced(message_id: Option<&Value>) -> bool {
 
 impl Harness {
     async fn refresh_labels(&mut self) {
-        let mails = pool()
-            .rows(Query::table("mails").whole().columns(["mail_id", "user_id", "message_id"]))
-            .await
-            .expect("mails are readable");
+        let mails = raw_rows(Query::table("mails").whole().columns(["mail_id", "user_id", "message_id"])).await;
         for row in &mails {
             self.labels
                 .entry(row.text("mail_id"))
                 .or_insert_with(|| format!("mail({} {})", row.text("user_id"), row.text("message_id")));
         }
-        let boxes = pool()
-            .rows(
-                Query::table("mailboxes")
-                    .whole()
-                    .filter(col("name").not_like("bulk-%"))
-                    .columns(["mailbox_id", "user_id", "name"]),
-            )
-            .await
-            .expect("mailboxes are readable");
+        let boxes = raw_rows(
+            Query::table("mailboxes")
+                .whole()
+                .filter(col("name").not_like("bulk-%"))
+                .columns(["mailbox_id", "user_id", "name"]),
+        )
+        .await;
         for row in &boxes {
             self.labels
                 .entry(row.text("mailbox_id"))
@@ -837,20 +832,23 @@ const MAIL_COLUMNS: [&str; 39] = [
     "reference_ids",
 ];
 
+async fn raw_rows(query: Query) -> Vec<mail_server::postgres::Row> {
+    let rows = hoie_database_client::Db::query(pool().raw().expect("pool"), query.clone())
+        .await
+        .unwrap_or_else(|error| panic!("{query:?}: {error}"));
+    mail_server::postgres::QueryResult::of(rows, false).rows
+}
+
 /// A whole table read, in the order the record keeps.
 async fn table(query: Query) -> Vec<Value> {
-    let rows = pool().rows(query.clone()).await.unwrap_or_else(|error| panic!("{query:?}: {error}"));
-    rows.into_iter().map(|row| Value::Object(row.into_map())).collect()
+    raw_rows(query).await.into_iter().map(|row| Value::Object(row.into_map())).collect()
 }
 
 /// Every mail carries its subject's threading key: the ones the
 /// repositories wrote, and the ones the scenario inserted itself, as the
 /// copy from Postgres left the rows an old server wrote.
 async fn subject_keys_are_written_with_the_subject() {
-    let rows = pool()
-        .rows(Query::table("mails").whole().columns(["message_id", "subject", "thread_subject_key"]))
-        .await
-        .expect("mails are readable");
+    let rows = raw_rows(Query::table("mails").whole().columns(["message_id", "subject", "thread_subject_key"])).await;
     for row in &rows {
         let message_id = row.text("message_id");
         let expected = schema::thread_subject_key(&row.text("subject"));

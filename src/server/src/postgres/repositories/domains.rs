@@ -309,7 +309,7 @@ pub async fn backfill_account_domains(zone: &str) -> DbResult<u64> {
     with_transaction(|tx| {
         Box::pin(async move {
             let accounts = tx
-                .rows(Query::table("users").whole().filter(not_deleted()).columns(["user_id", "username"]))
+                .rows_unindexed(Query::table("users").whole().filter(not_deleted()).columns(["user_id", "username"]))
                 .await?;
             let domains = schema::table("domains");
             // The label test `username ~ '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'` was.
@@ -595,7 +595,7 @@ impl VerifiedDomain {
 /// operator assigned was never proved, and is not listed.
 pub async fn list_verified_domains() -> DbResult<Vec<VerifiedDomain>> {
     let rows = pool()
-        .rows(
+        .rows_unindexed(
             Query::table("domains")
                 .whole()
                 .filter(col("verified_at").is_not_null())

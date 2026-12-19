@@ -394,6 +394,6 @@ fn an_assigned_domain_was_never_proved_and_is_never_looked_at() {
         assert!(assign_domain(&owner, "assigned.recheck.test").await.unwrap());
         assert_eq!(listed("assigned.recheck.test").await, None);
         let unverified = Query::table("domains").whole().filter(col("verified_at").is_null()).columns(["name"]);
-        assert!(pool().rows(unverified).await.unwrap().iter().any(|row| row.text("name") == "assigned.recheck.test"));
+        assert!(pool().rows_unindexed(unverified).await.unwrap().iter().any(|row| row.text("name") == "assigned.recheck.test"));
     })
 }

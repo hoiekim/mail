@@ -498,19 +498,13 @@ struct Harness {
 
 impl Harness {
     async fn refresh_labels(&mut self) {
-        let mails = pool()
-            .rows(Query::table("mails").whole().columns(["mail_id", "user_id", "message_id"]))
-            .await
-            .expect("mails are readable");
+        let mails = raw_rows(Query::table("mails").whole().columns(["mail_id", "user_id", "message_id"])).await;
         for row in &mails {
             self.labels
                 .entry(row.text("mail_id"))
                 .or_insert_with(|| format!("mail({} {})", row.text("user_id"), row.text("message_id")));
         }
-        let boxes = pool()
-            .rows(Query::table("mailboxes").whole().columns(["mailbox_id", "user_id", "name"]))
-            .await
-            .expect("mailboxes are readable");
+        let boxes = raw_rows(Query::table("mailboxes").whole().columns(["mailbox_id", "user_id", "name"])).await;
         for row in &boxes {
             self.labels
                 .entry(row.text("mailbox_id"))
@@ -976,10 +970,16 @@ const MAIL_COLUMNS: [&str; 38] = [
     "reference_ids",
 ];
 
+async fn raw_rows(query: Query) -> Vec<mail_server::postgres::Row> {
+    let rows = hoie_database_client::Db::query(pool().raw().expect("pool"), query.clone())
+        .await
+        .unwrap_or_else(|error| panic!("{query:?}: {error}"));
+    mail_server::postgres::QueryResult::of(rows, false).rows
+}
+
 /// A whole table read, in the order the record keeps.
 async fn table(query: Query) -> Vec<Value> {
-    let rows = pool().rows(query.clone()).await.unwrap_or_else(|error| panic!("{query:?}: {error}"));
-    rows.into_iter().map(|row| Value::Object(row.into_map())).collect()
+    raw_rows(query).await.into_iter().map(|row| Value::Object(row.into_map())).collect()
 }
 
 /// A mail row as the record holds it: `text` left out past 1000 characters,

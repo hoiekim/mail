@@ -86,23 +86,24 @@ pub struct UserFilter {
 async fn query_one(filters: &[(&str, &str)]) -> Result<Option<UserModel>, DbError> {
     let users = schema::table("users");
     let given = |column: &str| filters.iter().find(|(name, _)| *name == column).map(|(_, value)| *value);
-    let query = if let Some(user_id) = given("user_id") {
-        Query::table("users").key(users.key([user_id]))
+    let (query, unindexed) = if let Some(user_id) = given("user_id") {
+        (Query::table("users").key(users.key([user_id])), false)
     } else if let Some(username) = given("username") {
-        Query::table("users").index(INDEX_USERS_USERNAME, KeyRange::eq([users.val("username", username)]))
+        (Query::table("users").index(INDEX_USERS_USERNAME, KeyRange::eq([users.val("username", username)])), false)
     } else if let Some(sub) = given("auth_sub") {
-        Query::table("users").index(INDEX_USERS_AUTH_SUB, KeyRange::eq([users.val("auth_sub", sub)]))
+        (Query::table("users").index(INDEX_USERS_AUTH_SUB, KeyRange::eq([users.val("auth_sub", sub)])), false)
     } else if let Some(email) = given("email") {
-        Query::table("users").index(INDEX_USERS_EMAIL_LOWER, KeyRange::eq([email.to_lowercase()]))
+        (Query::table("users").index(INDEX_USERS_EMAIL_LOWER, KeyRange::eq([email.to_lowercase()])), false)
     } else {
-        Query::table("users").whole()
+        (Query::table("users").whole(), true)
     };
     let query = filters
         .iter()
         .fold(query, |query, (column, value)| query.filter(users.eq(column, *value)))
         .filter(not_deleted())
         .limit(1);
-    Ok(pool().first(query).await?.as_ref().map(UserModel::from_row))
+    let row = if unindexed { pool().first_unindexed(query).await? } else { pool().first(query).await? };
+    Ok(row.as_ref().map(UserModel::from_row))
 }
 
 /// The account matching `filter`, an unfinished sign-up included, or `None`.

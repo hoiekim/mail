@@ -71,7 +71,7 @@ pub async fn clean_subscriptions() -> u64 {
     let subscriptions = schema::table("push_subscriptions");
     // No index serves `updated`: the sweep reads the whole table, as it did.
     let stale = Query::table("push_subscriptions").whole().filter(col("updated").lt(subscriptions.val("updated", cutoff)));
-    let result = pool().delete(Delete::rows(stale)).await.map(|result| result.row_count.unwrap_or(0));
+    let result = pool().delete_unindexed(Delete::rows(stale)).await.map(|result| result.row_count.unwrap_or(0));
     absorbed("Failed to clean push subscriptions", 0, result)
 }
 
