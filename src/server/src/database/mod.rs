@@ -2,9 +2,8 @@
 //! and from the database, the declared schema and its migration, and the
 //! repositories every other module reads and writes through.
 //!
-//! The database is hoie-database, reached at `DATABASE_URL`. The module
-//! keeps the name it had when the database was PostgreSQL, as do the
-//! SQLSTATEs errors carry ([`error`]).
+//! The database is hoie-database, reached at `DATABASE_URL`; errors carry
+//! SQLSTATEs ([`error`]).
 
 pub mod error;
 pub mod initialize;
