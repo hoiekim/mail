@@ -69,8 +69,7 @@ const SCHEMA: Record<string, { columns: string[]; primaryKey: string[]; indexes:
     ],
     primaryKey: ["mail_id"],
     indexes: [
-      "mails_inbox_summary", "mails_received_accounts", "mails_recipient", "mails_reference", "mails_search",
-      "mails_sender", "mails_sent_accounts", "mails_sent_summary", "mails_spam_accounts", "mails_thread_subject",
+      "mails_recipient", "mails_reference", "mails_search", "mails_sender", "mails_thread_subject",
       "mails_user_date", "mails_user_in_reply_to", "mails_user_inbox_modseq", "mails_user_inbox_uid",
       "mails_user_message_unique", "mails_user_sent_modseq", "mails_user_sent_uid", "mails_user_updated",
     ],
