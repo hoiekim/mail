@@ -781,7 +781,7 @@ mod tests {
         use hoie_database_client::{Bound, Func, KeyRange, Query};
         use serde_json::json;
 
-        use crate::postgres::pool::{pool, test_database, Executor};
+        use crate::database::pool::{pool, test_database, Executor};
 
         test_database::run(async {
             if !test_database::ready().await {
@@ -818,7 +818,7 @@ mod tests {
             let found = |index: &str, key: &str| {
                 pool().rows(Query::table("mails").index(index, KeyRange::eq([val(user_id.clone()), val(key)])).columns(["message_id"]))
             };
-            let ids = |rows: Vec<crate::postgres::Row>| rows.iter().map(|row| row.text("message_id")).collect::<Vec<_>>();
+            let ids = |rows: Vec<crate::database::Row>| rows.iter().map(|row| row.text("message_id")).collect::<Vec<_>>();
             assert_eq!(ids(found(INDEX_MAILS_RECIPIENT, "bob@x.test").await.unwrap()), ["<1@indexes.test>"]);
             assert_eq!(ids(found(INDEX_MAILS_SENDER, "ann@x.test").await.unwrap()), ["<1@indexes.test>"]);
             assert_eq!(ids(found(INDEX_MAILS_REFERENCE, "<r2@x>").await.unwrap()), ["<1@indexes.test>"]);

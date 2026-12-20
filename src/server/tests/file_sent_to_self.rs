@@ -31,15 +31,15 @@ use tokio::runtime::Runtime;
 use common::database::{TestDatabase, SKIPPED};
 use mail_server::imap::handler::serve_connection;
 use mail_server::imap::util::{account_to_box, account_to_sent_box, SENT_MESSAGES_FOLDER};
-use mail_server::postgres::repositories::mails::imap::{expunge_mails_by_uid, get_all_uids};
-use mail_server::postgres::repositories::mails::inbox_filing::{own_recipient, reserve_inbox_filing};
-use mail_server::postgres::repositories::mails::pivot_decisions::STARRED_MAILBOX;
-use mail_server::postgres::repositories::mails::{
+use mail_server::database::repositories::mails::imap::{expunge_mails_by_uid, get_all_uids};
+use mail_server::database::repositories::mails::inbox_filing::{own_recipient, reserve_inbox_filing};
+use mail_server::database::repositories::mails::pivot_decisions::STARRED_MAILBOX;
+use mail_server::database::repositories::mails::{
     file_sent_mail, get_account_uid_next, get_domain_uid_next, get_mail_by_message_id, get_uid_next, save_mail,
     sync_mailbox_pivot, write_mailbox_uid, InboxFiling, SaveMailInput, SavedMail, UidScope, INBOX_VIEW,
 };
-use mail_server::postgres::schema::{self, INDEX_MAILS_USER_SENT_UID};
-use mail_server::postgres::{pool, Executor};
+use mail_server::database::schema::{self, INDEX_MAILS_USER_SENT_UID};
+use mail_server::database::{pool, Executor};
 use mail_server::proxy_protocol::Peer;
 use mail_server::verify_password::hash_password;
 use repair::{

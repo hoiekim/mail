@@ -16,7 +16,7 @@ use std::fmt;
 use serde_json::{json, Map, Value};
 
 use super::table::{Record, Table};
-use crate::postgres::Row;
+use crate::database::Row;
 
 // Table names.
 pub const MAILS: &str = "mails";
@@ -892,7 +892,7 @@ mod tests {
 
     #[test]
     fn mail_json_leaves_out_the_thread_subject_key() {
-        let key = crate::postgres::schema::thread_subject_key("Hello");
+        let key = crate::database::schema::thread_subject_key("Hello");
         let model = mail(json!({ "thread_subject_key": key })).unwrap();
         assert_eq!(model.thread_subject_key, Some(key));
         assert!(model.to_json().get("thread_subject_key").is_none());
@@ -1012,8 +1012,8 @@ mod tests {
     fn a_whole_row_read_from_the_database_is_a_model() {
         use hoie_database_client::Query;
 
-        use crate::postgres::pool::test_database;
-        use crate::postgres::{pool, schema, Executor, Param};
+        use crate::database::pool::test_database;
+        use crate::database::{pool, schema, Executor, Param};
 
         test_database::run(async {
             if !test_database::ready().await {

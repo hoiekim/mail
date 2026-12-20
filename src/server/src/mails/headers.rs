@@ -7,10 +7,10 @@ use super::snippet::build_snippet;
 use crate::domains::AddressOnDomains;
 use crate::js;
 use crate::models::SignedUser;
-use crate::postgres::repositories::mails::http::{
+use crate::database::repositories::mails::http::{
     self as repository, GetMailHeadersOptions, ListCursor, MailHeaderResult, UnifiedMailHeadersOptions,
 };
-use crate::postgres::DbResult;
+use crate::database::DbResult;
 
 /// Which per-account list to read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

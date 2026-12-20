@@ -21,11 +21,11 @@ use hoie_database_client::{now, seconds, Query, Update};
 use serde_json::json;
 
 use common::database::{TestDatabase, SKIPPED};
-use mail_server::postgres::repositories::mails::http::{
+use mail_server::database::repositories::mails::http::{
     get_unified_mail_header_ids, get_unified_mail_headers_delta, MailHeaderResult, UnifiedMailHeadersOptions,
 };
-use mail_server::postgres::schema;
-use mail_server::postgres::{pool, Executor, Param};
+use mail_server::database::schema;
+use mail_server::database::{pool, Executor, Param};
 
 async fn new_user(username: &str) -> String {
     let insert = schema::table("users").insert(&[("username", username.into())]).returning(["user_id"]);

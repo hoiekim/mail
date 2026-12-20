@@ -20,8 +20,8 @@ use serde_json::{json, Value};
 
 use super::mails::model::{validate_object, validate_record, FieldType, ModelValidationError};
 use super::mails::table::{run, Filter, Record, SelectFilter, SetValue, Table};
-use crate::postgres::schema::{self, INDEX_MAILBOXES_USER_NAME};
-use crate::postgres::{Param, Row, Statement};
+use crate::database::schema::{self, INDEX_MAILBOXES_USER_NAME};
+use crate::database::{Param, Row, Statement};
 
 // Table and column names.
 pub const MAILBOXES: &str = "mailboxes";
@@ -327,8 +327,8 @@ mod tests {
 
     use super::super::mails::table::script::{affected, rows, with_script};
     use super::*;
-    use crate::postgres::pool::test_database;
-    use crate::postgres::{pool, Executor};
+    use crate::database::pool::test_database;
+    use crate::database::{pool, Executor};
 
     const USER: &str = "cccccccc-0000-0000-0000-000000000003";
 

@@ -29,9 +29,9 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexS
 
 use common::database::{TestDatabase, SKIPPED};
 use mail_server::imap::handler::serve_connection;
-use mail_server::postgres::repositories::mailboxes::MAILBOX_COUNT_MAX;
-use mail_server::postgres::schema::{self, INDEX_USERS_USERNAME};
-use mail_server::postgres::{pool, Executor};
+use mail_server::database::repositories::mailboxes::MAILBOX_COUNT_MAX;
+use mail_server::database::schema::{self, INDEX_USERS_USERNAME};
+use mail_server::database::{pool, Executor};
 use mail_server::proxy_protocol::Peer;
 use mail_server::verify_password::hash_password;
 

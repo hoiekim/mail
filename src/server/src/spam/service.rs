@@ -14,7 +14,7 @@ use futures_util::future::BoxFuture;
 use serde_json::json;
 
 use crate::logger;
-use crate::postgres::repositories::spam_allowlists;
+use crate::database::repositories::spam_allowlists;
 use crate::spam::alignment::is_envelope_aligned;
 use crate::spam::classifier::{self, ClassifierResult};
 use crate::spam::dnsbl::{self, default_dnsbls, DnsblResult};

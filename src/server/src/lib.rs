@@ -24,7 +24,7 @@ pub mod mcp;
 pub mod mime;
 pub mod models;
 pub mod net;
-pub mod postgres;
+pub mod database;
 pub mod proxy_protocol;
 pub mod push;
 pub mod push_validation;

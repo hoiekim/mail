@@ -13,7 +13,7 @@ use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use super::auth::AuthBackend;
 use crate::models::User;
-use crate::postgres::repositories::domains::{DomainAccess, DomainRole};
+use crate::database::repositories::domains::{DomainAccess, DomainRole};
 use crate::sso::app_password::AppPasswordCheck;
 use crate::sso::Sso;
 use crate::tls::TlsAcceptor;

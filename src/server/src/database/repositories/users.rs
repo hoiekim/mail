@@ -3,8 +3,8 @@
 use anyhow::{anyhow, Result};
 use hoie_database_client::{col, now, Delete, KeyRange, Query, Update, PRIMARY};
 
-use crate::postgres::schema::{self, INDEX_USERS_AUTH_SUB, INDEX_USERS_EMAIL_LOWER, INDEX_USERS_USERNAME};
-use crate::postgres::{not_deleted, pool, DbError, Executor, Param, Row};
+use crate::database::schema::{self, INDEX_USERS_AUTH_SUB, INDEX_USERS_EMAIL_LOWER, INDEX_USERS_USERNAME};
+use crate::database::{not_deleted, pool, DbError, Executor, Param, Row};
 use crate::verify_password::hash_password;
 
 /// A row of `users`, registered or not.

@@ -10,8 +10,8 @@ use crate::http::request::HttpRequest;
 use crate::http::routes::route::{ApiResponse, Reply};
 use crate::logger;
 use crate::mails::spam::mark_spam;
-use crate::postgres::repositories::mails::get_mail_by_id;
-use crate::postgres::repositories::spam_allowlists::{
+use crate::database::repositories::mails::get_mail_by_id;
+use crate::database::repositories::spam_allowlists::{
     add_allowlist_entry, get_allowlist_for_user, remove_allowlist_entry, AddAllowlistEntryResult, SpamAllowlistModel,
     ALLOWLIST_COUNT_MAX, ALLOWLIST_PATTERN_MAX_BYTES,
 };

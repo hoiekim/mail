@@ -20,7 +20,7 @@ use futures_util::future::{join_all, BoxFuture};
 use serde_json::{json, Value};
 use tokio::net::UdpSocket;
 
-use mail_server::postgres::repositories::spam_training::{DocCounts, WordCounts};
+use mail_server::database::repositories::spam_training::{DocCounts, WordCounts};
 use mail_server::spam::alignment::is_envelope_aligned;
 use mail_server::spam::classifier::{
     classify_email_using, extract_tokens, tokenize, ClassifierDeps, ClassifierResult,

@@ -5,9 +5,9 @@ use hoie_database_client::{now, Bound, Delete, KeyRange, Query, Update, PRIMARY}
 use serde_json::json;
 
 use crate::models::{RuntimeCookie, RuntimeSession, SignedUser, SsoSession};
-use crate::postgres::repositories::users::find_user_model_by_id;
-use crate::postgres::schema::{self, INDEX_SESSIONS_AUTH_SID, INDEX_SESSIONS_COOKIE_EXPIRES, INDEX_SESSIONS_USER};
-use crate::postgres::{pool, DbError, Executor, Param, Row};
+use crate::database::repositories::users::find_user_model_by_id;
+use crate::database::schema::{self, INDEX_SESSIONS_AUTH_SID, INDEX_SESSIONS_COOKIE_EXPIRES, INDEX_SESSIONS_USER};
+use crate::database::{pool, DbError, Executor, Param, Row};
 use crate::{js, logger};
 
 /// The id prefix of a row that holds a connector grant's single sign-on

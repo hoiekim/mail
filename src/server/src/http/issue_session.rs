@@ -2,7 +2,7 @@
 
 use crate::http::request::HttpRequest;
 use crate::models::SignedUser;
-use crate::postgres::DbError;
+use crate::database::DbError;
 
 /// Attaches `user` to a freshly generated session id. The id the caller
 /// arrived with is never carried across the privilege transition: a cookie

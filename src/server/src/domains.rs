@@ -10,12 +10,12 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use futures_util::future::BoxFuture;
 
-use crate::postgres::repositories::domains::{
+use crate::database::repositories::domains::{
     assign_domain, find_domain, list_domain_access, list_former_domains, readers_of_domain, DomainAccess,
     DomainRole, DOMAIN_NAME_MAX_LENGTH,
 };
-use crate::postgres::repositories::users::find_user_by_username;
-use crate::postgres::DbResult;
+use crate::database::repositories::users::find_user_by_username;
+use crate::database::DbResult;
 use crate::util::{get_domain, is_routable_username};
 
 /// The zone `EMAIL_DOMAIN` names, lower-cased: every account's own name sits under it.

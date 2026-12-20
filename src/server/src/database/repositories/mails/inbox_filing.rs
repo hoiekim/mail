@@ -34,7 +34,7 @@ use super::core::InboxFiling;
 use super::counters::{get_account_uid_next, get_domain_uid_next};
 use crate::domains::AddressOnDomains;
 use crate::imap::util::account_to_box;
-use crate::postgres::DbResult;
+use crate::database::DbResult;
 
 /// The first of `recipients` (`To`, then `Cc`, then `Bcc`) on one of
 /// `owned_domains`, lower-cased: the sender's own address a mail is
@@ -76,8 +76,8 @@ mod tests {
     use super::*;
     use crate::imap::types::SequenceRange;
     use crate::imap::util::account_to_sent_box;
-    use crate::postgres::pool::test_database;
-    use crate::postgres::{pool, schema, Executor};
+    use crate::database::pool::test_database;
+    use crate::database::{pool, schema, Executor};
     use serde_json::{json, Value};
 
     fn domains(names: &[&str]) -> Vec<String> {

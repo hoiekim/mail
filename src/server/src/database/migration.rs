@@ -291,7 +291,7 @@ mod tests {
     use hoie_database_client::Insert;
 
     use super::*;
-    use crate::postgres::pool::test_database;
+    use crate::database::pool::test_database;
 
     #[test]
     fn a_column_of_another_type_stops_the_migration() {

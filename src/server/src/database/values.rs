@@ -409,8 +409,8 @@ impl<T: Into<Param>> From<Option<T>> for Param {
 /// ```
 #[macro_export]
 macro_rules! params {
-    () => { Vec::<$crate::postgres::Param>::new() };
-    ($($value:expr),+ $(,)?) => { vec![$($crate::postgres::Param::from($value)),+] };
+    () => { Vec::<$crate::database::Param>::new() };
+    ($($value:expr),+ $(,)?) => { vec![$($crate::database::Param::from($value)),+] };
 }
 
 #[cfg(test)]

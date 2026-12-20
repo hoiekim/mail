@@ -23,8 +23,8 @@ use tokio::runtime::Runtime;
 use mail_server::imap::credential_version::get_credential_password_version;
 use common::database::{TestDatabase, SKIPPED};
 use hoie_database_client::{col, Delete, KeyRange, Query, Update};
-use mail_server::postgres::schema::{self, INDEX_USERS_EMAIL_LOWER, INDEX_USERS_USERNAME};
-use mail_server::postgres::{pool, Executor};
+use mail_server::database::schema::{self, INDEX_USERS_EMAIL_LOWER, INDEX_USERS_USERNAME};
+use mail_server::database::{pool, Executor};
 use mail_server::users::{create_token, set_user_info, SetUserInfoOutcome, SetUserInfoRejection};
 
 /// One runtime for every test: the process-wide pool keeps connections that

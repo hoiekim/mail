@@ -7,9 +7,9 @@ use serde::Serialize;
 use crate::domains::domain_of_address;
 use crate::js;
 use crate::models::SignedUser;
-use crate::postgres::repositories::domains::{list_domain_access, list_former_domains, DomainAccess, DomainRole};
-use crate::postgres::repositories::mails::http::{get_account_stats, search_account_stats, AccountStat};
-use crate::postgres::DbResult;
+use crate::database::repositories::domains::{list_domain_access, list_former_domains, DomainAccess, DomainRole};
+use crate::database::repositories::mails::http::{get_account_stats, search_account_stats, AccountStat};
+use crate::database::DbResult;
 
 /// One address and its counts, as the client's `Account` serializes.
 #[derive(Debug, Clone, PartialEq, Serialize)]

@@ -776,7 +776,7 @@ pub(crate) mod test_database {
                     return false;
                 };
                 super::use_config(super::config_from_url(Some(&url)).expect("a usable URL")).expect("the pool is set up once");
-                crate::postgres::migration::migrate().await.expect("the schema is created");
+                crate::database::migration::migrate().await.expect("the schema is created");
                 true
             })
             .await
@@ -822,7 +822,7 @@ mod tests {
     fn a_transaction_commits_its_work_or_none_of_it() {
         use hoie_database_client::{KeyRange, Query};
 
-        use crate::postgres::schema;
+        use crate::database::schema;
 
         test_database::run(async {
             if !test_database::ready().await {

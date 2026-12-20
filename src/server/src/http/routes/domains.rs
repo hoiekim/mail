@@ -22,13 +22,13 @@ use crate::mails::mailgun_domains::{
 };
 use crate::mails::smtp_delivery::DirectDelivery;
 use crate::models::SignedUser;
-use crate::postgres::repositories::domains::{
+use crate::database::repositories::domains::{
     add_claim, delete_claim, delete_owned_domain, find_domain, get_claim, get_domain_access, grant_viewer,
     list_claims, list_domain_access, list_domain_viewers, promote_claim, revoke_role, set_sends_via, AddClaimResult,
     DomainAccess, DomainClaim, DomainRole, GrantViewerResult, KeptRecord, PromoteClaimResult, SendsVia, VerifiedDomain,
     DOMAIN_COUNT_MAX, DOMAIN_VIEWER_COUNT_MAX, RECORD_MISSING_DAYS,
 };
-use crate::postgres::repositories::users::find_user_by_username;
+use crate::database::repositories::users::find_user_by_username;
 
 /// How long Verify waits for the new domain to be added to Mailgun.
 const MAILGUN_ADD_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -559,10 +559,10 @@ mod tests {
         use super::*;
         use crate::domain_recheck::tests::{mailgun_answering, missing_for, new_user, proved, row, Txt};
         use crate::domains::DnsLookupError;
-        use crate::postgres::pool::test_database;
-        use crate::postgres::repositories::domains::{assign_domain, find_domain};
-        use crate::postgres::schema::{self, INDEX_DOMAINS_NAME};
-        use crate::postgres::{pool, Executor};
+        use crate::database::pool::test_database;
+        use crate::database::repositories::domains::{assign_domain, find_domain};
+        use crate::database::schema::{self, INDEX_DOMAINS_NAME};
+        use crate::database::{pool, Executor};
         use hoie_database_client::KeyRange;
 
         fn answer(response: ApiResponse) -> Value {

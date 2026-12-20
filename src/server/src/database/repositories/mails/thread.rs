@@ -7,10 +7,10 @@ use serde_json::Value;
 use super::core::fit_message_id;
 use super::table::{run, Record};
 use crate::mails::threading::{normalize_subject, ThreadCandidate};
-use crate::postgres::schema::{
+use crate::database::schema::{
     self, INDEX_MAILS_REFERENCE, INDEX_MAILS_THREAD_SUBJECT, INDEX_MAILS_USER_IN_REPLY_TO, INDEX_MAILS_USER_MESSAGE,
 };
-use crate::postgres::DbResult;
+use crate::database::DbResult;
 
 /// The columns a thread view needs: the header fields of each message and
 /// its threading headers. A bounded body prefix, `text_prefix`, follows them
@@ -254,8 +254,8 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::postgres::pool::test_database;
-    use crate::postgres::{pool, Executor, Param};
+    use crate::database::pool::test_database;
+    use crate::database::{pool, Executor, Param};
 
     async fn new_user(username: &str) -> String {
         let insert = schema::table("users").insert(&[("username", username.into())]).returning(["user_id"]);

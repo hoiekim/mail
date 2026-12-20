@@ -11,8 +11,8 @@ use hoie_database_client::{col, excluded, val, Delete, Insert, KeyRange, Query};
 use serde_json::json;
 
 use crate::logger;
-use crate::postgres::schema::{self, INDEX_SPAM_TRAINING_USER_WORD};
-use crate::postgres::{pool, DbError, Executor, Row};
+use crate::database::schema::{self, INDEX_SPAM_TRAINING_USER_WORD};
+use crate::database::{pool, DbError, Executor, Row};
 
 /// The word of the sentinel row that holds the per-class document totals. No
 /// token can collide with it: tokens are letters only.
@@ -183,7 +183,7 @@ pub async fn clear_classifier_data(user_id: &str) -> Result<(), DbError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::postgres::pool::test_database;
+    use crate::database::pool::test_database;
 
     fn words(list: &[&str]) -> Vec<String> {
         list.iter().map(|word| word.to_string()).collect()

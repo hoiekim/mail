@@ -26,8 +26,8 @@ use serde_json::json;
 use super::core::fit_address;
 use super::domain_scope::{address_on, mail_in_domains};
 use super::highlight::marked;
-use crate::postgres::Param;
-use crate::postgres::schema::{
+use crate::database::Param;
+use crate::database::schema::{
     self, counted_for_accounts, recipient_addresses, sender_addresses, INDEX_MAILS_RECEIVED_ACCOUNTS,
     INDEX_MAILS_RECIPIENT, INDEX_MAILS_SEARCH, INDEX_MAILS_SENDER, INDEX_MAILS_SENT_ACCOUNTS, INDEX_MAILS_SPAM_ACCOUNTS,
     INDEX_MAILS_USER_DATE, INDEX_MAILS_USER_UPDATED,

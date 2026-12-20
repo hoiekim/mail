@@ -88,7 +88,7 @@ mod verify_credential_version {
         assert_eq!(evict_imap_sessions("fence-alice-1"), 0);
     }
 
-    fn scoped(fixture: &Fixture, role: crate::postgres::repositories::domains::DomainRole) {
+    fn scoped(fixture: &Fixture, role: crate::database::repositories::domains::DomainRole) {
         fixture.session.state().scope = Some(crate::imap::auth::SessionScope {
             user_id: "user-1".into(),
             domain: "example.org".into(),
@@ -98,10 +98,10 @@ mod verify_credential_version {
     }
 
     fn access(
-        role: crate::postgres::repositories::domains::DomainRole,
+        role: crate::database::repositories::domains::DomainRole,
         owner_id: &str,
-    ) -> crate::postgres::repositories::domains::DomainAccess {
-        crate::postgres::repositories::domains::DomainAccess {
+    ) -> crate::database::repositories::domains::DomainAccess {
+        crate::database::repositories::domains::DomainAccess {
             domain_id: "domain-1".into(),
             name: "example.org".into(),
             owner_id: owner_id.into(),
@@ -115,7 +115,7 @@ mod verify_credential_version {
 
     #[tokio::test]
     async fn keeps_a_scoped_session_whose_role_is_unchanged() {
-        use crate::postgres::repositories::domains::DomainRole;
+        use crate::database::repositories::domains::DomainRole;
         let fixture = fixture(false);
         prime(&fixture.session, "scope-alice-1", 1);
         scoped(&fixture, DomainRole::Viewer);
@@ -133,7 +133,7 @@ mod verify_credential_version {
 
     #[tokio::test]
     async fn ends_a_scoped_session_whose_role_was_revoked_or_moved() {
-        use crate::postgres::repositories::domains::DomainRole;
+        use crate::database::repositories::domains::DomainRole;
         for (tag, now) in [
             ("S2", None),
             ("S3", Some(access(DomainRole::Owner, "owner-1"))),
@@ -696,7 +696,7 @@ mod store_backed_commands {
             state.scope = read_only_user.then(|| crate::imap::auth::SessionScope {
                 user_id: "viewer-id".into(),
                 domain: "example.com".into(),
-                role: crate::postgres::repositories::domains::DomainRole::Viewer,
+                role: crate::database::repositories::domains::DomainRole::Viewer,
                 owner_id: "user-1".into(),
             });
             state.selected_mailbox = (!mailbox.is_empty()).then(|| mailbox.to_string());

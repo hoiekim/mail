@@ -17,7 +17,7 @@ use serde_json::json;
 use super::auth::{
     handle_authenticate, handle_login, AuthBackend, AuthConnection, AuthResult, ServerAuthBackend, SessionScope,
 };
-use crate::postgres::repositories::domains::{get_domain_access, DomainAccess};
+use crate::database::repositories::domains::{get_domain_access, DomainAccess};
 use super::capabilities::get_capabilities;
 use super::chunked_write::{write_chunked_to_socket, write_stream_to_socket};
 use super::close_socket::close_socket;

@@ -37,25 +37,25 @@ use serde_json::{json, Map, Value};
 
 use common::database::{TestDatabase, SKIPPED};
 use mail_server::js;
-use mail_server::postgres::repositories::mailboxes::{
+use mail_server::database::repositories::mailboxes::{
     create_mailbox, delete_mailbox_by_name, get_mailbox_by_address, get_mailbox_by_name, get_mailboxes_by_user,
     rename_mailbox, set_mailbox_subscribed, CreateMailboxInput, CreateMailboxResult, DeleteMailboxResult,
     MailboxModel, RenameMailboxResult,
 };
-use mail_server::postgres::repositories::mails::core::{
+use mail_server::database::repositories::mails::core::{
     delete_mail, get_mail_by_id, get_mail_by_message_id, mark_mail_read, mark_mail_saved, mark_mail_spam,
     record_mappings, save_mail, sync_mapped_pivots_for_row, update_rfc822_size, Placement, SaveMailInput, SavedMail,
 };
-use mail_server::postgres::repositories::mails::counters::{
+use mail_server::database::repositories::mails::counters::{
     delete_mailbox_uid, get_account_uid_next, get_domain_uid_next, get_highest_modseq, get_mailbox_uid_next,
     get_next_modseq, get_uid_next, sync_mailbox_pivot, write_mailbox_uid, UidScope,
 };
-use mail_server::postgres::repositories::mails::mapping_decisions::{MappingScope, MappingWrite};
-use mail_server::postgres::repositories::mails::model::{mails_table, MailModel};
-use mail_server::postgres::repositories::mails::set_flags_query::build_set_mail_flags_queries;
-use mail_server::postgres::repositories::mails::table::SelectFilter;
-use mail_server::postgres::schema::{self, INDEX_MAILS_USER_MESSAGE, INDEX_MAIL_MAILBOX_UID_BOX_UID};
-use mail_server::postgres::{pool, DbError, Executor, Param};
+use mail_server::database::repositories::mails::mapping_decisions::{MappingScope, MappingWrite};
+use mail_server::database::repositories::mails::model::{mails_table, MailModel};
+use mail_server::database::repositories::mails::set_flags_query::build_set_mail_flags_queries;
+use mail_server::database::repositories::mails::table::SelectFilter;
+use mail_server::database::schema::{self, INDEX_MAILS_USER_MESSAGE, INDEX_MAIL_MAILBOX_UID_BOX_UID};
+use mail_server::database::{pool, DbError, Executor, Param};
 
 const STEPS: &str = include_str!("golden/storage/scenario.steps.json");
 const EXPECTED: &str = include_str!("golden/storage/scenario.expected.json");
@@ -403,7 +403,7 @@ impl Harness {
 
     /// The rows of a STORE as the scenario records them: by UID, and by label
     /// where two rows of a domain view share one.
-    fn flag_rows(&self, rows: &[mail_server::postgres::Row]) -> Vec<Value> {
+    fn flag_rows(&self, rows: &[mail_server::database::Row]) -> Vec<Value> {
         let mut rows: Vec<Value> = rows
             .iter()
             .map(|row| {
@@ -832,11 +832,11 @@ const MAIL_COLUMNS: [&str; 39] = [
     "reference_ids",
 ];
 
-async fn raw_rows(query: Query) -> Vec<mail_server::postgres::Row> {
+async fn raw_rows(query: Query) -> Vec<mail_server::database::Row> {
     let rows = hoie_database_client::Db::query(pool().raw().expect("pool"), query.clone())
         .await
         .unwrap_or_else(|error| panic!("{query:?}: {error}"));
-    mail_server::postgres::QueryResult::of(rows, false).rows
+    mail_server::database::QueryResult::of(rows, false).rows
 }
 
 /// A whole table read, in the order the record keeps.

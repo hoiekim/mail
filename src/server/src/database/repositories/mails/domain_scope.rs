@@ -17,8 +17,8 @@
 
 use hoie_database_client::{any, call, col, concat, exists, like_escape, val, when, Expr, Func, KeyRange, Query};
 
-use crate::postgres::schema::{self, INDEX_DOMAINS_USER, INDEX_DOMAIN_ROLES_USER, INDEX_MAILS_USER_DATE};
-use crate::postgres::{pool, DbResult, Executor};
+use crate::database::schema::{self, INDEX_DOMAINS_USER, INDEX_DOMAIN_ROLES_USER, INDEX_MAILS_USER_DATE};
+use crate::database::{pool, DbResult, Executor};
 
 /// The addresses of one party list of the mail being read: the `address` of
 /// each entry, none when the column is NULL or not a list.
@@ -175,8 +175,8 @@ mod tests {
     use hoie_database_client::Update;
 
     use super::*;
-    use crate::postgres::pool::test_database;
-    use crate::postgres::Param;
+    use crate::database::pool::test_database;
+    use crate::database::Param;
 
     async fn new_user(username: &str) -> String {
         let users = schema::table("users");

@@ -19,11 +19,11 @@ use super::imap_query::{domain_key, domain_modseq_index, on_side};
 use super::table::{run, run_in, Record};
 use super::views::uses_domain_uid_space;
 use crate::logger;
-use crate::postgres::schema::{
+use crate::database::schema::{
     self, INDEX_MAILS_USER_INBOX_UID, INDEX_MAILS_USER_SENT_MODSEQ, INDEX_MAILS_USER_SENT_UID,
     INDEX_MAIL_MAILBOX_UID_BOX_UID,
 };
-use crate::postgres::{DbError, DbResult, Param, Tx};
+use crate::database::{DbError, DbResult, Param, Tx};
 
 /// The highest `column` of `rows`, an index range whose last key part is
 /// `column`: read backwards, the first row holds it. NULL without rows.
@@ -495,8 +495,8 @@ mod tests {
 
     use super::super::table::script::{fault, with_script};
     use super::*;
-    use crate::postgres::pool::test_database;
-    use crate::postgres::{pool, Executor};
+    use crate::database::pool::test_database;
+    use crate::database::{pool, Executor};
 
     const USER_ID: &str = "11111111-1111-1111-1111-111111111111";
 

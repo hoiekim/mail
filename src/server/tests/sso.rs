@@ -15,7 +15,7 @@ use serde_json::{json, Map, Value};
 use common::{cookie_value, json_reply, query_param, text_reply, FakeIssuer, FAKE_ISSUER};
 use mail_server::auth_client::{AccessClaims, IdClaims, Login, LOGIN_COOKIE};
 use mail_server::models::{SignedUser, SsoSession};
-use mail_server::postgres::repositories::users::UserModel;
+use mail_server::database::repositories::users::UserModel;
 use mail_server::sso::accounts::{AccountDirectory, LocalAccount, SsoAccountOutcome};
 use mail_server::sso::app_password::{check_app_password_with, AppPasswordCheck, AppPasswordScope, LinkedAccounts};
 use mail_server::sso::events::{receive_sso_event_with, EventAnswer, EventEffects};

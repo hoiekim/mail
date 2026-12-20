@@ -9,8 +9,8 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 
 use crate::logger;
-use crate::postgres::schema::{self, INDEX_SPAM_ALLOWLIST_USER_LOWER, INDEX_SPAM_ALLOWLIST_USER_PATTERN};
-use crate::postgres::{pool, with_transaction, DbError, DbResult, Executor, Row};
+use crate::database::schema::{self, INDEX_SPAM_ALLOWLIST_USER_LOWER, INDEX_SPAM_ALLOWLIST_USER_PATTERN};
+use crate::database::{pool, with_transaction, DbError, DbResult, Executor, Row};
 
 /// `pattern` is `TEXT`, so the column imposes no ceiling of its own. The cap is
 /// on bytes rather than characters because a non-ASCII character occupies up to
@@ -225,7 +225,7 @@ mod tests {
     use hoie_database_client::{val, Insert};
 
     use super::*;
-    use crate::postgres::pool::test_database;
+    use crate::database::pool::test_database;
 
     fn created_row(user_id: &str) -> Value {
         json!({

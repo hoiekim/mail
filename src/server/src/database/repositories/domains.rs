@@ -10,11 +10,11 @@ use hoie_database_client::{
 };
 use serde_json::Value;
 
-use crate::postgres::schema::{
+use crate::database::schema::{
     self, INDEX_DOMAINS_NAME, INDEX_DOMAINS_USER, INDEX_DOMAIN_CLAIMS_NAME_USER, INDEX_DOMAIN_CLAIMS_USER,
     INDEX_DOMAIN_ROLES_USER,
 };
-use crate::postgres::{not_deleted, pool, with_transaction, DbError, DbResult, Executor, QueryResult, Row};
+use crate::database::{not_deleted, pool, with_transaction, DbError, DbResult, Executor, QueryResult, Row};
 
 /// Ceiling on domains per account, counting claims not verified yet.
 pub const DOMAIN_COUNT_MAX: i64 = 100;

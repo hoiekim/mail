@@ -54,11 +54,11 @@ use serde_json::Value;
 
 use mail_server::domains::owned_domain_names;
 use mail_server::mails::send::parse_address_list;
-use mail_server::postgres::pool::configure_pool;
-use mail_server::postgres::repositories::mails::core::{file_sent_mail, get_mail_by_message_id};
-use mail_server::postgres::repositories::mails::inbox_filing::{own_recipient, reserve_inbox_filing};
-use mail_server::postgres::schema::{self, INDEX_MAILS_USER_SENT_UID};
-use mail_server::postgres::{pool, Executor};
+use mail_server::database::pool::configure_pool;
+use mail_server::database::repositories::mails::core::{file_sent_mail, get_mail_by_message_id};
+use mail_server::database::repositories::mails::inbox_filing::{own_recipient, reserve_inbox_filing};
+use mail_server::database::schema::{self, INDEX_MAILS_USER_SENT_UID};
+use mail_server::database::{pool, Executor};
 
 fn main() -> ExitCode {
     let dry_run = match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {

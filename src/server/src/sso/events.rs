@@ -8,8 +8,8 @@ use serde_json::{json, Value};
 use crate::auth_client::{AuthError, AuthEvent};
 use crate::imap::session_registry::evict_imap_sessions;
 use crate::logger;
-use crate::postgres::repositories::sessions::{delete_sessions_by_auth_sid, delete_sessions_for_user};
-use crate::postgres::repositories::users::bump_password_version_by_auth_sub;
+use crate::database::repositories::sessions::{delete_sessions_by_auth_sid, delete_sessions_for_user};
+use crate::database::repositories::users::bump_password_version_by_auth_sub;
 use crate::smtp::registry::evict_smtp_connections;
 use crate::sso::Sso;
 

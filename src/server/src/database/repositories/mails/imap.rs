@@ -50,7 +50,7 @@ use super::views::uses_domain_uid_space;
 use crate::imap::session_format::BodySource;
 use crate::imap::types::{json_number, json_string, StoreOperation};
 use crate::logger;
-use crate::postgres::{DbError, DbResult};
+use crate::database::{DbError, DbResult};
 
 // Part of this module's surface; the definitions live beside the queries
 // that consume them.
@@ -930,9 +930,9 @@ mod tests {
     use super::*;
     use crate::imap::types::SequenceRange;
     use crate::imap::util::JsDate;
-    use crate::postgres::pool::test_database;
-    use crate::postgres::repositories::mails::imap_query::{DateKey, TextKey};
-    use crate::postgres::{pool, schema, Executor, Param, Statement};
+    use crate::database::pool::test_database;
+    use crate::database::repositories::mails::imap_query::{DateKey, TextKey};
+    use crate::database::{pool, schema, Executor, Param, Statement};
 
     const USER: &str = "11111111-1111-4111-8111-111111111111";
     const MAIL: &str = "22222222-2222-4222-8222-222222222222";

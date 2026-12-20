@@ -55,12 +55,12 @@ use super::views::{membership_expr, membership_filter, uses_domain_uid_space, IN
 use crate::imap::types::SequenceRange;
 use crate::imap::util::JsDate;
 use crate::logger;
-use crate::postgres::schema::{
+use crate::database::schema::{
     self, TableSchema, INDEX_MAILS_INBOX_SUMMARY, INDEX_MAILS_SENT_SUMMARY, INDEX_MAILS_USER_INBOX_MODSEQ,
     INDEX_MAILS_USER_INBOX_UID, INDEX_MAILS_USER_SENT_MODSEQ, INDEX_MAILS_USER_SENT_UID,
     INDEX_MAIL_MAILBOX_UID_BOX_UID, INDEX_MAIL_MAILBOX_UID_MAIL,
 };
-use crate::postgres::{DbError, DbResult, Param};
+use crate::database::{DbError, DbResult, Param};
 
 // ---------------------------------------------------------------------------
 // The rows a mailbox reads

@@ -14,7 +14,7 @@ use super::highlight::highlight as highlight_of;
 pub use super::http_query::{GetMailHeadersOptions, ListCursor, UnifiedMailHeadersOptions};
 use super::table::{run, Record};
 use crate::logger;
-use crate::postgres::{DbError, DbResult, Statement};
+use crate::database::{DbError, DbResult, Statement};
 
 /// A list row: the columns of `HEADER_COLUMNS`, by name.
 pub type MailHeaderResult = Record;
@@ -362,8 +362,8 @@ mod tests {
     use chrono::{DateTime, Utc};
 
     use super::*;
-    use crate::postgres::pool::test_database;
-    use crate::postgres::{pool, schema, Executor, Param};
+    use crate::database::pool::test_database;
+    use crate::database::{pool, schema, Executor, Param};
 
     fn row(id: &str, date: &str) -> CursorRow {
         CursorRow { mail_id: id.into(), cursor_date: date.into() }

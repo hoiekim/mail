@@ -9,7 +9,7 @@ use tokio::net::TcpStream;
 
 use crate::http::request::HttpRequest;
 use crate::http::respond::{json, Response};
-use crate::postgres::pool;
+use crate::database::pool;
 use crate::proxy_protocol::is_proxy_protocol_enabled;
 use crate::tls::is_tls_available;
 use crate::{env, js};

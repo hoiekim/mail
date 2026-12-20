@@ -6,8 +6,8 @@ use hoie_database_client::{col, now, Delete, KeyRange, Query, Update};
 use serde_json::json;
 
 use crate::models::SignedUser;
-use crate::postgres::schema::{self, INDEX_PUSH_SUBSCRIPTIONS_USER};
-use crate::postgres::{pool, DbError, Executor, Param};
+use crate::database::schema::{self, INDEX_PUSH_SUBSCRIPTIONS_USER};
+use crate::database::{pool, DbError, Executor, Param};
 use crate::push_validation::PushSubscription;
 use crate::{js, logger};
 

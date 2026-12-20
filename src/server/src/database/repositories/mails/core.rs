@@ -46,7 +46,7 @@ use super::pivot_decisions::{STARRED_MAILBOX, TRASH_MAILBOX};
 use super::rfc822_size::{compute_full_message_size, MailForSize};
 use super::table::{run, run_in, Filter, Record, SelectFilter, SetValue};
 use super::views::INBOX_VIEW;
-use crate::postgres::{schema, with_transaction, DbError, DbResult, Param, Tx};
+use crate::database::{schema, with_transaction, DbError, DbResult, Param, Tx};
 use crate::{js, logger};
 
 pub use super::pivot_decisions::{decide_mapped_pivots, MappedPivotDecision};
@@ -1109,9 +1109,9 @@ mod tests {
     use super::super::thread::{get_thread_candidates, get_thread_seed};
     use super::*;
     use crate::mails::threading::{linked_ids, stored_id_forms, ThreadCandidate};
-    use crate::postgres::pool::test_database;
-    use crate::postgres::schema::INDEX_MAILS_USER_DATE;
-    use crate::postgres::{pool, Executor};
+    use crate::database::pool::test_database;
+    use crate::database::schema::INDEX_MAILS_USER_DATE;
+    use crate::database::{pool, Executor};
 
     const USER: &str = "11111111-1111-1111-1111-111111111111";
     const MAIL: &str = "22222222-2222-2222-2222-222222222222";
@@ -1665,7 +1665,7 @@ mod tests {
     #[test]
     fn every_repository_call_can_cross_threads() {
         use super::super::counters::*;
-        use crate::postgres::repositories::mailboxes::*;
+        use crate::database::repositories::mailboxes::*;
 
         fn sendable<T: Send>(_: T) {}
         let input = SaveMailInput::default();

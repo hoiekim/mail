@@ -26,7 +26,7 @@ use crate::http::request::{read_text_body, HttpRequest, Query, QueryValue};
 use crate::http::respond::{json as json_response, redirect, send, Response};
 use crate::http::sso_hooks::is_local_login_allowed;
 use crate::models::SignedUser;
-use crate::postgres::repositories::users::find_user_model_by_id;
+use crate::database::repositories::users::find_user_model_by_id;
 use crate::users::{get_user, UserQuery};
 use crate::verify_password::verify_password;
 use crate::{js, logger};

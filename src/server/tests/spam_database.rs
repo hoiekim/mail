@@ -23,16 +23,16 @@ use tokio::runtime::Runtime;
 
 use common::database::{TestDatabase, SKIPPED};
 use hoie_database_client::{val, Insert, KeyRange, Query};
-use mail_server::postgres::repositories::spam_allowlists::{
+use mail_server::database::repositories::spam_allowlists::{
     add_allowlist_entry, get_allowlist_for_user, is_allowlisted, remove_allowlist_entry,
     remove_allowlist_entry_by_id, AddAllowlistEntryResult, ALLOWLIST_COUNT_MAX, ALLOWLIST_PATTERN_MAX_BYTES,
 };
-use mail_server::postgres::repositories::spam_training::{
+use mail_server::database::repositories::spam_training::{
     clear_classifier_data, get_all_training_for_user, get_classifier_doc_counts, get_word_counts,
     train_classifier, DocCounts, WordCounts,
 };
-use mail_server::postgres::schema::{self, INDEX_SPAM_TRAINING_USER_WORD};
-use mail_server::postgres::{pool, Executor};
+use mail_server::database::schema::{self, INDEX_SPAM_TRAINING_USER_WORD};
+use mail_server::database::{pool, Executor};
 use mail_server::spam::classifier::{classify_email, extract_tokens, train_with_email};
 use mail_server::spam::service::check_spam;
 use mail_server::spam::types::{EmailContext, FlaggedBy};
@@ -116,7 +116,7 @@ async fn patterns(user_id: &str) -> Vec<String> {
 
 fn created(
     result: AddAllowlistEntryResult,
-) -> mail_server::postgres::repositories::spam_allowlists::SpamAllowlistModel {
+) -> mail_server::database::repositories::spam_allowlists::SpamAllowlistModel {
     match result {
         AddAllowlistEntryResult::Created(entry) => entry,
         other => panic!("expected a created entry, got {other:?}"),

@@ -27,8 +27,8 @@ use super::table::script::with_script;
 use super::table::{CompareOp, Filter, Record, Rows, SelectFilter, SetValue, Table};
 use super::views::*;
 use crate::js;
-use crate::postgres::repositories::mailboxes::*;
-use crate::postgres::{DbError, DbResult, Param};
+use crate::database::repositories::mailboxes::*;
+use crate::database::{DbError, DbResult, Param};
 
 const BUILDERS: &str = include_str!("../../../../tests/golden/storage/builders.json");
 const TRACES: &str = include_str!("../../../../tests/golden/storage/traces.json");

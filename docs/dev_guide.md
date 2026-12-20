@@ -8,7 +8,7 @@
     - `src/server/src/imap`: IMAP server implementation.
     - `src/server/src/smtp`: SMTP server.
     - `src/server/src/mails`: Mail processing and Mailgun integration.
-    - `src/server/src/postgres`: Database layer (pool, schema, repositories).
+    - `src/server/src/database`: Database layer (pool, schema, repositories).
     - `src/server/src/spam`: Spam classification.
 - `scripts`: The black-box suite's runner, the coverage gate and the `.env.example` check.
 - `e2e`: The black-box suite, which drives a running server.

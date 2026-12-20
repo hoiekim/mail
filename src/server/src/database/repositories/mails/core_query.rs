@@ -7,7 +7,7 @@
 
 use hoie_database_client::{col, now, Query, Update};
 
-use crate::postgres::schema;
+use crate::database::schema;
 
 /// `is_spam IS DISTINCT FROM is_spam` makes a re-mark of the same value
 /// match no row, so the reserved mod-sequence goes unused and a CONDSTORE

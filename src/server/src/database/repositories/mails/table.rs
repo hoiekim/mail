@@ -25,8 +25,8 @@ use std::collections::HashSet;
 use hoie_database_client::{col, count, now, val, Delete, Expr, IndexKind, Insert, KeyRange, Query, Update, Value as DbValue};
 use serde_json::{Map, Value};
 
-use crate::postgres::schema::{self, TableSchema};
-use crate::postgres::{DbError, DbResult, Executor, Param, Statement, Tx};
+use crate::database::schema::{self, TableSchema};
+use crate::database::{DbError, DbResult, Executor, Param, Statement, Tx};
 
 /// One result row, column name to value, in select order.
 pub type Record = Map<String, Value>;
@@ -678,8 +678,8 @@ mod tests {
 
     use super::script::with_script;
     use super::*;
-    use crate::postgres::pool::test_database;
-    use crate::postgres::schema::{INDEX_MAILBOXES_PARENT, INDEX_MAILBOXES_USER_NAME, INDEX_MAILS_USER_MESSAGE, INDEX_MAILS_USER_SENT_UID};
+    use crate::database::pool::test_database;
+    use crate::database::schema::{INDEX_MAILBOXES_PARENT, INDEX_MAILBOXES_USER_NAME, INDEX_MAILS_USER_MESSAGE, INDEX_MAILS_USER_SENT_UID};
 
     const USER_ID: &str = "11111111-1111-1111-1111-111111111111";
     const MAIL_ID: &str = "22222222-2222-2222-2222-222222222222";

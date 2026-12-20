@@ -146,8 +146,8 @@ mod tests {
     use hoie_database_client::{Access, Bound, KeyRange};
 
     use super::*;
-    use crate::postgres::repositories::mails::imap_query::inbox_uid;
-    use crate::postgres::schema::{
+    use crate::database::repositories::mails::imap_query::inbox_uid;
+    use crate::database::schema::{
         INDEX_MAILS_USER_INBOX_UID, INDEX_MAILS_USER_SENT_UID, INDEX_MAIL_MAILBOX_UID_BOX_UID,
     };
 

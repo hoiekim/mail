@@ -8,12 +8,12 @@ use serde_json::Value;
 
 use crate::js;
 use crate::models::SignedUser;
-use crate::postgres::repositories::users::{
+use crate::database::repositories::users::{
     find_unlinked_users_by_email, find_user_by_auth_sub, find_user_by_username, insert_sso_user, link_user_auth_sub,
     update_user_email, UserModel,
 };
 use crate::domains::{account_domain, others_can_read_address};
-use crate::postgres::repositories::domains::assign_domain;
+use crate::database::repositories::domains::assign_domain;
 use crate::users::is_valid_email;
 use crate::util::is_routable_username;
 

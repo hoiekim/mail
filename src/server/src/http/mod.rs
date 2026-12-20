@@ -40,7 +40,7 @@ use self::respond::{conditional, send, text, Body, Response};
 use self::routes::auth::is_raw_body_path;
 use self::routes::route::mounted_path;
 use self::session::{HttpSession, SessionOptions};
-use crate::postgres::repositories::sessions::PostgresSessionStore;
+use crate::database::repositories::sessions::PostgresSessionStore;
 use crate::util::get_domain;
 use crate::{env, logger};
 

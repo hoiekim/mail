@@ -3,7 +3,7 @@
 use hoie_database_client::{now, PRIMARY};
 use serde_json::Value;
 
-use crate::postgres::{pool, schema, DbError, Executor, Param};
+use crate::database::{pool, schema, DbError, Executor, Param};
 
 /// One delivery-lifecycle event as Mailgun reported it.
 pub struct MailgunEvent<'a> {

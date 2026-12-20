@@ -197,7 +197,7 @@ mod tests {
     fn the_database_reports_violations_as_postgres_did() {
         use hoie_database_client::{Insert, Value};
 
-        use crate::postgres::pool::{pool, test_database, Executor};
+        use crate::database::pool::{pool, test_database, Executor};
 
         test_database::run(async {
             if !test_database::ready().await {
