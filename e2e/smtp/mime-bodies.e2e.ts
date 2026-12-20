@@ -319,7 +319,7 @@ describe("charsets of a text part", () => {
     // The database client drops a byte-order mark at the start of any text it
     // reads, so the column is read as bytes to see what the server stored.
     const [row] = await server.db.query<{ text: Uint8Array }>(
-      Query.table("mails").filter(col("mail_id").eq(mail.mail_id)).select("text", col("text").cast(Type.Bytes))
+      Query.table("mails").key([mail.mail_id]).select("text", col("text").cast(Type.Bytes))
     );
     expect(new TextDecoder("utf-8", { ignoreBOM: true }).decode(row.text)).toBe("\uFEFFwith bom\n");
   });

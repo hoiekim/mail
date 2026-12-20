@@ -35,7 +35,7 @@ idna = "1"
 flate2 = "1"
 
 # The database
-hoie-database-client = { version = "0.1.7", features = ["tls"] }
+hoie-database-client = { version = "0.2.0", features = ["tls", "serde_json"] }
 
 # Errors
 anyhow = "1"

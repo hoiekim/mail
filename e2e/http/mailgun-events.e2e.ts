@@ -62,7 +62,7 @@ const rowOf = async (id: string, target: TestServer = server): Promise<EventRow 
   const row = await target.db.one("mailgun_events", { event_id: id });
   if (!row) return undefined;
   const [text] = await target.db.query<{ raw_text: string }>(
-    Query.table("mailgun_events").filter(col("event_id").eq(id)).select("raw_text", col("raw").cast(Type.Text))
+    Query.table("mailgun_events").key([id]).select("raw_text", col("raw").cast(Type.Text))
   );
   return { ...row, raw_text: text!.raw_text } as EventRow;
 };

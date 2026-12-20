@@ -247,7 +247,7 @@ fn bound_rows(table: &TableSchema, bound: &[(&str, KeyValues)]) -> (Query, Vec<S
 
     let query = Query::table(table.name());
     match best {
-        None => (query, Vec::new()),
+        None => (query.planned(), Vec::new()),
         Some((_, None, prefixes, used)) => (query.keys(prefixes), used.iter().map(|c| c.to_string()).collect()),
         Some((_, Some(index), prefixes, used)) => (
             query.index_ranges(index, prefixes.into_iter().map(KeyRange::eq)),
@@ -376,7 +376,7 @@ fn select_rows(table: &TableSchema, filters: &[(&str, SelectFilter)]) -> Query {
         query = query.filter(match filter {
             SelectFilter::Equals(Param::Null) => col(column).is_null(),
             SelectFilter::Equals(value) => table.eq(column, value.clone()),
-            SelectFilter::Contains(document) => col(column).json_contains(val(DbValue::Json(document.clone()))),
+            SelectFilter::Contains(document) => col(column).json_contains(val(DbValue::Json(document.clone().into()))),
         });
     }
     query

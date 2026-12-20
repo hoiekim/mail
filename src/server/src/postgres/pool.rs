@@ -863,9 +863,9 @@ mod tests {
         use hoie_database_client::{col, exists, scalar, val, Bound, KeyRange};
 
         // Unnamed, explicit .whole(), .reverse(), and unbounded index ranges are refused by default.
-        assert!(check_indexed_statement(&Statement::Query(Query::table("users")), false).is_err());
+        assert!(check_indexed_statement(&Statement::Query(Query::table("users").planned()), false).is_err());
         assert!(check_indexed_statement(&Statement::Query(Query::table("users").whole()), false).is_err());
-        assert!(check_indexed_statement(&Statement::Query(Query::table("users").reverse()), false).is_err());
+        assert!(check_indexed_statement(&Statement::Query(Query::table("users").planned().reverse()), false).is_err());
         assert!(
             check_indexed_statement(
                 &Statement::Query(Query::table("users").index("users_username_key", KeyRange::all())),
@@ -880,7 +880,7 @@ mod tests {
             )
             .is_err()
         );
-        let mut multi_range = Query::table("users");
+        let mut multi_range = Query::table("users").planned();
         multi_range.access = Access::Primary { ranges: vec![KeyRange::eq([val("u1")]), KeyRange::all()], reverse: false };
         assert!(check_indexed_statement(&Statement::Query(multi_range), false).is_err());
         // Opting in allows non-mails tables.
@@ -909,16 +909,16 @@ mod tests {
         assert!(check_indexed_statement(&Statement::Query(Query::row().select("n", val(1))), false).is_ok());
         assert!(
             check_indexed_statement(
-                &Statement::Query(Query::row().select("n", scalar(Query::table("mails").select("id", col("mail_id"))))),
+                &Statement::Query(Query::row().select("n", scalar(Query::table("mails").planned().select("id", col("mail_id"))))),
                 true,
             )
             .is_err()
         );
 
         // `mails` never allows unindexed scans, even with opt-in, including in joins, subqueries, updates, deletes, and inserts.
-        assert!(check_indexed_statement(&Statement::Query(Query::table("mails")), true).is_err());
+        assert!(check_indexed_statement(&Statement::Query(Query::table("mails").planned()), true).is_err());
         assert!(check_indexed_statement(&Statement::Query(Query::table("mails").whole()), true).is_err());
-        assert!(check_indexed_statement(&Statement::Query(Query::table("mails").reverse()), true).is_err());
+        assert!(check_indexed_statement(&Statement::Query(Query::table("mails").planned().reverse()), true).is_err());
         assert!(
             check_indexed_statement(
                 &Statement::Query(Query::table("mails").index("mails_user_date", KeyRange::all())),
@@ -926,19 +926,19 @@ mod tests {
             )
             .is_err()
         );
-        let bad_join = Query::table("users").key([val("u1")]).join(Query::table("mails"));
+        let bad_join = Query::table("users").key([val("u1")]).join(Query::table("mails").planned());
         assert!(check_indexed_statement(&Statement::Query(bad_join), true).is_err());
         let bad_subquery = Query::table("users")
             .key([val("u1")])
-            .filter(exists(Query::table("mails").filter(col("user_id").eq(val("u1")))));
+            .filter(exists(Query::table("mails").planned().filter(col("user_id").eq(val("u1")))));
         assert!(check_indexed_statement(&Statement::Query(bad_subquery), true).is_err());
-        let bad_access_expr = Query::table("users").key([scalar(Query::table("mails").select("id", col("mail_id")))]);
+        let bad_access_expr = Query::table("users").key([scalar(Query::table("mails").planned().select("id", col("mail_id")))]);
         assert!(check_indexed_statement(&Statement::Query(bad_access_expr), true).is_err());
-        assert!(check_indexed_statement(&Statement::Update(Update::table("mails").set("read", true)), true).is_err());
-        assert!(check_indexed_statement(&Statement::Delete(Delete::from("mails")), true).is_err());
+        assert!(check_indexed_statement(&Statement::Update(Update::table("mails").planned().set("read", true)), true).is_err());
+        assert!(check_indexed_statement(&Statement::Delete(Delete::from("mails").planned()), true).is_err());
         assert!(
             check_indexed_statement(
-                &Statement::Insert(Insert::into("audit").from_query(Query::table("mails").columns(["mail_id"]))),
+                &Statement::Insert(Insert::into("audit").from_query(Query::table("mails").planned().columns(["mail_id"]))),
                 true,
             )
             .is_err()
@@ -948,7 +948,7 @@ mod tests {
                 &Statement::Insert(
                     Insert::into("audit")
                         .columns(["x"])
-                        .values([scalar(Query::table("mails").select("id", col("mail_id")))])
+                        .values([scalar(Query::table("mails").planned().select("id", col("mail_id")))])
                 ),
                 true,
             )
@@ -961,7 +961,7 @@ mod tests {
                         .columns(["x"])
                         .values([val(1)])
                         .on_conflict_update("x")
-                        .update("x", scalar(Query::table("mails").select("id", col("mail_id"))))
+                        .update("x", scalar(Query::table("mails").planned().select("id", col("mail_id"))))
                 ),
                 true,
             )

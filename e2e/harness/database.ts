@@ -432,7 +432,7 @@ export class TestDatabase {
    * (else the primary key's), to select expressions from and run with `query`.
    */
   async from(table: string, where: Where = {}, orderBy?: OrderBy): Promise<Query> {
-    let query = Query.table(table);
+    let query = Query.table(table).whole();
     const condition = await this.condition(table, where);
     if (condition) query = query.filter(condition);
     const orders = orderBy ? parseOrderBy(orderBy) : (await this.table(table)).primaryKey.map((column) => col(column).asc());
@@ -522,7 +522,7 @@ export class TestDatabase {
 
   /** How many rows of `table` `where` matches. */
   async count(table: string, where: Where = {}): Promise<number> {
-    let query = Query.table(table);
+    let query = Query.table(table).whole();
     const condition = await this.condition(table, where);
     if (condition) query = query.filter(condition);
     return (await this.client.queryOne(query.select("n", count()))).int("n");

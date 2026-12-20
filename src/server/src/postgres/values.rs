@@ -70,7 +70,7 @@ pub fn to_json(value: Value) -> Json {
             None => Json::Null,
         },
         Value::Date(days) => Json::String(hoie::Date(days).to_string()),
-        Value::Json(json) => json,
+        Value::Json(json) => json.into(),
         Value::List(items) => Json::Array(items.into_iter().map(to_json).collect()),
     }
 }
@@ -242,7 +242,7 @@ impl Param {
             Param::Bytes(bytes) => Value::Bytes(bytes),
             Param::Uuid(bytes) => Value::Uuid(bytes),
             Param::Timestamp(micros) => Value::Timestamp(micros),
-            Param::Json(json) => Value::Json(json),
+            Param::Json(json) => Value::Json(json.into()),
             Param::List(items) => Value::List(items.into_iter().map(Param::into_value).collect()),
         }
     }
@@ -267,7 +267,7 @@ fn as_text(value: &Value) -> Option<String> {
         Value::Uuid(bytes) => hoie::Uuid(*bytes).to_string(),
         Value::Timestamp(micros) => js::iso_string(&time_of(*micros)?),
         Value::Date(days) => hoie::Date(*days).to_string(),
-        Value::Json(json) => json.to_string(),
+        Value::Json(json) => Json::from(json.clone()).to_string(),
         Value::Null | Value::Bytes(_) | Value::List(_) => return None,
     })
 }
@@ -320,7 +320,7 @@ fn typed(value: Value, ty: &Type) -> Value {
         (Value::Text(text), Type::Decimal(_)) => text.trim().parse().ok().map(Value::Decimal),
         (Value::Text(text), Type::Bool) => parse_bool(text).map(Value::Bool),
         // Postgres read a parameter for a json column as JSON text.
-        (Value::Text(text), Type::Json) => serde_json::from_str(text).ok().map(Value::Json),
+        (Value::Text(text), Type::Json) => serde_json::from_str::<Json>(text).ok().map(|v| Value::Json(v.into())),
         (Value::Text(text), Type::Bytes) => Some(Value::Bytes(text.as_bytes().to_vec())),
         // A whole float is the integer it prints as; Postgres refused
         // "1.5" for an integer column, and so does the database.
@@ -331,9 +331,9 @@ fn typed(value: Value, ty: &Type) -> Value {
         (Value::Int(n), Type::Bool) if *n == 0 || *n == 1 => Some(Value::Bool(*n == 1)),
         // A JSON string, number or boolean bound to a column of that kind; a
         // json column keeps it as the JSON it is.
-        (Value::Json(Json::String(text)), _) if !matches!(ty, Type::Json) => return typed(Value::Text(text.clone()), ty),
-        (Value::Json(Json::Bool(b)), _) if !matches!(ty, Type::Json) => return typed(Value::Bool(*b), ty),
-        (Value::Json(Json::Number(n)), _) if !matches!(ty, Type::Json) => {
+        (Value::Json(hoie::Json::String(text)), _) if !matches!(ty, Type::Json) => return typed(Value::Text(text.clone()), ty),
+        (Value::Json(hoie::Json::Bool(b)), _) if !matches!(ty, Type::Json) => return typed(Value::Bool(*b), ty),
+        (Value::Json(hoie::Json::Number(n)), _) if !matches!(ty, Type::Json) => {
             let number = n.as_i64().map(Value::Int).unwrap_or_else(|| Value::Float(n.as_f64().unwrap_or(f64::NAN)));
             return typed(number, ty);
         }
@@ -430,7 +430,7 @@ mod tests {
         assert_eq!(to_json(Value::Uuid([0xAB; 16])), json!("abababab-abab-abab-abab-abababababab"));
         assert_eq!(to_json(Value::Bytes(vec![0, 0xff])), json!("00ff"));
         assert_eq!(to_json(Value::List(vec![Value::Text("a".into()), Value::Null])), json!(["a", null]));
-        assert_eq!(to_json(Value::Json(json!({ "a": [1, "b"] }))), json!({ "a": [1, "b"] }));
+        assert_eq!(to_json(Value::Json(json!({ "a": [1, "b"] }).into())), json!({ "a": [1, "b"] }));
     }
 
     #[test]
@@ -473,11 +473,11 @@ mod tests {
         assert_eq!(Param::from(5).typed(&Type::Text), Value::Text("5".into()));
         assert_eq!(Param::from(true).typed(&Type::Text), Value::Text("true".into()));
         assert_eq!(Param::from("true").typed(&Type::Bool), Value::Bool(true));
-        assert_eq!(Param::from(r#"{"a":1}"#).typed(&Type::Json), Value::Json(json!({ "a": 1 })));
-        assert_eq!(Param::json(&json!(["x"])).typed(&Type::Json), Value::Json(json!(["x"])));
+        assert_eq!(Param::from(r#"{"a":1}"#).typed(&Type::Json), Value::Json(json!({ "a": 1 }).into()));
+        assert_eq!(Param::json(&json!(["x"])).typed(&Type::Json), Value::Json(json!(["x"]).into()));
         // A JSON scalar bound to a json column stays the JSON it is.
         for scalar in [json!("hello"), json!("true"), json!(true), json!(7), json!(null)] {
-            assert_eq!(Param::json(&scalar).typed(&Type::Json), Value::Json(scalar.clone()), "{scalar}");
+            assert_eq!(Param::json(&scalar).typed(&Type::Json), Value::Json(scalar.clone().into()), "{scalar}");
         }
         assert_eq!(Param::json(&json!(true)).typed(&Type::Bool), Value::Bool(true));
         assert_eq!(Param::json(&json!(7)).typed(&Type::Int), Value::Int(7));

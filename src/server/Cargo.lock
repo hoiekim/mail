@@ -778,25 +778,24 @@ dependencies = [
 
 [[package]]
 name = "hoie-database-client"
-version = "0.1.7"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b0773567d587fb869c1387497e702cf9c21bb712078e68813a55c08983a215bc"
+checksum = "43eed4629a7dc5de349ac69a583cda1ac102348bb7d9dff2817e6f0541b8c51b"
 dependencies = [
  "hoie-database-protocol",
  "rustls",
- "serde_json",
  "tokio",
  "tokio-rustls",
 ]
 
 [[package]]
 name = "hoie-database-protocol"
-version = "0.1.7"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8193ef8301a6d8e0db7db248480d6ffe178c3d43951c56bf187db2147fd1273f"
+checksum = "66cf03134500d5d4a46f8940477a20c3927148d2700012e29604ff5466396c7b"
 dependencies = [
- "serde_core",
  "serde_json",
+ "zmij",
 ]
 
 [[package]]

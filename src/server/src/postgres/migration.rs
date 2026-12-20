@@ -73,7 +73,7 @@ fn with_inferred_default(column: ColumnDef) -> ColumnDef {
         Type::Float => column.default(0.0),
         Type::Decimal(_) => column.default(Value::Decimal(0i64.into())),
         Type::Uuid => column.default_random_uuid(),
-        Type::Json => column.default(Value::Json(json!({}))),
+        Type::Json => column.default(Value::Json(json!({}).into())),
         Type::Timestamp => column.default_now(),
         Type::Date => column.default(Value::Date((hoie::Timestamp::now().micros().div_euclid(86_400_000_000)) as i32)),
         Type::List(_) => column.default(Value::List(Vec::new())),
@@ -90,7 +90,7 @@ async fn refuse_duplicate_keys<D: Db>(db: &D, table: &str, index: &IndexDef) -> 
         return Ok(());
     }
     let keys: Vec<_> = index.keys.iter().map(|key| key.expr.clone()).collect();
-    let mut query = Query::table(table);
+    let mut query = Query::table(table).whole();
     for key in &keys {
         query = query.filter(key.clone().is_not_null());
     }
@@ -347,7 +347,7 @@ mod tests {
             assert!(migration.added.contains(&"table mails created".to_string()));
             assert!(migration.warnings.contains(&"Extra column in database: users.search_vector (not in the schema)".to_string()));
             assert!(migration.warnings.iter().any(|warning| warning.starts_with("Check users_username_length")));
-            let row = client.query_one(Query::table("users")).await.unwrap();
+            let row = client.query_one(Query::table("users").whole()).await.unwrap();
             assert_eq!(row.get::<i64>("password_version").unwrap(), 1);
             assert!(!row.get::<bool>("is_deleted").unwrap());
         })
