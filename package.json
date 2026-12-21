@@ -17,6 +17,7 @@
     "dev-client": "bun vite",
     "dev-server": "cd src/server && cargo build && cd ../.. && ./src/server/target/debug/mail-server",
     "user": "cd src/server && cargo run -- user",
+    "seed": "bun scripts/seed.ts",
     "test": "bun test",
     "test:coverage": "bun test --coverage --coverage-reporter=lcov && bun scripts/check-coverage.ts",
     "test:e2e": "bun scripts/e2e.ts",
