@@ -12,18 +12,17 @@ import crypto from "crypto";
 import {
   Client,
   Insert,
+  KeyRange,
   Query,
   Timestamp,
   Uuid,
-  col,
   configFromUrl,
   json,
   now,
-  val,
   type Arg,
 } from "@hoie/database-client";
 
-const REPLY_MARKERS = /^(?:\s*(?:re|fwd?|aw|sv)\s*:\s*)+/i;
+const REPLY_MARKERS = /^\s*((re|fwd?|aw|wg|sv|vs|antw|tr|rv)\s*(\[\d+\])?\s*[:：]\s*)+/i;
 
 export const threadSubjectKey = (subject: string): string => {
   const normalized = subject.replace(REPLY_MARKERS, "").split(/\s+/).filter(Boolean).join(" ").toLowerCase();
@@ -44,7 +43,7 @@ const ensureUser = async (
   ownedDomains: string[]
 ): Promise<Uuid> => {
   const existing = await client.queryOpt(
-    Query.table("users").whole().filter(col("username").eq(username))
+    Query.table("users").index("users_username_key", KeyRange.eq([username]))
   );
   let userId: Uuid;
   if (existing) {
@@ -141,7 +140,6 @@ const buildSeedMails = (domain: string): SeedMail[] => [
     to: [{ address: `billing@${domain}` }],
     minutesAgo: 120,
     read: false,
-    attachments: [{ filename: "invoice-2026-12.pdf", contentType: "application/pdf", size: 24576 }],
   },
   {
     messageId: "<seed-support-1@mock.example>",
@@ -202,7 +200,23 @@ const buildSeedMails = (domain: string): SeedMail[] => [
   },
 ];
 
-export const seedMail = async (databaseUrl: string, domain: string): Promise<{ created: number }> => {
+const mailboxesForSeedMail = (mail: SeedMail, domain: string): string[] => {
+  const boxes: string[] = [];
+  if (mail.saved && !mail.deleted && !mail.isSpam) boxes.push("Starred");
+  if (mail.deleted) boxes.push("Trash");
+  if (mail.sent) {
+    boxes.push("Sent Messages/accounts/admin");
+  } else if (!mail.draft && !mail.isSpam && !mail.deleted) {
+    for (const rcpt of mail.to) {
+      const [local, host] = rcpt.address.toLowerCase().split("@");
+      if (local && host === domain) boxes.push(`INBOX/accounts/${local}`);
+    }
+  }
+  return boxes;
+};
+
+export const seedMail = async (databaseUrl: string, rawDomain: string): Promise<{ created: number }> => {
+  const domain = rawDomain.trim().toLowerCase();
   const client = await Client.connect(configFromUrl(databaseUrl));
   try {
     const adminPassword = process.env.ADMIN_PASSWORD || "inbox";
@@ -213,12 +227,20 @@ export const seedMail = async (databaseUrl: string, domain: string): Promise<{ c
     await ensureUser(client, "alice", "alice", `alice@${domain}`, [`alice.${domain}`]);
 
     const existing = await client.query(
-      Query.table("mails")
-        .whole()
-        .filter(col("user_id").eq(val(adminId)))
+      Query.table("mails").index("mails_user_message_unique", KeyRange.eq([adminId]))
     );
     const seenIds = new Set(existing.rows.map((r) => r.get("message_id") as string));
     let nextUid = existing.rows.reduce((max, r) => Math.max(max, Number(r.get("uid_domain") ?? 0)), 0);
+
+    const existingBoxRows = await client.query(
+      Query.table("mail_mailbox_uid").index("mail_mailbox_uid_user_id_mailbox_uid_key", KeyRange.eq([adminId]))
+    );
+    const boxMaxUid = new Map<string, number>();
+    for (const row of existingBoxRows.rows) {
+      const box = row.get("mailbox") as string;
+      const uid = Number(row.get("uid") ?? 0);
+      boxMaxUid.set(box, Math.max(boxMaxUid.get(box) ?? 0, uid));
+    }
 
     const nowMs = Date.now();
     let created = 0;
@@ -262,7 +284,7 @@ export const seedMail = async (databaseUrl: string, domain: string): Promise<{ c
         formatAddresses(mail.from),
         json(mail.to),
         formatAddresses(mail.to),
-        json({ address: mail.from[0]!.address }),
+        json([{ address: mail.from[0]!.address }]),
         json(mail.to.map((a) => ({ address: a.address }))),
         mail.read ?? false,
         mail.saved ?? false,
@@ -296,8 +318,23 @@ export const seedMail = async (databaseUrl: string, domain: string): Promise<{ c
         values.push(json(mail.attachments));
       }
 
-      await client.insert(Insert.into("mails").columns(columns).values(values).onConflictDoNothing());
-      created += 1;
+      const inserted = await client.insert(
+        Insert.into("mails").columns(columns).values(values).onConflictDoNothing().returning(["mail_id"])
+      );
+      if (inserted.affected > 0) {
+        created += inserted.affected;
+        const mailId = inserted.one().get("mail_id") as Uuid;
+        for (const mailbox of mailboxesForSeedMail(mail, domain)) {
+          const boxUid = (boxMaxUid.get(mailbox) ?? 0) + 1;
+          boxMaxUid.set(mailbox, boxUid);
+          await client.insert(
+            Insert.into("mail_mailbox_uid")
+              .columns(["user_id", "mailbox", "mail_id", "uid"])
+              .values([adminId, mailbox, mailId, boxUid])
+              .onConflictDoNothing()
+          );
+        }
+      }
     }
 
     return { created };
@@ -312,7 +349,7 @@ if (import.meta.main) {
     console.error("ERROR: DATABASE_URL is required (e.g. database://mail:pass@localhost:5454)");
     process.exit(2);
   }
-  const domain = process.env.EMAIL_DOMAIN || "inbox.app";
+  const domain = (process.env.EMAIL_DOMAIN || "inbox.app").trim().toLowerCase();
   const { created } = await seedMail(databaseUrl, domain);
   console.log(`Seeded mail mock data for @${domain} (${created} new messages inserted).`);
 }
