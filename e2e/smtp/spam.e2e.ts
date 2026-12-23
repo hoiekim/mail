@@ -391,6 +391,12 @@ describe("the per-user classifier", () => {
     expect(await judgeFor(user, {})).toEqual(CLEAN);
   });
 
+  test("a balanced model producing a 50/50 verdict does not quarantine mail", async () => {
+    const user = await freshUser();
+    await train(user.id, { spam: 3, ham: 3 }, { lunch: [2, 2], thursday: [2, 2], shall: [1, 1], meet: [2, 2], noon: [1, 1] });
+    expect(await judgeFor(user, {})).toEqual(CLEAN);
+  });
+
   test("the classifier's score is added to the rules' score", async () => {
     const user = await freshUser();
     await train(user.id, { spam: 4, ham: 1 }, { cheap: [4, 0], pills: [4, 0], buy: [3, 0], today: [1, 1] });

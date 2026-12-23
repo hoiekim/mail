@@ -278,7 +278,7 @@ async fn classify(
     // Scaled to [0, 100] to match the spam threshold.
     let score = math_round(p_spam * 100.0);
 
-    let reason = (score >= 50.0).then(|| {
+    let reason = (score > 50.0).then(|| {
         format!(
             "Bayesian classifier: {}% spam probability ({} spam / {} ham documents trained)",
             js::number_to_string(score),
@@ -512,6 +512,14 @@ mod tests {
         let stub = Stub::counts(20, 20, &[("standup", 0, 15), ("meeting", 1, 18), ("tomorrow", 0, 17)]);
         let result = classify_email_using("user1", &subject("Team standup meeting tomorrow"), &stub).await;
         assert!(result.score < 50.0);
+        assert_eq!(result.reason, None);
+    }
+
+    #[tokio::test]
+    async fn classify_treats_a_balanced_model_as_undecided() {
+        let stub = Stub::counts(3, 3, &[("hello", 2, 2), ("team", 1, 1)]);
+        let result = classify_email_using("user1", &subject("Hello team"), &stub).await;
+        assert_eq!(result.score, 50.0);
         assert_eq!(result.reason, None);
     }
 
