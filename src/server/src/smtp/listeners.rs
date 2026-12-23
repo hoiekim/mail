@@ -75,8 +75,8 @@ fn is_tls_layer_error(error: &SmtpServerError) -> bool {
 
 // A remote client dropping or stalling its connection, matched by syscall and
 // errno code because the message differs by runtime.
-const PEER_DROP_SYSCALL_ERRORS: [&str; 5] =
-    ["read ECONNRESET", "read ETIMEDOUT", "write ECONNRESET", "write EPIPE", "write EPROTO"];
+const PEER_DROP_SYSCALL_ERRORS: [&str; 6] =
+    ["read ECONNRESET", "read EPIPE", "read ETIMEDOUT", "write ECONNRESET", "write EPIPE", "write EPROTO"];
 
 fn is_peer_drop_error(error: &SmtpServerError) -> bool {
     let (Some(syscall), Some(code)) = (error.syscall.as_deref(), error.code.as_deref()) else {
@@ -88,7 +88,7 @@ fn is_peer_drop_error(error: &SmtpServerError) -> bool {
 // Noise from external port scanners and misconfigured clients, by what the
 // message says. The OpenSSL function names stay so that an error worded that
 // way is treated the same.
-const SUPPRESSED_MESSAGE_FRAGMENTS: [&str; 17] = [
+const SUPPRESSED_MESSAGE_FRAGMENTS: [&str; 18] = [
     "tls_early_post_process_client_hello", // ClientHello stage rejections
     "tls_post_process_client_hello",       // post-ClientHello cipher/extension failures
     "tls_parse_ctos_",                     // malformed ClientHello extension
@@ -101,6 +101,7 @@ const SUPPRESSED_MESSAGE_FRAGMENTS: [&str; 17] = [
     "Socket closed",                       // client disconnected before TLS handshake
     "Failed to establish TLS session",     // generic TLS failure wrapper
     "read ECONNRESET",                     // client dropped connection mid-handshake
+    "read EPIPE",                          // client dropped connection mid-read
     "read ETIMEDOUT",                      // client connected but stopped responding
     "write EPROTO",                        // protocol error writing to socket
     // The connection itself swallows a write ECONNRESET/EPIPE silently once a
@@ -353,6 +354,7 @@ mod tests {
             "tls_choose_sigalg: no suitable signature algorithm",
             "Socket closed before TLS handshake",
             "read ECONNRESET",
+            "read EPIPE",
             "TLS handshake timeout",
             "write ECONNRESET",
             "write EPIPE",
@@ -375,6 +377,7 @@ mod tests {
         for dropped in [
             errno("ETIMEDOUT", "connection timed out", "read"),
             errno("ECONNRESET", "connection reset by peer", "read"),
+            errno("EPIPE", "broken pipe", "read"),
             errno("EPIPE", "broken pipe", "write"),
             errno("ECONNRESET", "connection reset by peer", "write"),
             errno("EPROTO", "protocol error", "write"),
