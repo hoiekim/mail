@@ -114,6 +114,7 @@ export interface ReplyData {
   messageId?: string;
   date?: string;
   subject?: string;
+  mode?: "reply" | "forward";
   from?: MailAddressType;
   to?: { address: string };
   cc?: MailAddressType;

@@ -647,6 +647,79 @@ describe("Writer compose settings", () => {
     }
   });
 
+  it("clears To, Cc, and Bcc and preserves the sending account on forward", async () => {
+    const mount = await mountWriter({
+      selectedAccount: "",
+      defaultFrom: "billing@example.com",
+      includeOriginal: false
+    });
+    try {
+      expect(inputByPlaceholder(mount.container, "Your name").value).toBe("billing");
+      await mount.update({ isWriterOpen: false });
+      await mount.update({
+        isWriterOpen: true,
+        replyData: {
+          ...reply,
+          mode: "forward",
+          to: { address: "maple@example.com" } as ReplyData["to"],
+          cc: {
+            text: "Bob <bob@x.com>",
+            value: [{ address: "bob@x.com", name: "Bob" }]
+          } as ReplyData["cc"],
+          bcc: {
+            text: "Carol <carol@x.com>",
+            value: [{ address: "carol@x.com", name: "Carol" }]
+          } as ReplyData["bcc"],
+          insight: { suggested_reply: "Thanks, see you then" }
+        }
+      });
+      expect(inputByPlaceholder(mount.container, "account").value).toBe("maple");
+      expect(inputByPlaceholder(mount.container, "Your name").value).toBe("");
+      expect(
+        inputByPlaceholder(mount.container, "Recipients, separated by commas").value
+      ).toBe("");
+      expect(inputByPlaceholder(mount.container, "Subject").value).toBe("Fwd: Hello");
+      expect(mount.editor().getHTML()).not.toContain("Thanks, see you then");
+      expect(
+        mount.container.querySelector(".original_message")?.textContent
+      ).toContain("quoted body");
+      expect(
+        inputByPlaceholder(mount.container, "Cc recipients, separated by commas")
+      ).toBeNull();
+      expect(
+        inputByPlaceholder(mount.container, "Bcc recipients, separated by commas")
+      ).toBeNull();
+      await mount.act(async () => {
+        buttonByText(mount.container, "Cc").click();
+        buttonByText(mount.container, "Bcc").click();
+      });
+      expect(
+        inputByPlaceholder(mount.container, "Cc recipients, separated by commas").value
+      ).toBe("");
+      expect(
+        inputByPlaceholder(mount.container, "Bcc recipients, separated by commas").value
+      ).toBe("");
+    } finally {
+      await mount.teardown();
+    }
+  });
+
+  it("keeps the selected mailbox when forwarding without an explicit address", async () => {
+    const { container, teardown } = await mountWriter({
+      selectedAccount: "billing@example.com",
+      replyData: forward
+    });
+    try {
+      expect(inputByPlaceholder(container, "account").value).toBe("billing");
+      expect(
+        inputByPlaceholder(container, "Recipients, separated by commas").value
+      ).toBe("");
+      expect(inputByPlaceholder(container, "Subject").value).toBe("Fwd: Hello");
+    } finally {
+      await teardown();
+    }
+  });
+
   it("quotes a reply by default", async () => {
     const { container, teardown } = await mountWriter({ replyData: reply });
     try {

@@ -304,29 +304,37 @@ const Writer = () => {
 
   const applyReply = useCallback(
     (reply: ReplyData) => {
-      // A name still holding the default-From pre-fill would sign a reply
-      // sent from another address with the default mailbox's name. A
-      // forward has no reply address; it sends from the selected mailbox.
-      const replyFrom = reply.to?.address || selectedMailbox;
-      if (defaultFrom && replyFrom.toLowerCase() !== defaultFrom.toLowerCase()) {
+      const isForward = reply.mode === "forward" || !reply.to?.address;
+      // A name still holding the default-From pre-fill would sign a reply or
+      // forward sent from another address with the default mailbox's name.
+      const fromAddress = reply.to?.address || selectedMailbox;
+      if (defaultFrom && fromAddress.toLowerCase() !== defaultFrom.toLowerCase()) {
         const defaultName = displayNameFor(defaultFrom);
         setName((current) => (current === defaultName ? "" : current));
       }
-      setSender(reply.to?.address?.split("@")[0] || "");
-      if (reply.to?.address) setSenderDomain(domainOf(reply.to.address));
-      setTo(reply.from?.value?.[0]?.address || "");
-      setCc(reply.cc?.value?.map((e) => e.address).join(", ") || "");
-      setBcc(reply.bcc?.value?.map((e) => e.address).join(", ") || "");
+      setSender(fromAddress.split("@")[0] || "");
+      if (fromAddress) setSenderDomain(domainOf(fromAddress));
+      setTo(isForward ? "" : reply.from?.value?.[0]?.address || "");
+      setCc(
+        isForward
+          ? ""
+          : reply.cc?.value?.map((e) => e.address).join(", ") || ""
+      );
+      setBcc(
+        isForward
+          ? ""
+          : reply.bcc?.value?.map((e) => e.address).join(", ") || ""
+      );
       // A reply that carries Cc/Bcc opens those inputs, so the values are
       // visible and editable instead of parked in a hidden disabled field.
-      if (reply.cc?.value?.length) setIsCcOpen(true);
-      if (reply.bcc?.value?.length) setIsBccOpen(true);
+      if (!isForward && reply.cc?.value?.length) setIsCcOpen(true);
+      if (!isForward && reply.bcc?.value?.length) setIsBccOpen(true);
 
       const subjectLower = (reply.subject || "").toLowerCase();
       const replyMarkExistsInSubect = subjectLower.indexOf("re:") === 0;
       const forwardMarkExistsInSubect = subjectLower.indexOf("fwd:") === 0;
       const originalSubject = reply.subject || "";
-      const subject = reply.to?.address
+      const subject = !isForward
         ? replyMarkExistsInSubect
           ? originalSubject
           : "Re: " + originalSubject
@@ -335,7 +343,7 @@ const Writer = () => {
         : "Fwd: " + originalSubject;
       setSubject(subject);
 
-      const editorContent = reply.to?.address
+      const editorContent = !isForward
         ? reply.insight?.suggested_reply || ""
         : "";
 
@@ -345,7 +353,7 @@ const Writer = () => {
       // Without the quote a reply still threads: the meta keeps the
       // original's Message-ID for In-Reply-To, and the empty id means no
       // quote is shown or re-fetched. Forwards always carry the original.
-      const leaveQuoteOut = !!reply.to?.address && !includeOriginal;
+      const leaveQuoteOut = !isForward && !includeOriginal;
       setOriginalMessage(
         leaveQuoteOut ? { ...original, id: "", prefix: "", html: "" } : original
       );
