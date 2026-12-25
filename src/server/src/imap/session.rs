@@ -769,9 +769,20 @@ impl ImapSession {
     // Mailbox close / deselect
     // -----------------------------------------------------------------------
 
-    pub fn close_mailbox(&self, tag: &str, unselect: bool) {
-        if self.require_selected(tag).is_none() {
+    /// CLOSE removes the `\Deleted` messages of a mailbox selected read-write
+    /// before deselecting it, without untagged EXPUNGE responses (RFC 3501
+    /// §6.4.2); UNSELECT only deselects (RFC 3691).
+    pub async fn close_mailbox(&self, tag: &str, unselect: bool) {
+        let Some((store, selected_mailbox)) = self.require_selected(tag) else {
             return;
+        };
+        let mailbox_read_only = self.state().mailbox_read_only;
+        if !unselect && !mailbox_read_only {
+            if let Err(error) = store.expunge(&selected_mailbox).await {
+                logger::error_with("Close failed", json!({ "component": "imap" }), &error);
+                self.write(&format!("{tag} NO CLOSE failed\r\n"));
+                return;
+            }
         }
         {
             let mut state = self.state();
