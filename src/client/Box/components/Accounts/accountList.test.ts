@@ -8,7 +8,9 @@ import {
   duplicatedDisplayNames,
   filterAccounts,
   folderBadge,
-  folderBadgeCounts
+  folderBadgeCounts,
+  SortBy,
+  sortAccounts
 } from "./accountList";
 
 const makeAccount = (key: string, unread = 0, saved = 0) =>
@@ -188,5 +190,128 @@ describe("folderBadge", () => {
       tone: "unread",
       label: "2 unread"
     });
+  });
+});
+
+describe("sortAccounts", () => {
+  it("sorts by displayed local part rather than full address when sorting by Name", () => {
+    const accounts = [
+      makeAccount("alpha2@example.com"),
+      makeAccount("alpha@example.com"),
+      makeAccount("beta@example.com")
+    ];
+    const sorted = sortAccounts(accounts, SortBy.Name, true, Category.AllMails);
+    expect(sorted.map((a) => a.key)).toEqual([
+      "alpha@example.com",
+      "alpha2@example.com",
+      "beta@example.com"
+    ]);
+  });
+
+  it("handles case-insensitivity and prefix sub-addresses in Name sort", () => {
+    const accounts = [
+      makeAccount("alice-test@example.com"),
+      makeAccount("Bob@example.com"),
+      makeAccount("alice@example.com")
+    ];
+    const sorted = sortAccounts(accounts, SortBy.Name, true, Category.AllMails);
+    expect(sorted.map((a) => a.key)).toEqual([
+      "alice@example.com",
+      "alice-test@example.com",
+      "Bob@example.com"
+    ]);
+  });
+
+  it("breaks ties between identical local parts by the full key", () => {
+    const accounts = [
+      makeAccount("alice@z.example"),
+      makeAccount("alice@a.example")
+    ];
+    const sorted = sortAccounts(accounts, SortBy.Name, true, Category.AllMails);
+    expect(sorted.map((a) => a.key)).toEqual([
+      "alice@a.example",
+      "alice@z.example"
+    ]);
+  });
+
+  it("sorts Name descending when sortAscending is false", () => {
+    const accounts = [
+      makeAccount("alpha@example.com"),
+      makeAccount("beta@example.com"),
+      makeAccount("alpha2@example.com")
+    ];
+    const sorted = sortAccounts(accounts, SortBy.Name, false, Category.AllMails);
+    expect(sorted.map((a) => a.key)).toEqual([
+      "beta@example.com",
+      "alpha2@example.com",
+      "alpha@example.com"
+    ]);
+  });
+
+  it("sorts by updated timestamp when sorting by Date", () => {
+    const a1 = new Account({
+      key: "first@example.com",
+      updated: new Date("2026-01-01"),
+      doc_count: 1,
+      unread_doc_count: 0,
+      saved_doc_count: 0
+    });
+    const a2 = new Account({
+      key: "second@example.com",
+      updated: new Date("2026-06-01"),
+      doc_count: 1,
+      unread_doc_count: 0,
+      saved_doc_count: 0
+    });
+    const sortedAsc = sortAccounts([a2, a1], SortBy.Date, true, Category.AllMails);
+    expect(sortedAsc.map((a) => a.key)).toEqual([
+      "first@example.com",
+      "second@example.com"
+    ]);
+
+    const sortedDesc = sortAccounts([a1, a2], SortBy.Date, false, Category.AllMails);
+    expect(sortedDesc.map((a) => a.key)).toEqual([
+      "second@example.com",
+      "first@example.com"
+    ]);
+  });
+
+  it("sorts by doc_count for standard categories and saved_doc_count for SavedMails", () => {
+    const a1 = new Account({
+      key: "few@example.com",
+      updated: new Date("2026-01-01"),
+      doc_count: 5,
+      unread_doc_count: 0,
+      saved_doc_count: 20
+    });
+    const a2 = new Account({
+      key: "many@example.com",
+      updated: new Date("2026-01-01"),
+      doc_count: 10,
+      unread_doc_count: 0,
+      saved_doc_count: 2
+    });
+
+    const sortedSize = sortAccounts([a2, a1], SortBy.Size, true, Category.AllMails);
+    expect(sortedSize.map((a) => a.key)).toEqual([
+      "few@example.com",
+      "many@example.com"
+    ]);
+
+    const sortedSaved = sortAccounts([a1, a2], SortBy.Size, true, Category.SavedMails);
+    expect(sortedSaved.map((a) => a.key)).toEqual([
+      "many@example.com",
+      "few@example.com"
+    ]);
+  });
+
+  it("does not mutate the original accounts array", () => {
+    const accounts = [
+      makeAccount("beta@example.com"),
+      makeAccount("alpha@example.com")
+    ];
+    const accountsCopy = [...accounts];
+    sortAccounts(accounts, SortBy.Name, true, Category.AllMails);
+    expect(accounts).toEqual(accountsCopy);
   });
 });
