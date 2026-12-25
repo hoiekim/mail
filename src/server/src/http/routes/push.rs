@@ -7,6 +7,7 @@ use crate::http::request::HttpRequest;
 use crate::http::respond::Response;
 use crate::{env, push};
 use crate::push_validation::validate_push_subscription;
+use crate::util::is_postgres_uuid;
 
 async fn get_public_key(_req: &mut HttpRequest) -> anyhow::Result<Reply> {
     // The variable's own value: also when it is set but empty
@@ -22,9 +23,10 @@ async fn get_public_key(_req: &mut HttpRequest) -> anyhow::Result<Reply> {
 
 async fn get_refresh(req: &mut HttpRequest) -> anyhow::Result<Reply> {
     let owner = req.session.user.as_ref().map(|user| user.id.clone());
+    let subscription_id = req.param("id");
     let refreshed = match owner {
-        Some(user_id) => push::refresh_subscription(req.param("id"), &user_id).await,
-        None => false,
+        Some(user_id) if is_postgres_uuid(subscription_id) => push::refresh_subscription(subscription_id, &user_id).await,
+        _ => false,
     };
     Ok(if refreshed {
         ApiResponse::success()
@@ -56,7 +58,11 @@ async fn post_subscribe(req: &mut HttpRequest) -> anyhow::Result<Reply> {
 async fn delete_subscribe(req: &mut HttpRequest) -> anyhow::Result<Reply> {
     let user = req.session.user.clone();
     let user = user.ok_or_else(|| anyhow::anyhow!("the route runs behind the session gate"))?;
-    Ok(if push::delete_subscription_for_user(req.param("id"), &user.id).await {
+    let subscription_id = req.param("id");
+    if !is_postgres_uuid(subscription_id) {
+        return Ok(ApiResponse::failed("No subscription found").into());
+    }
+    Ok(if push::delete_subscription_for_user(subscription_id, &user.id).await {
         ApiResponse::success()
     } else {
         ApiResponse::failed("No subscription found")

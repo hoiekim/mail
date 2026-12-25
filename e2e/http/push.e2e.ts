@@ -33,6 +33,25 @@ import {
 } from "./core-helpers";
 
 const NO_SUBSCRIPTION = { status: "failed", message: "No subscription found" };
+/** Ids PostgreSQL would refuse to read as a UUID, near misses included. */
+const NOT_UUIDS = [
+  "not-a-uuid",
+  "1",
+  "null",
+  "'; DROP TABLE users; --",
+  "0".repeat(31),
+  "0".repeat(33),
+  "000-00000-0000-0000-0000-000000000000",
+  "-00000000-0000-0000-0000-000000000000",
+  "00000000-0000-0000-0000-000000000000-",
+  "00000000--0000-0000-0000-000000000000",
+  "{00000000-0000-0000-0000-000000000000",
+  "00000000-0000-0000-0000-000000000000}",
+  "urn:uuid:00000000-0000-0000-0000-000000000000",
+  " 00000000-0000-0000-0000-000000000000",
+  "0000000g-0000-0000-0000-000000000000",
+  "x".repeat(300),
+];
 const SUCCESS = { status: "success" };
 
 /** A fresh VAPID pair; nothing like it is ever written to the repository. */
@@ -254,6 +273,14 @@ describe("GET /api/push/refresh/:id", () => {
         expect({ id, status, text }).toEqual({ id, status: 200, text: '{"status":"failed","message":"No subscription found"}' });
       }
     }
+  });
+
+  test("an id that is not a UUID is refused before the database, so nothing is logged as a fault", async () => {
+    const logged = server.logs().length;
+    for (const id of NOT_UUIDS) {
+      expect((await aliceClient.get(`/api/push/refresh/${encodeURIComponent(id)}`)).body).toEqual(NO_SUBSCRIPTION);
+    }
+    expect(server.logs().slice(logged)).not.toContain("Failed to refresh push subscription");
   });
 
   test("is public: no session is needed, and none is created", async () => {
@@ -706,11 +733,21 @@ describe("DELETE /api/push/subscribe/:id", () => {
     expect(await rowCount()).toBe(before);
   });
 
+  test("an id that is not a UUID is refused before the database, so nothing is logged as a fault", async () => {
+    const logged = server.logs().length;
+    for (const id of NOT_UUIDS) {
+      expect((await aliceClient.delete(`/api/push/subscribe/${encodeURIComponent(id)}`)).body).toEqual(NO_SUBSCRIPTION);
+    }
+    expect(server.logs().slice(logged)).not.toContain("Failed to delete push subscription");
+  });
+
   test("accepts the id in upper case, with braces or without hyphens", async () => {
     for (const spell of [
       (id: string) => id.toUpperCase(),
       (id: string) => `{${id}}`,
       (id: string) => id.replace(/-/g, ""),
+      (id: string) => id.replace(/-/g, "").replace(/(.{4})(?=.)/g, "$1-"),
+      (id: string) => `{${id.replace(/-/g, "").replace(/(.{8})(?=.)/g, "$1-").toUpperCase()}}`,
     ]) {
       const id = await subscribe(aliceClient, "spelled");
       const { body } = await aliceClient.delete(`/api/push/subscribe/${encodeURIComponent(spell(id))}`);

@@ -58,6 +58,33 @@ pub fn is_uuid(value: &str) -> bool {
     parts.next().is_none()
 }
 
+/// Whether PostgreSQL would read `value` as a UUID: 32 hex digits, a hyphen
+/// optional after any group of four, the whole optionally in braces. Guard a
+/// path parameter with this before it reaches a UUID column, so a malformed one
+/// is refused instead of raising in the query.
+pub fn is_postgres_uuid(value: &str) -> bool {
+    let inner = match value.strip_prefix('{') {
+        Some(rest) => match rest.strip_suffix('}') {
+            Some(inner) => inner,
+            None => return false,
+        },
+        None => value,
+    };
+    let mut bytes = inner.bytes().peekable();
+    for group in 0..8 {
+        if group > 0 {
+            bytes.next_if_eq(&b'-');
+        }
+        for _ in 0..4 {
+            match bytes.next() {
+                Some(b) if b.is_ascii_hexdigit() => {}
+                _ => return false,
+            }
+        }
+    }
+    bytes.next().is_none()
+}
+
 /// Eight random hex digits, the fallback id the shared models use.
 pub fn get_random_id() -> String {
     let bytes: [u8; 4] = rand::random();
@@ -92,6 +119,38 @@ mod tests {
         assert!(!is_uuid("123e4567e89b12d3a456426614174000"));
         assert!(!is_uuid("123e4567-e89b-12d3-a456-42661417400g"));
         assert!(!is_uuid(""));
+    }
+
+    #[test]
+    fn postgres_uuids() {
+        for accepted in [
+            "123e4567-e89b-12d3-a456-426614174000",
+            "123E4567-E89B-12D3-A456-426614174000",
+            "123e4567e89b12d3a456426614174000",
+            "{123e4567-e89b-12d3-a456-426614174000}",
+            "123e-4567-e89b-12d3-a456-4266-1417-4000",
+            "{123e4567-e89b12d3-a4564266-14174000}",
+        ] {
+            assert!(is_postgres_uuid(accepted), "{accepted}");
+        }
+        for refused in [
+            "",
+            "{}",
+            "not-a-uuid",
+            "123e4567e89b12d3a45642661417400",
+            "123e4567e89b12d3a4564266141740000",
+            "123-e4567-e89b-12d3-a456-426614174000",
+            "-123e4567-e89b-12d3-a456-426614174000",
+            "123e4567-e89b-12d3-a456-426614174000-",
+            "123e4567--e89b-12d3-a456-426614174000",
+            "{123e4567-e89b-12d3-a456-426614174000",
+            "123e4567-e89b-12d3-a456-426614174000}",
+            "urn:uuid:123e4567-e89b-12d3-a456-426614174000",
+            " 123e4567-e89b-12d3-a456-426614174000",
+            "123e4567-e89b-12d3-a456-42661417400g",
+        ] {
+            assert!(!is_postgres_uuid(refused), "{refused}");
+        }
     }
 
     #[test]
