@@ -4,6 +4,7 @@ import {
   flushDeletes,
   pendingDeleteCount,
   scheduleDelete,
+  scheduleDeleteBatch,
   withoutPendingDeletes
 } from "./pendingDeletes";
 
@@ -47,6 +48,47 @@ describe("pending deletes", () => {
     scheduleDelete("a", () => runs.push("second"), 10);
     await wait(30);
     expect(runs).toEqual(["second"]);
+  });
+
+  it("fires a batch once with all pending ids after the delay", async () => {
+    const batches: string[][] = [];
+    scheduleDeleteBatch(["a", "b", "a"], (ids) => batches.push(ids), 10);
+    expect(pendingDeleteCount()).toBe(2);
+    await wait(30);
+    expect(batches).toEqual([["a", "b"]]);
+    expect(pendingDeleteCount()).toBe(0);
+  });
+
+  it("flushes a batch once with all pending ids", async () => {
+    const batches: string[][] = [];
+    scheduleDeleteBatch(["a", "b"], (ids) => batches.push(ids), 1000);
+    flushDeletes();
+    expect(batches).toEqual([["a", "b"]]);
+    await wait(10);
+    flushDeletes();
+    expect(batches.length).toBe(1);
+  });
+
+  it("keeps the remaining id when one id in a batch is cancelled or replaced", async () => {
+    const batches: string[][] = [];
+    const single: string[] = [];
+    scheduleDeleteBatch(["a", "b"], (ids) => batches.push(ids), 10);
+    scheduleDelete("a", () => single.push("a"), 10);
+    expect(pendingDeleteCount()).toBe(2);
+    await wait(30);
+    expect(batches).toEqual([["b"]]);
+    expect(single).toEqual(["a"]);
+    expect(pendingDeleteCount()).toBe(0);
+  });
+
+  it("never fires a batch when every id in it is cancelled", async () => {
+    const batches: string[][] = [];
+    scheduleDeleteBatch(["a", "b"], (ids) => batches.push(ids), 10);
+    expect(cancelDelete("a")).toBe(true);
+    expect(cancelDelete("b")).toBe(true);
+    expect(pendingDeleteCount()).toBe(0);
+    await wait(30);
+    expect(batches).toEqual([]);
   });
 });
 

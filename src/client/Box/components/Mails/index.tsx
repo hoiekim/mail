@@ -85,10 +85,11 @@ import { FROM_LIST_STATE, mailPagePath, openedFromList } from "./mailPage";
 import {
   UNDO_WINDOW_MS,
   cancelDelete,
-  scheduleDelete,
+  scheduleDeleteBatch,
   withoutPendingDeletes
 } from "./pendingDeletes";
 import { trackMarkRead, withPendingReads } from "./pendingReads";
+import { useRefusedWrites } from "./refusedWrites";
 import {
   bulkState,
   deletedMessage,
@@ -709,6 +710,7 @@ const RenderedMails = ({
   const queryClient = useQueryClient();
   const { isOnline } = useIsOnline();
   const { showToast } = useFeedback();
+  const watchWrites = useRefusedWrites();
 
   // Select mode (the list header's Select button): every row shows a
   // checkbox, a click on a row picks it instead of opening it, and the bulk
@@ -1105,14 +1107,17 @@ const RenderedMails = ({
   const actions: ConversationActions = {
     markRead: (rows) => {
       if (!isOnline) return;
-      rows
-        .flatMap((row) => row.mails)
-        .filter((m) => !m.read)
-        .forEach((m) => {
-          trackMarkRead(m.id, requestMarkRead(m));
+      const unread = rows.flatMap((row) => row.mails).filter((m) => !m.read);
+      if (!unread.length) return;
+      watchWrites(
+        unread.map((m) => {
+          const request = requestMarkRead(m);
+          trackMarkRead(m.id, request);
           // No direct `m.read` edit: markReadInQueryData already copy-replaces the row with read: true.
           markReadInQueryData(m);
-        });
+          return request;
+        })
+      );
     },
 
     trash: (rows) => {
@@ -1127,13 +1132,16 @@ const RenderedMails = ({
 
       // No confirm: the delete waits out the undo window instead, so a slip
       // costs one tap on Undo rather than the mail.
-      mails.forEach((m) =>
-        scheduleDelete(m.id, () => {
-          requestDeleteMail(m).finally(() => {
-            queryClient.invalidateQueries(accountsCache.key);
-          });
-        })
-      );
+      const byId = new Map(mails.map((m) => [m.id, m]));
+      scheduleDeleteBatch([...byId.keys()], (ids) => {
+        const requests = ids.flatMap((id) => {
+          const mail = byId.get(id);
+          return mail ? [requestDeleteMail(mail)] : [];
+        });
+        watchWrites(requests).then((landed) => {
+          if (landed) queryClient.invalidateQueries(accountsCache.key);
+        });
+      });
 
       showToast({
         message: deletedMessage(rows, selectedCategory),
@@ -1151,14 +1159,17 @@ const RenderedMails = ({
 
     setSaved: (rows, save) => {
       if (!isOnline) return;
-      rows.forEach((row) => {
-        if (row.saved === save) return;
-        const targets = save ? [row.latest] : row.mails.filter((m) => m.saved);
-        targets.forEach((m) => {
-          requestMarkSaved(m, save);
-          markSavedInQueryData(m, save);
-        });
+      const targets = rows.flatMap((row) => {
+        if (row.saved === save) return [];
+        return save ? [row.latest] : row.mails.filter((m) => m.saved);
       });
+      if (!targets.length) return;
+      watchWrites(
+        targets.map((m) => {
+          markSavedInQueryData(m, save);
+          return requestMarkSaved(m, save);
+        })
+      );
     },
 
     toggleSpam: (rows) => {
@@ -1185,10 +1196,10 @@ const RenderedMails = ({
         )
       );
 
-      Promise.all(spamTargets.map((m) => requestMarkSpam(m, nextIsSpam)))
-        .then((responses) => {
-          const failed = responses.find(({ status }) => status !== "success");
-          if (failed) throw new Error(failed.message);
+      watchWrites(spamTargets.map((m) => requestMarkSpam(m, nextIsSpam))).then(
+        (landed) => {
+          // A refused mark already refetched everything, rows and counts.
+          if (!landed) return;
           // The mail moved buckets — refresh the destination list so it
           // shows up fresh instead of relying on whatever was cached there.
           destUrls.forEach((destUrl) => queryClient.invalidateQueries(destUrl));
@@ -1201,23 +1212,15 @@ const RenderedMails = ({
               queryKey.startsWith(UNIFIED_LIST_PREFIX),
             refetchInactive: true
           });
-        })
-        .catch(() => {
-          // The optimistic removal below already took the rows out of the
-          // view. If the server rejected the mark, re-fetch so they come
-          // back rather than silently vanishing.
-          queryClient.invalidateQueries(queryUrl);
-        })
-        .finally(() => {
           // Spam is a MOVE between account buckets, not a delete. The
           // optimistic update below only decrements the source bucket;
           // rather than hand-maintain the destination's spam count (and
           // create a spam account row when the account had none), reconcile
-          // the whole sidebar from the authoritative accounts payload. Also
-          // restores the source count if the mark failed. Cheap — accounts
-          // is one small response.
+          // the whole sidebar from the authoritative accounts payload. Cheap —
+          // accounts is one small response.
           queryClient.invalidateQueries(accountsCache.key);
-        });
+        }
+      );
 
       // Optimistically evict from the current view, like trash.
       removeFromList(spamTargets);
@@ -1229,7 +1232,7 @@ const RenderedMails = ({
   if (query.isSuccess || query.data) {
     // Retained data must not render as if it were fresh: a failed revalidation
     // leaves a list that can be a week old, and every action on it is
-    // fire-and-forget optimistic. The offline banner reports connectivity and
+    // optimistic. The offline banner reports connectivity and
     // can only say "—" for the age on a cold offline start, so this carries the
     // age the banner can't know rather than duplicating it.
     const staleNotice =

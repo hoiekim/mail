@@ -94,7 +94,11 @@ afterEach(async () => {
   globalThis.fetch = originalFetch;
 });
 
-const mountMails = async (category = Category.AllMails, selected = "maple@example.com") => {
+const mountMails = async (
+  category = Category.AllMails,
+  selected = "maple@example.com",
+  options: { isAllAccounts?: boolean; clearCache?: boolean } = {}
+) => {
   const { createElement, act } = await import("react");
   const { createRoot } = await import("react-dom/client");
   const { QueryClientProvider } = await import("react-query");
@@ -104,7 +108,7 @@ const mountMails = async (category = Category.AllMails, selected = "maple@exampl
   const { Context, IsOnlineProvider, queryClient } = await import("client");
   const Mails = (await import("./index")).default;
 
-  queryClient.clear();
+  if (options.clearCache !== false) queryClient.clear();
   const contextValue = {
     viewSize: { width: 1920, height: 1080 },
     domainName: "example.com",
@@ -113,6 +117,7 @@ const mountMails = async (category = Category.AllMails, selected = "maple@exampl
     setSelectedAccount: () => {},
     selectedCategory: category,
     setSelectedCategory: () => {},
+    isAllAccounts: options.isAllAccounts ?? false,
     preSearchAccount: { current: "maple@example.com" },
     preSearchCategory: { current: Category.AllMails },
     enterSearch: () => {},
@@ -169,7 +174,7 @@ const mountMails = async (category = Category.AllMails, selected = "maple@exampl
     teardown: async () => {
       await act(async () => root.unmount());
       container.remove();
-      queryClient.clear();
+      if (options.clearCache !== false) queryClient.clear();
     }
   };
 };
@@ -351,6 +356,215 @@ describe("folder rows are conversations", () => {
       list[2] = { ...list[2], saved: false };
       await mount.teardown();
     }
+  });
+
+  describe("a refused write", () => {
+    const REFUSAL = "Invalid request. You may not manipulate other users' email";
+    const refuse = () => {
+      call.post = (async (_url: string, body: unknown) => {
+        posted.push(body);
+        return { status: "failed", message: REFUSAL };
+      }) as typeof call.post;
+      globalThis.fetch = (async (url: string) => {
+        deleted.push(url);
+        return new Response(JSON.stringify({ status: "failed", message: REFUSAL }));
+      }) as unknown as typeof fetch;
+    };
+    const errorToast = () =>
+      document.querySelector(".feedback-toast.error span")?.textContent ?? null;
+
+    it("puts an opened conversation back to unread and says why", async () => {
+      const { trackMarkRead } = await import("./pendingReads");
+      refuse();
+      const mount = await mountMails();
+      try {
+        await mount.act(async () => {
+          (mount.rows()[0].querySelector(".header") as HTMLElement).click();
+        });
+        expect(await mount.waitFor(errorToast)).toBe(REFUSAL);
+        await mount.waitFor(() =>
+          mount.rows()[0].classList.contains("unread") ? true : null
+        );
+      } finally {
+        trackMarkRead("m3", Promise.resolve({ status: "success" }));
+        await mount.teardown();
+      }
+    });
+
+    it("takes the star back off and says why", async () => {
+      refuse();
+      const mount = await mountMails();
+      try {
+        await openKebabAction(mount, "Save");
+        expect(await mount.waitFor(errorToast)).toBe(REFUSAL);
+        await mount.waitFor(() =>
+          mount.rows()[0].classList.contains("star") ? null : true
+        );
+        expect(
+          mount.rows()[0].querySelector('[aria-label="Unsave"]')
+        ).toBeNull();
+      } finally {
+        await mount.teardown();
+      }
+    });
+
+    it("brings a deleted conversation back once the delete is refused", async () => {
+      const { flushDeletes } = await import("./pendingDeletes");
+      refuse();
+      const mount = await mountMails();
+      try {
+        await openKebabAction(mount, "Delete");
+        expect(mount.rows().length).toBe(1);
+        await mount.act(async () => flushDeletes());
+        expect(await mount.waitFor(errorToast)).toBe(REFUSAL);
+        await mount.waitFor(() => (mount.rows().length === 2 ? true : null));
+      } finally {
+        await mount.teardown();
+      }
+    });
+
+    it("puts a conversation marked as spam back and says why", async () => {
+      const resolvers: ((value: unknown) => void)[] = [];
+      call.post = (async (_url: string, body: unknown) => {
+        posted.push(body);
+        return new Promise((resolve) => {
+          resolvers.push(resolve);
+        });
+      }) as typeof call.post;
+      const mount = await mountMails();
+      try {
+        await openKebabAction(mount, "Mark as spam");
+        expect(mount.rows().length).toBe(1);
+        await mount.act(async () => {
+          resolvers.forEach((resolve) =>
+            resolve({ status: "failed", message: REFUSAL })
+          );
+        });
+        expect(await mount.waitFor(errorToast)).toBe(REFUSAL);
+        await mount.waitFor(() => (mount.rows().length === 2 ? true : null));
+      } finally {
+        await mount.teardown();
+      }
+    });
+
+    it("batches a refused multi-message delete into one list refetch", async () => {
+      const { flushDeletes } = await import("./pendingDeletes");
+      let headerFetches = 0;
+      call.get = (async (url: string) => {
+        if (url.startsWith("/api/mails/headers/")) {
+          headerFetches += 1;
+          return {
+            status: "success",
+            body: { next_cursor: null, headers: structuredClone(list) }
+          };
+        }
+        return { status: "success", body: [] };
+      }) as typeof call.get;
+      let deleteIndex = 0;
+      globalThis.fetch = (async (url: string) => {
+        deleted.push(url);
+        const delay = deleteIndex++ === 0 ? 0 : 30;
+        await new Promise((r) => setTimeout(r, delay));
+        return new Response(
+          JSON.stringify({ status: "failed", message: REFUSAL })
+        );
+      }) as unknown as typeof fetch;
+
+      const mount = await mountMails();
+      try {
+        expect(headerFetches).toBe(1);
+        await openKebabAction(mount, "Delete");
+        expect(mount.rows().length).toBe(1);
+        await mount.act(async () => flushDeletes());
+        expect(await mount.waitFor(errorToast)).toBe(REFUSAL);
+        await mount.waitFor(() => (mount.rows().length === 2 ? true : null));
+        await mount.act(async () => {
+          await new Promise((r) => setTimeout(r, 60));
+        });
+        expect(headerFetches).toBe(2);
+      } finally {
+        await mount.teardown();
+      }
+    });
+
+    it("refetches an inactive unified list after a refused delete in search", async () => {
+      const { queryClient } = await import("client");
+      const { flushDeletes } = await import("./pendingDeletes");
+      let unifiedFetches = 0;
+      call.get = (async (url: string) => {
+        if (url.startsWith("/api/mails/unified")) {
+          unifiedFetches += 1;
+          return {
+            status: "success",
+            body: { next_cursor: null, headers: structuredClone(list) }
+          };
+        }
+        if (url.startsWith("/api/mails/search/")) {
+          return {
+            status: "success",
+            body: structuredClone([list[0], list[2]])
+          };
+        }
+        return { status: "success", body: [] };
+      }) as typeof call.get;
+      refuse();
+
+      queryClient.clear();
+      try {
+        const unified = await mountMails(
+          Category.AllMails,
+          "maple@example.com",
+          { isAllAccounts: true, clearCache: false }
+        );
+        expect(unifiedFetches).toBe(1);
+        expect(
+          unified.rows()[0].querySelector(".thread-count-badge")?.textContent
+        ).toBe("2");
+        await unified.teardown();
+
+        const search = await mountMails(Category.Search, "budget", {
+          clearCache: false
+        });
+        await openKebabAction(search, "Delete");
+        await search.act(async () => flushDeletes());
+        expect(await search.waitFor(errorToast)).toBe(REFUSAL);
+        await search.teardown();
+
+        const reopened = await mountMails(
+          Category.AllMails,
+          "maple@example.com",
+          { isAllAccounts: true, clearCache: false }
+        );
+        try {
+          await reopened.waitFor(() =>
+            reopened.rows()[0]?.querySelector(".thread-count-badge")
+              ?.textContent === "2"
+              ? true
+              : null
+          );
+          expect(reopened.rows().length).toBe(2);
+          expect(unifiedFetches).toBe(2);
+        } finally {
+          await reopened.teardown();
+        }
+      } finally {
+        queryClient.clear();
+      }
+    });
+
+    it("shows no error when the write lands", async () => {
+      const mount = await mountMails();
+      try {
+        await openKebabAction(mount, "Save");
+        await mount.act(async () => {
+          await new Promise((r) => setTimeout(r, 20));
+        });
+        expect(errorToast()).toBeNull();
+        expect(mount.rows()[0].classList.contains("star")).toBe(true);
+      } finally {
+        await mount.teardown();
+      }
+    });
   });
 
   it("lists search matches one by one", async () => {

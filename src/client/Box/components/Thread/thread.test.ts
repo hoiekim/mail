@@ -86,12 +86,14 @@ interface MountOptions {
   mailId?: string;
   fromList?: boolean;
   context?: Record<string, unknown>;
+  queryClient?: import("react-query").QueryClient;
 }
 
 const mountThread = async ({
   mailId = "m1",
   fromList = false,
-  context = {}
+  context = {},
+  queryClient: providedClient
 }: MountOptions = {}) => {
   const { createElement, act } = await import("react");
   const { createRoot } = await import("react-dom/client");
@@ -100,11 +102,14 @@ const mountThread = async ({
     "react-router-dom"
   );
   const { Context, IsOnlineProvider } = await import("client");
+  const { FeedbackProvider } = await import("client/lib/feedback");
   const Thread = (await import("./index")).default;
 
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } }
-  });
+  const queryClient =
+    providedClient ??
+    new QueryClient({
+      defaultOptions: { queries: { retry: false } }
+    });
   const calls: Record<string, unknown[]> = {
     replyData: [],
     writer: []
@@ -154,17 +159,21 @@ const mountThread = async ({
             Context.Provider,
             { value: contextValue as never },
             createElement(
-              MemoryRouter,
-              { initialEntries: entries, initialIndex: entries.length - 1 },
-              createElement(Probe),
+              FeedbackProvider,
+              null,
               createElement(
-                Routes,
-                null,
-                createElement(Route, { path: "/", element: null }),
-                createElement(Route, {
-                  path: "/mail/:mailId",
-                  element: createElement(ThreadRoute)
-                })
+                MemoryRouter,
+                { initialEntries: entries, initialIndex: entries.length - 1 },
+                createElement(Probe),
+                createElement(
+                  Routes,
+                  null,
+                  createElement(Route, { path: "/", element: null }),
+                  createElement(Route, {
+                    path: "/mail/:mailId",
+                    element: createElement(ThreadRoute)
+                  })
+                )
               )
             )
           )
@@ -413,6 +422,136 @@ describe("mail page — delete", () => {
     } finally {
       flushDeletes();
       globalThis.fetch = originalFetch;
+      await mount.teardown();
+    }
+  });
+});
+
+describe("mail page — a refused delete", () => {
+  it("puts the message back on the page and says why", async () => {
+    const { flushDeletes } = await import("../Mails/pendingDeletes");
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({ status: "failed", message: "not permitted" })
+      )) as unknown as typeof fetch;
+    const mount = await mountThread();
+    try {
+      const del = Array.from(
+        mount.container.querySelectorAll('[data-mail-id="m3"] .actionRow button')
+      ).find((b) => b.textContent === "Delete") as Element;
+      await mount.click(del);
+      expect(mount.container.querySelector('[data-mail-id="m3"]')).toBeNull();
+      await mount.act(async () => flushDeletes());
+      await mount.waitFor(() =>
+        mount.container.querySelector('[data-mail-id="m3"]')
+      );
+      expect(mount.messages().length).toBe(3);
+      expect(
+        document.querySelector(".feedback-toast.error span")?.textContent
+      ).toBe("not permitted");
+    } finally {
+      flushDeletes();
+      globalThis.fetch = originalFetch;
+      await mount.teardown();
+    }
+  });
+
+  it("refetches a single-message thread after a refused delete leaves it inactive", async () => {
+    const { QueryClient } = await import("react-query");
+    const { flushDeletes } = await import("../Mails/pendingDeletes");
+    const originalFetch = globalThis.fetch;
+    let threadFetches = 0;
+    thread = [message("m1", 1)];
+    call.get = (async (url: string) => {
+      if (url.startsWith("/api/mails/thread/")) {
+        threadFetches += 1;
+        return { status: "success", body: structuredClone(thread) };
+      }
+      if (url.startsWith("/api/mails/body/")) {
+        const id = url.split("/").pop() as string;
+        return new Promise((resolve) => {
+          bodyResolvers[id] = resolve;
+        });
+      }
+      return { status: "success", body: [] };
+    }) as typeof call.get;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({ status: "failed", message: "not permitted" })
+      )) as unknown as typeof fetch;
+    const sharedClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, refetchOnMount: false } }
+    });
+    const first = await mountThread({ mailId: "m1", queryClient: sharedClient });
+    try {
+      expect(threadFetches).toBe(1);
+      const del = Array.from(
+        first.container.querySelectorAll('[data-mail-id="m1"] .actionRow button')
+      ).find((b) => b.textContent === "Delete") as Element;
+      await first.click(del);
+      expect(first.path()).toBe("/");
+      await first.act(async () => flushDeletes());
+      await first.waitFor(
+        () =>
+          document.querySelector(".feedback-toast.error span")?.textContent ===
+          "not permitted"
+      );
+      await first.teardown();
+
+      const reopened = await mountThread({
+        mailId: "m1",
+        queryClient: sharedClient
+      });
+      try {
+        await reopened.waitFor(() =>
+          reopened.container.querySelector('[data-mail-id="m1"]')
+        );
+        expect(reopened.container.querySelector(".thread-empty")).toBeNull();
+        expect(threadFetches).toBe(2);
+      } finally {
+        await reopened.teardown();
+      }
+    } finally {
+      flushDeletes();
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("does not mirror a message whose mark-read was refused", async () => {
+    const { QueryClient } = await import("react-query");
+    const { trackMarkRead } = await import("../Mails/pendingReads");
+    const headersKey = "/api/mails/headers/maple@example.com";
+    trackMarkRead("m3", Promise.resolve({ status: "failed" }));
+    await new Promise((r) => setTimeout(r, 0));
+    thread[0] = { ...(thread[0] as object), read: false };
+    thread[2] = { ...(thread[2] as object), read: false };
+    const sharedClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } }
+    });
+    sharedClient.setQueryData(headersKey, [
+      message("m1", 1, { read: false }),
+      message("m3", 3, { read: false })
+    ]);
+    const mount = await mountThread({ mailId: "m1", queryClient: sharedClient });
+    try {
+      await mount.waitFor(() => {
+        const cached = sharedClient.getQueryData(headersKey) as
+          | { id: string; read: boolean }[]
+          | undefined;
+        return cached?.[0]?.read ? cached : null;
+      });
+      const cached = sharedClient.getQueryData(headersKey) as {
+        id: string;
+        read: boolean;
+      }[];
+      expect(cached.map((m) => [m.id, m.read])).toEqual([
+        ["m1", true],
+        ["m3", false]
+      ]);
+    } finally {
+      trackMarkRead("m3", Promise.resolve({ status: "success" }));
+      await new Promise((r) => setTimeout(r, 0));
       await mount.teardown();
     }
   });
