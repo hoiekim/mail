@@ -52,7 +52,9 @@ import {
   duplicatedDisplayNames,
   filterAccounts,
   folderBadge,
-  folderBadgeCounts
+  folderBadgeCounts,
+  SortBy,
+  sortAccounts
 } from "./accountList";
 import { useAnchoredSelectedAccount } from "./useAnchoredSelectedAccount";
 import { sharedAccountKeys, withSharedAccounts } from "./sharedAccounts";
@@ -80,11 +82,7 @@ export const fetchAccounts = async () => {
 
 let isFetched = false;
 
-enum SortBy {
-  Date = "Sort by Date",
-  Size = "Sort by Size",
-  Name = "Sort by Name"
-}
+export { SortBy } from "./accountList";
 
 /** The sort's short name, for the compact control: "Date", "Size", "Name". */
 const sortLabel = (sortBy: SortBy) => sortBy.replace("Sort by ", "");
@@ -381,30 +379,14 @@ const Accounts = ({
     // accepts have to be the same set, or a highlighted name sits over an empty
     // pane again. Search is the one list the resolver does not decide: its
     // side-tab is fed by the search query, and `selectedAccount` holds the term.
-    const sortedAccountData: Account[] =
+    const sortedAccountData: Account[] = sortAccounts(
       selectedCategory === Category.Search
         ? searchAccountsQuery.data || []
-        : accountsForCategory(selectedCategory, { received, sent, spam });
-
-    const sortingFactor = 2 * +sortAscending - 1;
-
-    if (sortBy === SortBy.Name) {
-      sortedAccountData.sort(
-        (a, b) => (2 * +(a.key > b.key) - 1) * sortingFactor
-      );
-    } else if (sortBy === SortBy.Date) {
-      sortedAccountData.sort(
-        (a, b) => (+new Date(a.updated) - +new Date(b.updated)) * sortingFactor
-      );
-    } else if (sortBy === SortBy.Size) {
-      const sortKey =
-        selectedCategory === Category.SavedMails
-          ? "saved_doc_count"
-          : "doc_count";
-      sortedAccountData.sort(
-        (a, b) => (a[sortKey] - b[sortKey]) * sortingFactor
-      );
-    }
+        : accountsForCategory(selectedCategory, { received, sent, spam }),
+      sortBy,
+      sortAscending,
+      selectedCategory
+    );
 
     // The filter narrows the visible rows only; the selection, the sort, and
     // the folder are untouched. Duplicates are judged over the visible list,

@@ -140,3 +140,47 @@ export const folderBadge = (
   }
   return { count, tone: "unread", label: `${count} unread` };
 };
+
+export enum SortBy {
+  Date = "Sort by Date",
+  Size = "Sort by Size",
+  Name = "Sort by Name"
+}
+
+/**
+ * Sorts accounts according to the selected criteria without mutating the input array.
+ * When sorting by name, compares the displayed local part using localeCompare,
+ * falling back to the full account key on ties, and returns 0 when identical.
+ */
+export const sortAccounts = (
+  accounts: Account[],
+  sortBy: SortBy,
+  sortAscending: boolean,
+  selectedCategory: Category
+): Account[] => {
+  const sortingFactor = 2 * +sortAscending - 1;
+  const copy = [...accounts];
+
+  if (sortBy === SortBy.Name) {
+    return copy.sort((a, b) => {
+      const nameA = displayNameFor(a.key);
+      const nameB = displayNameFor(b.key);
+      const diff = nameA.localeCompare(nameB);
+      if (diff !== 0) return diff * sortingFactor;
+      return a.key.localeCompare(b.key) * sortingFactor;
+    });
+  }
+  if (sortBy === SortBy.Date) {
+    return copy.sort(
+      (a, b) => (+new Date(a.updated) - +new Date(b.updated)) * sortingFactor
+    );
+  }
+  if (sortBy === SortBy.Size) {
+    const sortKey =
+      selectedCategory === Category.SavedMails
+        ? "saved_doc_count"
+        : "doc_count";
+    return copy.sort((a, b) => (a[sortKey] - b[sortKey]) * sortingFactor);
+  }
+  return copy;
+};
