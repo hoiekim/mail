@@ -23,6 +23,20 @@ interface Props {
   mailId: string;
 }
 
+const MAX_LINK_TEXT_LENGTH = 50;
+
+export const normalizeViewerLinks = (content: ParentNode) => {
+  Array.from(content.querySelectorAll("a")).forEach((anchor) => {
+    const target = anchor.getAttribute("target");
+    if (!target || target[0] === "_") anchor.setAttribute("target", "_blank");
+    if (anchor.children.length) return;
+    const text = (anchor.textContent || "").replace(/\s+/g, " ").trim();
+    if (text.length > MAX_LINK_TEXT_LENGTH) {
+      anchor.textContent = text.substring(0, MAX_LINK_TEXT_LENGTH - 3) + "...";
+    }
+  });
+};
+
 const replaceBlockquoteWithDetails = (text: string, blockquote: Element) => {
   const details = window.document.createElement("details");
   details.innerHTML =
@@ -200,12 +214,7 @@ const MailBody = ({ mailId }: Props) => {
         pendingTimers.current.push(id);
       });
 
-      Array.from(content.querySelectorAll("a")).forEach((e) => {
-        const target = e.getAttribute("target");
-        if (!target || target[0] === "_") e.setAttribute("target", "_blank");
-        const text = e.innerText.replaceAll("\\n", " ");
-        e.innerText = text.length > 50 ? text.substring(0, 47) + "..." : text;
-      });
+      normalizeViewerLinks(content);
 
       Array.from(content.querySelectorAll("div, p, blockquote"))
         .reverse()
