@@ -20,6 +20,7 @@ import {
   type TestServer,
   type TestUser,
 } from "../harness";
+import { ImapClient } from "../harness/imap";
 import { startServer } from "./core-helpers";
 import {
   BAD_REQUEST,
@@ -869,6 +870,126 @@ describe("sending a push", () => {
     } finally {
       service.stop();
       internal.stop(true);
+    }
+  });
+
+  test("a mail with a backdated Date header still pushes after last_notified", async () => {
+    const service = startPushService({ vapidPublicKey: vapid.publicKey });
+    try {
+      const erin = await createUser(pushing, "erin");
+      const { id, subscriber } = await subscribe(erin, `${service.url}/push`);
+      const recipient = `hello@${erin.username}.${pushing.domain}`;
+
+      const first = await deliverMail(pushing, {
+        from: "someone@remote.example",
+        to: [recipient],
+        data: `From: someone@remote.example\r\nTo: ${recipient}\r\nMessage-ID: <erin-1@remote.example>\r\nSubject: first\r\n\r\nfirst\r\n`,
+      });
+      expect(first.accepted).toBe(true);
+      await waitFor(() => service.requests.length === 1, { what: "first push" });
+      await waitFor(
+        async () => (await pushing.db.one("push_subscriptions", { push_subscription_id: id }))?.last_notified != null,
+        { what: "last_notified recorded" },
+      );
+
+      // Deliver a second mail whose Date header is one hour behind last_notified.
+      const backdated = new Date(Date.now() - 60 * 60 * 1000).toUTCString();
+      const second = await deliverMail(pushing, {
+        from: "someone@remote.example",
+        to: [recipient],
+        data: `From: someone@remote.example\r\nTo: ${recipient}\r\nDate: ${backdated}\r\nMessage-ID: <erin-2@remote.example>\r\nSubject: late\r\n\r\nlate\r\n`,
+      });
+      expect(second.accepted).toBe(true);
+      await waitFor(() => service.requests.length === 2, { what: "push for backdated mail" });
+
+      expect(JSON.parse(decryptPush(service.requests[1]!.body, subscriber))).toEqual({
+        title: "You have 2 new mails",
+        icon: "/icons/logo192.png",
+        badge_count: 2,
+        push_subscription_id: id,
+      });
+    } finally {
+      service.stop();
+    }
+  });
+
+  test("a spam delivery does not push, even after an IMAP UID MOVE advances ingested", async () => {
+    const service = startPushService({ vapidPublicKey: vapid.publicKey });
+    try {
+      const frank = await createUser(pushing, "frank");
+      const { id, subscriber } = await subscribe(frank, `${service.url}/push`);
+      const recipient = `hello@${frank.username}.${pushing.domain}`;
+
+      const first = await deliverMail(pushing, {
+        from: "someone@remote.example",
+        to: [recipient],
+        data: `From: someone@remote.example\r\nTo: ${recipient}\r\nMessage-ID: <frank-1@remote.example>\r\nSubject: first\r\n\r\nfirst\r\n`,
+      });
+      expect(first.accepted).toBe(true);
+      await waitFor(() => service.requests.length === 1, { what: "first push" });
+      await waitFor(
+        async () => (await pushing.db.one("push_subscriptions", { push_subscription_id: id }))?.last_notified != null,
+        { what: "last_notified recorded" },
+      );
+
+      const original = await pushing.db.one<{ uid_domain: number }>("mails", {
+        user_id: frank.id,
+        message_id: "<frank-1@remote.example>",
+      });
+      expect(original).toBeDefined();
+
+      // Move the already-notified mail into Archive over IMAP so a fresh mails
+      // row is inserted with `ingested` newer than `last_notified`.
+      await Bun.sleep(20);
+      const imap = await ImapClient.connect(pushing);
+      try {
+        await imap.login(frank.username, frank.password);
+        expect((await imap.command("CREATE Archive")).status).toBe("OK");
+        expect((await imap.command("SELECT INBOX")).status).toBe("OK");
+        expect((await imap.command(`UID MOVE ${original!.uid_domain} Archive`)).status).toBe("OK");
+        await imap.logout();
+      } finally {
+        imap.close();
+      }
+
+      const sub = await pushing.db.one<{ last_notified: Date }>("push_subscriptions", { push_subscription_id: id });
+      const rows = await pushing.db.rows<{ ingested: Date; expunged: boolean }>("mails", { user_id: frank.id });
+      const archiveCopy = rows.find((row) => !row.expunged);
+      expect(archiveCopy).toBeDefined();
+      expect(archiveCopy!.ingested.getTime()).toBeGreaterThan(sub!.last_notified.getTime());
+
+      // Missing From + empty subject + cryptocurrency keyword scores 50 (spam).
+      const spam = await deliverMail(pushing, {
+        from: "spammer@remote.example",
+        to: [recipient],
+        data: `To: ${recipient}\r\nMessage-ID: <frank-spam@remote.example>\r\nSubject:\r\n\r\nfree crypto\r\n`,
+      });
+      expect(spam.accepted).toBe(true);
+      const spamRow = await pushing.db.one<{ is_spam: boolean }>("mails", {
+        user_id: frank.id,
+        message_id: "<frank-spam@remote.example>",
+      });
+      expect(spamRow?.is_spam).toBe(true);
+
+      await Bun.sleep(500);
+      expect(service.requests).toHaveLength(1);
+
+      // A clean delivery afterward still pushes, proving the subscription is active.
+      const clean = await deliverMail(pushing, {
+        from: "someone@remote.example",
+        to: [recipient],
+        data: `From: someone@remote.example\r\nTo: ${recipient}\r\nMessage-ID: <frank-2@remote.example>\r\nSubject: real\r\n\r\nreal\r\n`,
+      });
+      expect(clean.accepted).toBe(true);
+      await waitFor(() => service.requests.length === 2, { what: "push for clean mail" });
+      expect(JSON.parse(decryptPush(service.requests[1]!.body, subscriber))).toEqual({
+        title: "You have 2 new mails",
+        icon: "/icons/logo192.png",
+        badge_count: 2,
+        push_subscription_id: id,
+      });
+    } finally {
+      service.stop();
     }
   });
 });

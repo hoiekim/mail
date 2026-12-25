@@ -227,9 +227,9 @@ fn opt_json(record: &Record, column: &str) -> Option<Value> {
     record.get(column).filter(|value| !value.is_null()).cloned()
 }
 
-/// The type every field of a `mails` row must hold. `updated` and
+/// The type every field of a `mails` row must hold. `ingested`, `updated` and
 /// `thread_subject_key` are part of the row though not of its JSON form.
-pub const MAIL_TYPE_CHECKER: [(&str, FieldType); 41] = [
+pub const MAIL_TYPE_CHECKER: [(&str, FieldType); 42] = [
     ("mail_id", FieldType::String),
     ("user_id", FieldType::String),
     ("message_id", FieldType::String),
@@ -271,6 +271,7 @@ pub const MAIL_TYPE_CHECKER: [(&str, FieldType); 41] = [
     // them, and threading treats a missing value as "no headers".
     ("in_reply_to", FieldType::OptionalNullableString),
     ("reference_ids", FieldType::OptionalNullableArray),
+    ("ingested", FieldType::OptionalNullableString),
     ("updated", FieldType::NullableString),
     // Optional as well: rows built in code don't carry it, and only subject
     // threading reads it, from the database.

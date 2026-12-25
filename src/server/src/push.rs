@@ -425,14 +425,18 @@ async fn send_notification_safely(
     }
 }
 
-/// Tells IDLE IMAP sessions and subscribed browsers that these users have
-/// new mail. A browser already notified about the newest mail is skipped.
-pub async fn notify_new_mails(usernames: &[String], mailboxes: Option<&[String]>) {
+/// Tells IDLE IMAP sessions of every user in `usernames` that a mailbox
+/// changed, and web-pushes only `push_to`: the users who were stored a mail
+/// that rings the badge. Spam still changes the Junk view, so IDLE hears it,
+/// but the push gate's `latest` is a per-user maximum over every row, and an
+/// IMAP COPY or APPEND can move it, so a spam delivery must not reach that
+/// gate. A browser already notified about the newest mail is skipped.
+pub async fn notify_new_mails(usernames: &[String], mailboxes: Option<&[String]>, push_to: &[String]) {
     idle_manager::notify_new_mail(usernames, mailboxes).await;
-    if !is_push_enabled() {
+    if !is_push_enabled() || push_to.is_empty() {
         return;
     }
-    let users = match get_active_users(usernames).await {
+    let users = match get_active_users(push_to).await {
         Ok(users) => users,
         Err(error) => {
             logger::error_with("Error sending push notification", json!({ "component": "push" }), &error);
