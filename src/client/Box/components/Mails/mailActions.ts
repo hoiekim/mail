@@ -63,14 +63,17 @@ export const buildReplyData = (
   domains: string[],
   fallbackAccount: string
 ): ReplyData => {
-  if (kind === "forward") return { ...mail, to: { address: "" } };
   if (isSentMail(mail, domains)) {
     const ownAddress = mail.from?.value?.[0]?.address || fallbackAccount;
-    return { ...mail, from: mail.to, to: { address: ownAddress } };
+    return kind === "forward"
+      ? { ...mail, mode: "forward", to: { address: ownAddress } }
+      : { ...mail, mode: "reply", from: mail.to, to: { address: ownAddress } };
   }
+  const ownAddress = ownAddressFor(mail, domains, fallbackAccount);
   return {
     ...mail,
-    to: { address: ownAddressFor(mail, domains, fallbackAccount) }
+    mode: kind,
+    to: { address: ownAddress }
   };
 };
 
