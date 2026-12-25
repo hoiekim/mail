@@ -7,7 +7,7 @@ use anyhow::{bail, Result};
 use base64::Engine;
 use serde_json::json;
 
-use crate::postgres::repositories::push_subscriptions as repo;
+use crate::database::repositories::push_subscriptions as repo;
 use crate::push_validation::{validate_push_subscription, PushSubscription};
 use crate::{env, logger};
 

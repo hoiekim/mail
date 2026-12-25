@@ -104,12 +104,12 @@ See `e2e/README.md` for what the black-box suite needs.
 | `mime/` | MIME parser |
 | `spam/` | Rules, per-user classifier, DNS blocklists |
 | `sso/`, `auth_client.rs` | Optional OpenID Connect sign-in |
-| `postgres/` | Pool, boot-time schema work, repositories |
+| `database/` | Pool, boot-time schema work, repositories |
 | `js.rs` | JavaScript built-ins the wire format depends on |
 
 ## Schema
 
-`src/postgres/schema.rs` declares every table, column, key, check and index.
+`src/database/schema.rs` declares every table, column, key, check and index.
 Every start, and `mail-server migrate`, brings the database up to it under
 the named lock `mail.migrate`: it creates the tables, columns and indexes that
 are missing and logs each one, and never drops or changes anything. A column
@@ -124,10 +124,10 @@ These exist because the server has to agree byte for byte, in places, with
 what its clients, cookies and stored data expect.
 
 **Database.** Build statements with the client's `Query`, `Insert`,
-`Update` and `Delete`, and run them through an `Executor`: `postgres::pool()`,
+`Update` and `Delete`, and run them through an `Executor`: `database::pool()`,
 or the `Tx` of an exclusive transaction. Values are typed by their column with
 `schema::table(..)` (`eq`, `val`, `insert`, `key`). Rows come back as
-`postgres::Row` with each column already in its API shape: integers as
+`database::Row` with each column already in its API shape: integers as
 numbers, timestamps as ISO strings in milliseconds, json as
 `serde_json::Value`.
 

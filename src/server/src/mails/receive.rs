@@ -24,7 +24,7 @@ use crate::imap::util::{account_to_box, account_to_sent_box};
 use crate::mime::address::{OneOrMany, ParsedAddress, ParsedAddressValue};
 use crate::mime::parser::ParsedMessage;
 use crate::models::User;
-use crate::postgres::repositories::mails::{
+use crate::database::repositories::mails::{
     get_account_uid_next, get_domain_uid_next, save_mail as repository_save_mail, InboxFiling, SaveMailInput,
     SavedMail, INBOX_VIEW,
 };
@@ -425,7 +425,7 @@ fn dump_failed_mail(mail: &Mail, error: &anyhow::Error) -> std::io::Result<()> {
         _ => Map::new(),
     };
     let mut detail = Map::new();
-    if let Some(db) = error.downcast_ref::<crate::postgres::DbError>() {
+    if let Some(db) = error.downcast_ref::<crate::database::DbError>() {
         detail.insert("name".into(), json!("error"));
         if let Some(code) = &db.code {
             detail.insert("code".into(), json!(code));

@@ -16,8 +16,8 @@ use subtle::ConstantTimeEq;
 
 use crate::js;
 use crate::models::{RuntimeCookie, RuntimeSession, SignedUser, SsoSession};
-use crate::postgres::repositories::sessions::PostgresSessionStore;
-use crate::postgres::DbError;
+use crate::database::repositories::sessions::PostgresSessionStore;
+use crate::database::DbError;
 
 pub const SESSION_COOKIE_NAME: &str = "connect.sid";
 

@@ -19,7 +19,7 @@ use crate::auth_rate_limit::{
 };
 use crate::domains::{domain_of_address, DeliveryDomain};
 use crate::models::{SignedUser, User};
-use crate::postgres::repositories::domains::DomainRole;
+use crate::database::repositories::domains::DomainRole;
 use crate::sso::app_password::AppPasswordCheck;
 use crate::sso::{build_sso, ClientOverrides, Sso, SsoEnv};
 use crate::verify_password::hash_password;

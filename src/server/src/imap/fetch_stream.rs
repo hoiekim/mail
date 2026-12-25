@@ -31,7 +31,7 @@ use super::session_format::{
 use super::stream_mutex::acquire_stream_mutex;
 use crate::logger;
 use crate::mails::util::get_attachment_file_path;
-use crate::postgres::repositories::mails::imap::{
+use crate::database::repositories::mails::imap::{
     pg_byte_chunks, pg_text_chunks, TextColumn, PG_TEXT_CHUNK_BYTES, PG_TEXT_CHUNK_CHARS,
 };
 

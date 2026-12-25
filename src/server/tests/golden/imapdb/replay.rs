@@ -25,15 +25,15 @@ use crate::imap::parsers::command_parser::parse_command;
 use crate::imap::types::{js_number_string, ImapRequest, SearchCriterion, SequenceRange};
 use crate::imap::util::JsDate;
 use crate::models::SignedUser;
-use crate::postgres::repositories::mails::imap::testing::with_inline_reads;
-use crate::postgres::repositories::mails::imap::{
+use crate::database::repositories::mails::imap::testing::with_inline_reads;
+use crate::database::repositories::mails::imap::{
     self as repository, build_flag_set_clause, pg_byte_chunks, pg_text_chunks, TextColumn, PG_TEXT_CHUNK_BYTES,
     PG_TEXT_CHUNK_CHARS,
 };
-use crate::postgres::repositories::mails::imap_query::{self as query, DateKey, SizeKey, TextKey, Unsearchable, MATCH_NONE};
-use crate::postgres::repositories::mails::table::script::with_script;
-use crate::postgres::repositories::mails::table::{Filter, Record, Rows};
-use crate::postgres::{DbError, DbResult, Param};
+use crate::database::repositories::mails::imap_query::{self as query, DateKey, SizeKey, TextKey, Unsearchable, MATCH_NONE};
+use crate::database::repositories::mails::table::script::with_script;
+use crate::database::repositories::mails::table::{Filter, Record, Rows};
+use crate::database::{DbError, DbResult, Param};
 
 const BUILDERS: &str = include_str!("builders.json");
 const TRACES: &str = include_str!("traces.json");

@@ -18,8 +18,8 @@
 
 use std::sync::Mutex;
 
-use mail_server::postgres::pool::config_from_url;
-use mail_server::postgres::Pool;
+use mail_server::database::pool::config_from_url;
+use mail_server::database::Pool;
 
 /// What a test says when it does not run.
 pub const SKIPPED: &str =
@@ -92,7 +92,7 @@ impl TestDatabase {
 /// Brings the process-wide pool's database to the schema the server
 /// expects, as the server's start does.
 pub async fn migrate() {
-    mail_server::postgres::migration::migrate().await.expect("the schema is brought up to date");
+    mail_server::database::migration::migrate().await.expect("the schema is brought up to date");
 }
 
 /// The databases to drop when the process exits.

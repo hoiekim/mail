@@ -23,9 +23,9 @@ use crate::mails::send::{send_mail, MailDataToSend, SendMailError, SendMailOptio
 use crate::mails::text_to_html::plain_text_to_html;
 use crate::mails::thread::{get_thread, own_addresses_of};
 use crate::models::SignedUser;
-use crate::postgres::repositories::mails::domain_scope::find_viewable_mail;
-use crate::postgres::repositories::mails::{get_mail_by_id, MailModel};
-use crate::postgres::repositories::mails::http::get_mail_headers_by_ids;
+use crate::database::repositories::mails::domain_scope::find_viewable_mail;
+use crate::database::repositories::mails::{get_mail_by_id, MailModel};
+use crate::database::repositories::mails::http::get_mail_headers_by_ids;
 use crate::util::is_uuid;
 
 const DEFAULT_LIMIT: u64 = 20;

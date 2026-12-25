@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use crate::alarm::{http_client, Alarm};
 use crate::http::upload::UploadedFile;
 use crate::domains::mailgun_domain_for;
-use crate::postgres::repositories::domains::{sends_via_of, SendsVia};
+use crate::database::repositories::domains::{sends_via_of, SendsVia};
 use crate::{env, js, logger};
 
 use super::send::{alarm_fallback, js_string, MailDataToSend};

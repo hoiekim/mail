@@ -8,8 +8,8 @@ use serde_json::json;
 
 use crate::logger;
 use crate::models::SignedUser;
-use crate::postgres::schema::{self, INDEX_MAILS_USER_SENT_UID};
-use crate::postgres::{pool, Executor};
+use crate::database::schema::{self, INDEX_MAILS_USER_SENT_UID};
+use crate::database::{pool, Executor};
 
 /// How many unread mails a user has, and when the newest mail arrived.
 #[derive(Debug, Clone, Default, PartialEq)]

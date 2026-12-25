@@ -23,7 +23,7 @@ use futures_util::future::BoxFuture;
 use regex::Regex;
 use serde_json::json;
 
-use crate::postgres::repositories::spam_training::{self, DocCounts, WordCounts};
+use crate::database::repositories::spam_training::{self, DocCounts, WordCounts};
 use crate::spam::types::{truthy, EmailContext};
 use crate::{js, logger};
 

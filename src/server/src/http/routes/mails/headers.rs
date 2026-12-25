@@ -41,7 +41,7 @@ async fn list_of(
     Ok(list.finish().into())
 }
 
-fn page_fields(next: Option<&crate::postgres::repositories::mails::http::ListCursor>) -> ListPage {
+fn page_fields(next: Option<&crate::database::repositories::mails::http::ListCursor>) -> ListPage {
     ListPage { list_key: "headers".into(), fields: vec![("next_cursor".into(), encode_list_cursor(next))] }
 }
 

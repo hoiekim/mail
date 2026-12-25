@@ -24,8 +24,8 @@ use tokio::runtime::Runtime;
 
 use common::database::{TestDatabase, SKIPPED};
 use hoie_database_client::{col, Db, KeyRange, Query};
-use mail_server::postgres::schema::{self, INDEX_DOMAINS_NAME, INDEX_SESSIONS_USER, INDEX_USERS_USERNAME};
-use mail_server::postgres::{Executor, Pool};
+use mail_server::database::schema::{self, INDEX_DOMAINS_NAME, INDEX_SESSIONS_USER, INDEX_USERS_USERNAME};
+use mail_server::database::{Executor, Pool};
 use mail_server::verify_password::verify_password;
 
 const DOMAIN: &str = "mail.test";

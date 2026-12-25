@@ -27,7 +27,7 @@ import {
  * The schema the server creates, as the database describes it: each table
  * in the order the server declares them, with its columns ("name type", in
  * order), its primary key and the names of its other indexes, sorted.
- * Written out from `src/server/src/postgres/schema.rs`.
+ * Written out from `src/server/src/database/schema.rs`.
  */
 const SCHEMA: Record<string, { columns: string[]; primaryKey: string[]; indexes: string[] }> = {
   users: {

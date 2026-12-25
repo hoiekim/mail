@@ -8,12 +8,12 @@ use tokio::net::TcpListener;
 
 use super::*;
 use crate::domains::token_in_record;
-use crate::postgres::pool::test_database;
-use crate::postgres::repositories::domains::{
+use crate::database::pool::test_database;
+use crate::database::repositories::domains::{
     add_claim, assign_domain, find_domain, list_former_domains, promote_claim, PromoteClaimResult,
 };
-use crate::postgres::schema::{self, INDEX_DOMAINS_NAME};
-use crate::postgres::{pool, Executor, Row};
+use crate::database::schema::{self, INDEX_DOMAINS_NAME};
+use crate::database::{pool, Executor, Row};
 
 /// TXT records by host; any other host has none.
 #[derive(Default)]
@@ -235,7 +235,7 @@ fn a_record_missing_for_fourteen_days_releases_its_domain() {
         let name = "lapsed.recheck.test";
         proved(&owner, name, "lapsed-token").await;
         let domain_id = find_domain(name).await.unwrap().unwrap().domain_id;
-        crate::postgres::repositories::domains::grant_viewer(&domain_id, &viewer).await.unwrap();
+        crate::database::repositories::domains::grant_viewer(&domain_id, &viewer).await.unwrap();
         let dns = Txt::default();
 
         missing_for(name, RECORD_MISSING_DAYS - 1).await;

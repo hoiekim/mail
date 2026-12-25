@@ -16,7 +16,7 @@ cd src/server && cargo test    # the server
 ```
 
 The black-box suite in `e2e/` runs against the server (`src/server`); it
-needs a local PostgreSQL. Besides each test's assertions, it checks every
+needs a local `hoie-database` (`TEST_DATABASE_URL`). Besides each test's assertions, it checks every
 HTTP answer against the server's header policy and every request the server
 makes to an outside service against that service's rules. See
 `e2e/README.md`:

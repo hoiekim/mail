@@ -34,11 +34,11 @@ use crate::mails::receive::{convert_attachments, convert_mail_address, incoming_
 use crate::mails::update::mark_read;
 use crate::mails::util::{get_attachment_file_path, get_text};
 use crate::mime::parser::{parse_message, ParseOptions};
-use crate::postgres::repositories::mails::core::update_rfc822_size;
-use crate::postgres::repositories::mails::counters::{
+use crate::database::repositories::mails::core::update_rfc822_size;
+use crate::database::repositories::mails::counters::{
     get_account_uid_next, get_domain_uid_next, get_mailbox_uid_next, sync_mailbox_pivot,
 };
-use crate::postgres::repositories::users::get_imap_uid_validity;
+use crate::database::repositories::users::get_imap_uid_validity;
 
 // ---------------------------------------------------------------------------
 // What IDLE notifications read

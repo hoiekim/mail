@@ -2,8 +2,8 @@
 
 use crate::domains::{domain_of_address, own_address_domains, AddressOnDomains};
 use crate::models::SignedUser;
-use crate::postgres::repositories::domains::{get_domain_access, DomainRole};
-use crate::postgres::DbResult;
+use crate::database::repositories::domains::{get_domain_access, DomainRole};
+use crate::database::DbResult;
 
 /// Whose mail rows a request reads, and which of their domains it may see.
 #[derive(Debug, Clone)]

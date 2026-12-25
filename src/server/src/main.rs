@@ -6,8 +6,8 @@ use std::time::Duration;
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use mail_server::alarm::{startup_failure, MONITOR_PUSH_LIMIT};
-use mail_server::postgres::initialize::{initialize_database, initialize_domains};
-use mail_server::postgres::pool;
+use mail_server::database::initialize::{initialize_database, initialize_domains};
+use mail_server::database::pool;
 use mail_server::{http, push, smtp};
 
 /// Ceiling on the startup-failure alarm, so a wedged monitor or webhook cannot
@@ -72,7 +72,7 @@ fn main() {
         None => serve(),
         Some((command, rest)) if command == "user" => std::process::exit(mail_server::user_admin::command::run(rest)),
         Some((command, rest)) if command == "migrate" && rest.is_empty() => {
-            std::process::exit(mail_server::postgres::migration::command())
+            std::process::exit(mail_server::database::migration::command())
         }
         Some(_) => {
             eprintln!("Usage:\n  mail-server\n  mail-server migrate\n{}", mail_server::user_admin::command::COMMANDS);

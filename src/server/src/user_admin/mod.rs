@@ -12,9 +12,9 @@ use anyhow::{bail, Result};
 
 use crate::domains::{account_domain, normalize_domain_name};
 use crate::js;
-use crate::postgres::repositories::domains::assign_domain;
-use crate::postgres::repositories::sessions::delete_sessions_for_user;
-use crate::postgres::repositories::users::{find_user_by_username, rotate_user_password, write_user, WriteUser};
+use crate::database::repositories::domains::assign_domain;
+use crate::database::repositories::sessions::delete_sessions_for_user;
+use crate::database::repositories::users::{find_user_by_username, rotate_user_password, write_user, WriteUser};
 use crate::users::is_valid_email;
 use crate::util::is_routable_username;
 use crate::verify_password::hash_password;

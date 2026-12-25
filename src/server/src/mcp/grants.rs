@@ -39,7 +39,7 @@ use sha2::{Digest, Sha256};
 use crate::auth_client::AuthError;
 use crate::logger;
 use crate::models::{RuntimeCookie, RuntimeSession, SignedUser, SsoSession};
-use crate::postgres::repositories::sessions::{
+use crate::database::repositories::sessions::{
     delete_session, search_session, update_session, update_session_auth, update_session_expiry,
     CONNECTOR_SESSION_PREFIX,
 };

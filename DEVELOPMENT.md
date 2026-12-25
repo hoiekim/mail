@@ -43,7 +43,7 @@ src/
     │   ├── smtp/     # SMTP server
     │   ├── mails/    # Mail processing utilities
     │   ├── mcp/      # The MCP server for AI agents at /mcp, and its OAuth sign-in
-    │   ├── postgres/ # Database layer; schema.rs is the database schema
+    │   ├── database/ # Database layer; schema.rs is the database schema
     │   ├── spam/     # Spam classification (rules + Naive Bayes)
     │   └── main.rs   # Server entry point
     └── tests/        # Integration tests and golden fixtures
@@ -215,7 +215,7 @@ useEffect(() => {
 Deployments depend on its environment variables, ports, database schema,
 session cookies, password digests and attachment directory.
 
-- **Schema.** `src/server/src/postgres/schema.rs` declares every table,
+- **Schema.** `src/server/src/database/schema.rs` declares every table,
   column and index, and every start brings the database up to it; see
   "Schema" in `src/server/README.md` for what a change may add.
 - **Behaviour.** A change to what a route, IMAP command or SMTP reply does
@@ -346,7 +346,7 @@ Key functions:
 
 **Self-email:** When a user sends mail to themselves, the sent-mail copy is saved with the sender's address as `from_address` and the recipient's address (same address) as `to_address`. It appears in the Sent view because `from_address` matches the user, and in the Received view because `to_address` matches the user — no special-casing required.
 
-**Self-email over IMAP:** IMAP numbers each view by UIDs of its own, so the one row is also *filed* on the received side (`postgres/repositories/mails/inbox_filing.rs`):
+**Self-email over IMAP:** IMAP numbers each view by UIDs of its own, so the one row is also *filed* on the received side (`database/repositories/mails/inbox_filing.rs`):
 
 - A mail is addressed to oneself when a `To`, `Cc` or `Bcc` address is on a domain the sender owns. The send reserves, from the received sequences, an INBOX UID (stored as `mails.uid_inbox`) and a UID in the account box of the first such address (a `mail_mailbox_uid` row), as a delivery to that address would. `uid_inbox` is `0` for every other row.
 - The received side of the domain views (INBOX, Drafts, Junk) holds `sent = false OR uid_inbox > 0` and reads its UID as `CASE WHEN sent THEN uid_inbox ELSE uid_domain END`, through the indexes `mails_user_inbox_uid` and `mails_user_inbox_modseq`; the sent side is `sent = true`, under `uid_domain`, as before. The same rule picks the rows of the mapped boxes (`INBOX/accounts/…`, Starred, Trash) on either side.
@@ -370,7 +370,7 @@ Sent Messages/accounts/user       ← Per-account sent mail
 
 Key implementation details (see `src/server/src/imap/util.rs`):
 - `account_to_box()` / `box_to_account()` map between email addresses and IMAP mailbox names
-- A per-account box is named by the address's local part, so an owner's addresses with one local part on different domains (`me@a.example`, `me@b.example`) share it. Its UIDs come from one counter, keyed by the local part (`account_counter_scope` in `postgres/repositories/mails/counters.rs`, kind `account_box` in `mail_uid_counters`), which starts above the per-address counters it replaced (kind `account`, keyed by the whole address, only read now), so no UID is handed out twice. A folder the owner made has a counter keyed by its own name, `@` and all.
+- A per-account box is named by the address's local part, so an owner's addresses with one local part on different domains (`me@a.example`, `me@b.example`) share it. Its UIDs come from one counter, keyed by the local part (`account_counter_scope` in `database/repositories/mails/counters.rs`, kind `account_box` in `mail_uid_counters`), which starts above the per-address counters it replaced (kind `account`, keyed by the whole address, only read now), so no UID is handed out twice. A folder the owner made has a counter keyed by its own name, `@` and all.
 - `is_sent_box()` detects sent-mail mailboxes at any level
 - Mailboxes are filtered by user domain — only addresses belonging to the server's domain are exposed
 - NAMESPACE response declares `("" "/")` as the personal namespace
@@ -473,20 +473,20 @@ details). The server creates its tables itself.
 
 ### Repository Pattern
 
-Database operations are in `src/server/src/postgres/repositories/`; "Database" in `src/server/README.md`'s conventions describes the pool and how statements type their values.
+Database operations are in `src/server/src/database/repositories/`; "Database" in `src/server/README.md`'s conventions describes the pool and how statements type their values.
 
 Never fetch N rows to find 1: when a lookup would read every row and filter in code (e.g., every mailbox of a user to find one by name), write a targeted query or a specialized repository function instead.
 
 ### Migrations
 
-Schema migrations run automatically on startup (`src/server/src/postgres/initialize.rs` and `migration.rs`), from `src/server/src/postgres/schema.rs`. They add what is missing and never drop or change anything.
+Schema migrations run automatically on startup (`src/server/src/database/initialize.rs` and `migration.rs`), from `src/server/src/database/schema.rs`. They add what is missing and never drop or change anything.
 
 ### Data Integrity Constraints
 
 **Add UNIQUE constraints for natural keys** to prevent duplicate data at the database level, not just the application level. Application-level dedup is insufficient — race conditions, retries, and concurrent connections can all create duplicates.
 
 ```rust
-// src/server/src/postgres/schema.rs: a unique index on the table
+// src/server/src/database/schema.rs: a unique index on the table
 .unique(INDEX_MAILS_USER_MESSAGE, ["user_id", "message_id"])
 ```
 

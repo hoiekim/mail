@@ -18,12 +18,12 @@ use super::util::{
     quote_string, utility_folder, ACCOUNTS_FOLDER, SENT_MESSAGES_ACCOUNTS_FOLDER,
 };
 use crate::logger;
-use crate::postgres::repositories::mailboxes::{
+use crate::database::repositories::mailboxes::{
     create_mailbox as db_create_mailbox, delete_mailbox_by_name, rename_mailbox as db_rename_mailbox,
     set_mailbox_subscribed, CreateMailboxInput, CreateMailboxResult, DeleteMailboxResult, RenameMailboxResult,
     MAILBOX_COUNT_MAX, MAILBOX_NAME_MAX_BYTES,
 };
-use crate::postgres::repositories::users::get_imap_uid_validity;
+use crate::database::repositories::users::get_imap_uid_validity;
 
 fn exceeds_name_limit(name: &str) -> bool {
     name.len() > MAILBOX_NAME_MAX_BYTES

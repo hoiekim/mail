@@ -9,10 +9,10 @@ use crate::domains::AddressOnDomains;
 use super::threading::{collect_thread, has_thread_headers, linked_ids, normalize_subject, stored_id_forms, ThreadCandidate};
 use crate::js;
 use crate::models::SignedUser;
-use crate::postgres::repositories::mails::thread::{
+use crate::database::repositories::mails::thread::{
     get_thread_candidates, get_thread_seed, get_thread_subject_candidates, ThreadRow,
 };
-use crate::postgres::DbResult;
+use crate::database::DbResult;
 
 /// Rounds of widening the id set; each round follows one more link.
 const MAX_ROUNDS: usize = 4;

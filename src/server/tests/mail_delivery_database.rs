@@ -30,9 +30,9 @@ use mail_server::mails::receive::{
 use mail_server::mails::thread::{get_thread, own_addresses_of};
 use mail_server::mime::parser::{parse_message, ParseOptions};
 use mail_server::models::SignedUser;
-use mail_server::postgres::repositories::mails::core::{fit_address, fit_message_id};
-use mail_server::postgres::schema::{self, INDEX_MAILS_USER_DATE, INDEX_MAIL_MAILBOX_UID_BOX_UID, INDEX_MAIL_MAILBOX_UID_MAIL};
-use mail_server::postgres::{pool, Executor, Row};
+use mail_server::database::repositories::mails::core::{fit_address, fit_message_id};
+use mail_server::database::schema::{self, INDEX_MAILS_USER_DATE, INDEX_MAIL_MAILBOX_UID_BOX_UID, INDEX_MAIL_MAILBOX_UID_MAIL};
+use mail_server::database::{pool, Executor, Row};
 
 async fn rows(query: Query) -> Vec<Row> {
     pool().rows(query).await.expect("the query runs")

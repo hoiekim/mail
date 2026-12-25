@@ -27,12 +27,12 @@ use hoie_database_client::{col, val, KeyRange, Query, Update};
 use serde_json::{json, Value};
 
 use common::database::{TestDatabase, SKIPPED};
-use mail_server::postgres::repositories::mails::http_query::{
+use mail_server::database::repositories::mails::http_query::{
     build_account_addresses_query, build_account_stats_over_rows_query, build_account_stats_query,
 };
-use mail_server::postgres::repositories::mails::{delete_mail, mark_mail_read, mark_mail_saved, mark_mail_spam};
-use mail_server::postgres::schema::{self, INDEX_MAILS_USER_DATE};
-use mail_server::postgres::{pool, Executor, Param};
+use mail_server::database::repositories::mails::{delete_mail, mark_mail_read, mark_mail_saved, mark_mail_spam};
+use mail_server::database::schema::{self, INDEX_MAILS_USER_DATE};
+use mail_server::database::{pool, Executor, Param};
 
 const ONE: &str = "one.mail.test";
 const TWO: &str = "two.mail.test";

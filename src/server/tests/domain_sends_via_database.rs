@@ -19,12 +19,12 @@ use std::panic::{resume_unwind, AssertUnwindSafe};
 use futures_util::FutureExt;
 
 use common::database::{TestDatabase, SKIPPED};
-use mail_server::postgres::repositories::domains::{
+use mail_server::database::repositories::domains::{
     add_claim, assign_domain, find_domain, get_domain_access, promote_claim, sends_via_of, set_sends_via,
     AddClaimResult, PromoteClaimResult, SendsVia,
 };
-use mail_server::postgres::schema;
-use mail_server::postgres::{pool, Executor};
+use mail_server::database::schema;
+use mail_server::database::{pool, Executor};
 
 const NAME: &str = "moving.example.org";
 

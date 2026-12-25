@@ -18,7 +18,7 @@ Multi-round verification pattern: the operator is supposed to run you BEFORE the
 | Diff path prefix | Load |
 |---|---|
 | `src/server/src/imap/**`, `src/server/src/smtp/**`, `src/server/src/mails/**` | `docs/agents/mail-reviewer/F-imap.md` |
-| `src/server/src/postgres/**`, any file adding a migration/DDL | `docs/agents/mail-reviewer/F-postgres.md` |
+| `src/server/src/database/**`, any file adding a migration/DDL | `docs/agents/mail-reviewer/F-database.md` |
 | `src/client/**`, any user-facing rendered surface | `docs/agents/mail-reviewer/F-client.md` |
 | anything else, OR diff spans ≥2 of the above areas | load ALL 3 area files |
 
@@ -152,7 +152,7 @@ The 56 §F rules are split into 4 area files under `docs/agents/mail-reviewer/` 
 
 - **`F-cross-cutting.md`** (26 rules, ~28 KB) — **always loaded**. Code hygiene, PII, verification discipline, scale principles, testing gotchas that reach across the codebase, alarm-suppression review.
 - **`F-imap.md`** (12 rules, ~11 KB) — IMAP protocol / session / wire. STARTTLS, IDLE, session serialization, envelope-vs-header, size-gated symptoms, byte-count-changing serializers, OCTETS-vs-UTF-16.
-- **`F-postgres.md`** (11 rules, ~11 KB) — the database (hoie-database): Table.query extend-not-bypass, build_insert stamp_updated gate, buildFilter undefined-drop, pool write inside a transaction, what `migrate` does not change, index/access-pattern match and key fitting, binary in JSON.
+- **`F-database.md`** (11 rules, ~11 KB) — the database (hoie-database): Table.query extend-not-bypass, build_insert stamp_updated gate, buildFilter undefined-drop, pool write inside a transaction, what `migrate` does not change, index/access-pattern match and key fitting, binary in JSON.
 - **`F-client.md`** (11 rules, ~10 KB) — localStorage quota, dark theme, dead UI + direct-URL E2E, text-vs-visual E2E, iframe reflow, client fetch typed off route, read-time sanitizer write-back.
 
 Load per the Boot section's diff-path map. When in doubt, load all 4 area files — a false-skip misses a bug class. Every §F finding still cites its rule label; the file it lives in doesn't matter to the review output.

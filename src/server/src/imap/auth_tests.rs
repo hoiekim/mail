@@ -540,7 +540,7 @@ mod username_enumeration_resistance {
 
 mod domain_scoped_login {
     use super::*;
-    use crate::postgres::repositories::domains::{DomainAccess, DomainRole};
+    use crate::database::repositories::domains::{DomainAccess, DomainRole};
 
     const PASSWORD: &str = "auditor-secret";
 
@@ -831,7 +831,7 @@ mod single_sign_on {
 
     #[tokio::test]
     async fn checks_the_app_password_for_the_person_and_scopes_it_like_a_local_password() {
-        use crate::postgres::repositories::domains::{DomainAccess, DomainRole};
+        use crate::database::repositories::domains::{DomainAccess, DomainRole};
         let owner = account("user-owner", "owner", "unused");
         let viewer = DomainAccess {
             domain_id: "domain-1".into(),

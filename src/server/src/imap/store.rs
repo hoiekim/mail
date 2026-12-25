@@ -35,25 +35,25 @@ use crate::imap::util::{
     SENT_MESSAGES_FOLDER, UTILITY_FOLDERS,
 };
 use crate::models::SignedUser;
-use crate::postgres::repositories::mailboxes::get_mailboxes_by_user;
-use crate::postgres::repositories::mails::core::{save_mail, Placement, SaveMailInput};
-use crate::postgres::repositories::mails::counters::{get_highest_modseq, get_uid_next, UidScope};
-use crate::postgres::repositories::mails::imap::{
+use crate::database::repositories::mailboxes::get_mailboxes_by_user;
+use crate::database::repositories::mails::core::{save_mail, Placement, SaveMailInput};
+use crate::database::repositories::mails::counters::{get_highest_modseq, get_uid_next, UidScope};
+use crate::database::repositories::mails::imap::{
     count_messages, expunge_deleted_mails, expunge_mails_by_uid, get_all_uids, get_first_unseen_uid,
     get_mail_flag_updates, get_mails_by_range, search_mails_by_uid, set_mail_flags,
 };
-use crate::postgres::repositories::mails::imap_query::{DateKey, SizeKey, TextKey};
-use crate::postgres::repositories::mails::model::PartialMailModel;
-use crate::postgres::repositories::mails::table::run;
-use crate::postgres::repositories::mails::views::domain_view_for_destination;
-use crate::postgres::DbResult;
+use crate::database::repositories::mails::imap_query::{DateKey, SizeKey, TextKey};
+use crate::database::repositories::mails::model::PartialMailModel;
+use crate::database::repositories::mails::table::run;
+use crate::database::repositories::mails::views::domain_view_for_destination;
+use crate::database::DbResult;
 use crate::util::get_random_id;
 use crate::{js, logger};
 
-pub use crate::postgres::repositories::mails::imap::{
+pub use crate::database::repositories::mails::imap::{
     MailFlagUpdate, MessageCounts, SetMailFlagsResult, StoreOperationType, UpdatedMailFlags,
 };
-pub use crate::postgres::repositories::mails::imap_query::SimplifiedCriterion;
+pub use crate::database::repositories::mails::imap_query::SimplifiedCriterion;
 
 // ---------------------------------------------------------------------------
 // Mails
@@ -404,7 +404,7 @@ fn build_account_list_query(
     domain_filter: &[String],
     scope_domains: Option<&[String]>,
 ) -> Query {
-    crate::postgres::repositories::mails::http_query::build_account_addresses_query(
+    crate::database::repositories::mails::http_query::build_account_addresses_query(
         user_id,
         sent,
         Some(domain_filter),
@@ -954,13 +954,13 @@ mod tests {
     use super::*;
     use crate::imap::types::{SequenceRange, SequenceSet};
     use crate::imap::util::JsDate;
-    use crate::postgres::repositories::mails::imap::testing::with_inline_reads;
-    use crate::postgres::repositories::mails::counters::build_uid_next_query;
-    use crate::postgres::repositories::mails::imap_query::{
+    use crate::database::repositories::mails::imap::testing::with_inline_reads;
+    use crate::database::repositories::mails::counters::build_uid_next_query;
+    use crate::database::repositories::mails::imap_query::{
         build_all_uids_query, build_first_unseen_uid_query, build_mails_by_range_query, build_search_mails_by_uid_query,
     };
-    use crate::postgres::repositories::mails::table::script::{fault, rows, with_script};
-    use crate::postgres::Statement;
+    use crate::database::repositories::mails::table::script::{fault, rows, with_script};
+    use crate::database::Statement;
     use crate::util::get_domain;
 
     const USER_ID: &str = "11111111-1111-4111-8111-111111111111";
@@ -986,12 +986,12 @@ mod tests {
     }
 
     #[allow(clippy::result_large_err)] // A scripted answer: `DbError` is as large as it is.
-    fn no_rows() -> crate::postgres::DbResult<crate::postgres::repositories::mails::table::Rows> {
+    fn no_rows() -> crate::database::DbResult<crate::database::repositories::mails::table::Rows> {
         rows(json!([]))
     }
 
     #[allow(clippy::result_large_err)] // A scripted answer: `DbError` is as large as it is.
-    fn addresses(list: &[&str]) -> crate::postgres::DbResult<crate::postgres::repositories::mails::table::Rows> {
+    fn addresses(list: &[&str]) -> crate::database::DbResult<crate::database::repositories::mails::table::Rows> {
         rows(Value::Array(list.iter().map(|address| json!({ "address": address })).collect()))
     }
 
@@ -1647,7 +1647,7 @@ mod tests {
 
     // Store::mailbox_exists — propagates transient errors, case-insensitive for INBOX
 
-    fn listing() -> Vec<crate::postgres::DbResult<crate::postgres::repositories::mails::table::Rows>> {
+    fn listing() -> Vec<crate::database::DbResult<crate::database::repositories::mails::table::Rows>> {
         vec![no_rows(), addresses(&["me@alice.example"]), rows(json!([mailbox_row("Archive", true)]))]
     }
 

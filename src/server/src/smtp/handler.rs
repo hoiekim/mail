@@ -29,7 +29,7 @@ use crate::auth_rate_limit::{
 };
 use crate::domains::{domain_of_address, is_in_served_zone, parse_scoped_login, resolve_delivery_domain, DeliveryDomain};
 use crate::models::User;
-use crate::postgres::repositories::domains::{find_domain, get_domain_access, DomainRole};
+use crate::database::repositories::domains::{find_domain, get_domain_access, DomainRole};
 use crate::sso::app_password::{check_app_password, AppPasswordCheck, AppPasswordScope};
 use crate::sso::{get_sso, Sso};
 use crate::users::{get_user, UserQuery};

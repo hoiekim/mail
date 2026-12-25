@@ -6,8 +6,8 @@ use super::headers::to_search_header_data;
 use crate::domains::{own_address_domains, AddressOnDomains};
 use crate::js;
 use crate::models::SignedUser;
-use crate::postgres::repositories::mails::http::search_mails;
-use crate::postgres::DbResult;
+use crate::database::repositories::mails::http::search_mails;
+use crate::database::DbResult;
 
 /// The user's mail matching `value`, best match first. A blank value finds
 /// nothing. Spam is included and labelled; drafts and expunged mail are not.

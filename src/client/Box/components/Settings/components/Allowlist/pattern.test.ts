@@ -55,7 +55,7 @@ describe("allowlist pattern byte ceiling", () => {
 
   const serverMaxBytes = async () => {
     const source = await Bun.file(
-      path.join(process.cwd(), "src/server/src/postgres/repositories/spam_allowlists.rs")
+      path.join(process.cwd(), "src/server/src/database/repositories/spam_allowlists.rs")
     ).text();
     const match = source.match(/^pub const ALLOWLIST_PATTERN_MAX_BYTES: usize = (\d+);$/m);
     return match ? Number(match[1]) : undefined;

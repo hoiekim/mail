@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::auth_client::{is_ip, AuthError, Introspection};
 use crate::models::SignedUser;
-use crate::postgres::repositories::users::{find_user_by_auth_sub, UserModel};
+use crate::database::repositories::users::{find_user_by_auth_sub, UserModel};
 use crate::sso::Sso;
 use crate::{js, logger};
 

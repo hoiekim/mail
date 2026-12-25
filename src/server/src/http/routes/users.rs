@@ -13,7 +13,7 @@ use crate::http::rate_limit::{
 use crate::http::request::HttpRequest;
 use crate::http::respond::{json, Response};
 use crate::http::sso_hooks::{is_local_login_allowed, sign_out_of_provider, sso_mode};
-use crate::postgres::initialize::VERSION;
+use crate::database::initialize::VERSION;
 use crate::domains::others_can_read_address;
 use crate::users::{
     create_authentication_mail, create_token, get_user, is_valid_email, set_user_info, start_timer,

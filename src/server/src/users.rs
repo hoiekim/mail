@@ -12,13 +12,13 @@ use tokio::task::JoinHandle;
 use crate::domains::account_domain;
 use crate::imap::session_registry::evict_imap_sessions;
 use crate::models::{SignedUser, User};
-use crate::postgres::repositories::domains::assign_domain;
-use crate::postgres::repositories::sessions::delete_sessions_for_user;
-use crate::postgres::repositories::users::{
+use crate::database::repositories::domains::assign_domain;
+use crate::database::repositories::sessions::delete_sessions_for_user;
+use crate::database::repositories::users::{
     find_user_model_by_id, hard_delete_user, insert_pending_user, rotate_user_password, search_user,
     update_user_columns, UserFilter,
 };
-use crate::postgres::Param;
+use crate::database::Param;
 use crate::smtp::registry::evict_smtp_connections;
 use crate::util::is_routable_username;
 use crate::verify_password::hash_password;

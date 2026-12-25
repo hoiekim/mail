@@ -12,8 +12,8 @@ use tokio::runtime::Runtime;
 
 use super::password_input::{read_new_password, NewPassword};
 use super::{add_domain, create_user, disable_user, set_password, NewAccount, PostgresUserAdminStore};
-use crate::postgres::initialize::{initialize_database, initialize_domains};
-use crate::postgres::pool;
+use crate::database::initialize::{initialize_database, initialize_domains};
+use crate::database::pool;
 
 /// The commands, one usage line each.
 pub const COMMANDS: &str = "  mail-server user create <username> [--email <address>] [--domain <name>]...

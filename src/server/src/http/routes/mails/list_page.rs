@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 use crate::http::request::{Query, QueryValue};
 use crate::js;
-use crate::postgres::repositories::mails::http::ListCursor;
+use crate::database::repositories::mails::http::ListCursor;
 use crate::util::is_uuid;
 
 /// Largest page one request may ask for: the size the unpaged list returns.

@@ -16,7 +16,7 @@ use crate::alarm::Alarm;
 use crate::http::rate_limit::{get_client_ip, mailgun_events_limiter};
 use crate::http::request::HttpRequest;
 use crate::js::{NonFinite, PathKey};
-use crate::postgres::repositories::mailgun_events::{insert_mailgun_event, MailgunEvent};
+use crate::database::repositories::mailgun_events::{insert_mailgun_event, MailgunEvent};
 use crate::{env, js, logger};
 
 const REPLAY_WINDOW_MS: f64 = 15.0 * 60.0 * 1000.0;

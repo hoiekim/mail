@@ -1,8 +1,8 @@
 //! Read, saved and delete operations on one mail.
 //! Authorization is enforced at the repository layer via `user_id`.
 
-use crate::postgres::repositories::mails;
-use crate::postgres::DbResult;
+use crate::database::repositories::mails;
+use crate::database::DbResult;
 
 pub async fn mark_read(user_id: &str, mail_id: &str) -> DbResult<bool> {
     mails::mark_mail_read(user_id, mail_id).await

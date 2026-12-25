@@ -145,7 +145,7 @@ const REPLY_MARKERS = /^\s*((re|fwd?|aw|wg|sv|vs|antw|tr|rv)\s*(\[\d+\])?\s*[:ï¼
  * `mails.thread_subject_key` for a subject: the hex MD5 of the subject
  * without its reply and forward markers, its whitespace collapsed,
  * lower-cased. The server finds a header-less mail's thread by it
- * (`thread_subject_key` in `src/server/src/postgres/schema.rs`,
+ * (`thread_subject_key` in `src/server/src/database/schema.rs`,
  * `normalize_subject` in `src/server/src/mails/threading.rs`), and every
  * writer of `subject` writes it; Postgres computed it in an index.
  */

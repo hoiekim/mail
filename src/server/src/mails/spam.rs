@@ -1,7 +1,7 @@
 //! Spam marks on one mail.
 
-use crate::postgres::repositories::mails::{self, MarkMailSpamResult};
-use crate::postgres::DbResult;
+use crate::database::repositories::mails::{self, MarkMailSpamResult};
+use crate::database::DbResult;
 
 /// Marks or unmarks a mail as spam. `found` is false when the user holds no
 /// such mail; `changed` when the flag flipped.

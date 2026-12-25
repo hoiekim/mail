@@ -53,19 +53,19 @@ use mail_server::imap::util::{
     is_mapped_utility_folder, is_sent_box,
 };
 use mail_server::models::SignedUser;
-use mail_server::postgres::repositories::mailboxes::{
+use mail_server::database::repositories::mailboxes::{
     create_mailbox, delete_mailbox_by_name, rename_mailbox, set_mailbox_subscribed, CreateMailboxInput,
     CreateMailboxResult, DeleteMailboxResult, RenameMailboxResult,
 };
-use mail_server::postgres::repositories::mails::core::{save_mail, SaveMailInput, SavedMail};
-use mail_server::postgres::repositories::mails::counters::{
+use mail_server::database::repositories::mails::core::{save_mail, SaveMailInput, SavedMail};
+use mail_server::database::repositories::mails::counters::{
     get_account_uid_next, get_domain_uid_next, get_mailbox_uid_next, sync_mailbox_pivot,
 };
-use mail_server::postgres::repositories::mails::imap::{
+use mail_server::database::repositories::mails::imap::{
     pg_byte_chunks, pg_text_chunks, TextColumn, PG_TEXT_CHUNK_BYTES, PG_TEXT_CHUNK_CHARS,
 };
-use mail_server::postgres::schema::{self, INDEX_MAILS_USER_MESSAGE};
-use mail_server::postgres::{pool, DbError, Executor, Param};
+use mail_server::database::schema::{self, INDEX_MAILS_USER_MESSAGE};
+use mail_server::database::{pool, DbError, Executor, Param};
 
 const STEPS: &str = include_str!("golden/imapdb/scenario.steps.json");
 const EXPECTED: &str = include_str!("golden/imapdb/scenario.expected.json");
@@ -970,11 +970,11 @@ const MAIL_COLUMNS: [&str; 38] = [
     "reference_ids",
 ];
 
-async fn raw_rows(query: Query) -> Vec<mail_server::postgres::Row> {
+async fn raw_rows(query: Query) -> Vec<mail_server::database::Row> {
     let rows = hoie_database_client::Db::query(pool().raw().expect("pool"), query.clone())
         .await
         .unwrap_or_else(|error| panic!("{query:?}: {error}"));
-    mail_server::postgres::QueryResult::of(rows, false).rows
+    mail_server::database::QueryResult::of(rows, false).rows
 }
 
 /// A whole table read, in the order the record keeps.

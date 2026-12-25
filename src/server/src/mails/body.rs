@@ -3,7 +3,7 @@
 use serde_json::{Map, Value};
 
 use super::text_to_html::body_html;
-use crate::postgres::repositories::mails::get_mail_by_id;
+use crate::database::repositories::mails::get_mail_by_id;
 use crate::util::get_random_id;
 
 /// The body of the user's mail `mail_id`, in the client's key order:

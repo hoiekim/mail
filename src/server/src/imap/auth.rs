@@ -16,7 +16,7 @@ use crate::auth_rate_limit;
 use crate::domains::{default_domain, owned_domain_names, parse_scoped_login};
 use crate::logger;
 use crate::models::{SignedUser, User};
-use crate::postgres::repositories::domains::{get_domain_access, DomainAccess, DomainRole};
+use crate::database::repositories::domains::{get_domain_access, DomainAccess, DomainRole};
 use crate::sso::app_password::{check_app_password, AppPasswordCheck, AppPasswordScope};
 use crate::sso::{self, Sso};
 use crate::users::{get_user, UserQuery};

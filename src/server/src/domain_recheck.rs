@@ -16,7 +16,7 @@ use crate::domains::{
     verification_record, DnsLookupError, DnsResolver, VerificationCheck,
 };
 use crate::mails::mailgun_domains::{remove_released_domain, MailgunApi};
-use crate::postgres::repositories::domains::{
+use crate::database::repositories::domains::{
     claim_tokens_of_others, keep_record_token, list_verified_domains, record_check, release_lapsed_domain,
     VerifiedDomain, RECORD_MISSING_DAYS,
 };
