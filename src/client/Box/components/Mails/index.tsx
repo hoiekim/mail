@@ -104,7 +104,8 @@ import {
   allAccountsCount,
   bucketsForMail,
   evictAccountFromCategory,
-  updateAccountInBuckets
+  updateAccountInBuckets,
+  withoutUnreadMail
 } from "./accountsBucket";
 
 import {
@@ -942,13 +943,18 @@ const RenderedMails = ({
 
     accountsCache.set((oldData) => {
       if (!oldData) return oldData;
-      return updateAccountInBuckets(
-        oldData,
-        bucketsForMail(selectedCategory, mail, mailAccount),
-        mailAccount,
-        ({ unread_doc_count }) => ({
-          unread_doc_count: unread_doc_count ? unread_doc_count - 1 : 0
-        })
+      return withoutUnreadMail(
+        updateAccountInBuckets(
+          oldData,
+          bucketsForMail(selectedCategory, mail, mailAccount),
+          mailAccount,
+          ({ unread_doc_count }) => ({
+            unread_doc_count: unread_doc_count ? unread_doc_count - 1 : 0
+          })
+        ),
+        mail,
+        selectedCategory,
+        mailAccount
       );
     });
   };
@@ -1053,17 +1059,22 @@ const RenderedMails = ({
       if (!oldData) return oldData;
       return removed.reduce((oldData, mail) => {
         const mailAccount = resolveMailAccount(mail);
-        return updateAccountInBuckets(
-          oldData,
-          bucketsForMail(selectedCategory, mail, mailAccount),
-          mailAccount,
-          ({ doc_count, unread_doc_count }) => ({
-            doc_count: doc_count - 1,
-            unread_doc_count:
-              !mail.read && unread_doc_count
-                ? unread_doc_count - 1
-                : unread_doc_count
-          })
+        return withoutUnreadMail(
+          updateAccountInBuckets(
+            oldData,
+            bucketsForMail(selectedCategory, mail, mailAccount),
+            mailAccount,
+            ({ doc_count, unread_doc_count }) => ({
+              doc_count: doc_count - 1,
+              unread_doc_count:
+                !mail.read && unread_doc_count
+                  ? unread_doc_count - 1
+                  : unread_doc_count
+            })
+          ),
+          mail,
+          selectedCategory,
+          mailAccount
         );
       }, oldData);
     });
@@ -1246,8 +1257,9 @@ const RenderedMails = ({
     // Search shows the loaded result count; every folder shows the selected
     // account's count from the accounts buckets (null until they load, in
     // which case the header is the category name alone). The unified view
-    // sums the folder's count across every account instead; the title above
-    // already names the view, so the label names the folder.
+    // reads `allAccountsCount` instead (`unread_mail_count` for All, summed
+    // across own accounts for the other folders); the title above already
+    // names the view, so the label names the folder.
     const viewName = selectedCategory;
     const accountCount =
       selectedCategory === Category.Search
