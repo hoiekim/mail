@@ -17,9 +17,9 @@ pub struct MailReader {
 }
 
 /// The reader for an account (an address): its owner's rows, filtered to the
-/// domain, for a domain the user views; otherwise the user's own rows, which
-/// hold whatever mail they have for the address. `None` for an account with
-/// no domain. The role is read in the same request, so a revoked one stops
+/// domain, for a domain the user views; the user's own rows for a domain they
+/// own, or one they used to own and whose mail stayed with them. `None`
+/// otherwise. The role is read in the same request, so a revoked one stops
 /// the next read.
 pub async fn resolve_mail_reader(user: &SignedUser, account: &str) -> DbResult<Option<MailReader>> {
     let domain = domain_of_address(account);
@@ -35,9 +35,15 @@ pub async fn resolve_mail_reader(user: &SignedUser, account: &str) -> DbResult<O
             }));
         }
     }
+    let readers = AddressOnDomains::new(&own_address_domains(&user.id).await?);
+    // Every copy of a message stores the whole envelope, so matching an address
+    // on someone else's domain would reveal who else received it.
+    if !readers.matches(account) {
+        return Ok(None);
+    }
     Ok(Some(MailReader {
         store_id: user.id.clone(),
         domains: None,
-        readers: AddressOnDomains::new(&own_address_domains(&user.id).await?),
+        readers,
     }))
 }
