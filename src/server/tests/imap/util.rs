@@ -167,6 +167,14 @@ fn account_to_box_extracts_the_local_part() {
 }
 
 #[test]
+fn inbox_accounts_prefix_stays_in_step_with_account_to_box() {
+    use mail_server::postgres::repositories::mails::views::INBOX_ACCOUNTS_PREFIX;
+
+    assert_eq!(INBOX_ACCOUNTS_PREFIX, format!("{ACCOUNTS_FOLDER}/"));
+    assert!(account_to_box("user@example.com").starts_with(INBOX_ACCOUNTS_PREFIX));
+}
+
+#[test]
 fn box_to_account_converts_each_kind_of_mailbox() {
     assert!(box_to_account("admin", "INBOX/accounts/support").starts_with("support@"));
     assert!(box_to_account("testuser", "Sent Messages/accounts/support").starts_with("support@"));
