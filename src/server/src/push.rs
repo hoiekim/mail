@@ -160,6 +160,8 @@ mod web_push {
     const TTL_SECONDS: u32 = 2_419_200;
     const VAPID_EXPIRATION_SECONDS: i64 = 12 * 60 * 60;
     const RECORD_SIZE: u32 = 4096;
+    /// How long a push notification request may take before timing out.
+    pub const PUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
     /// The client pushes go out on. A redirect from the push service is its
     /// answer, not followed: the endpoint is a URL a user chose, checked only
@@ -169,6 +171,7 @@ mod web_push {
         CLIENT.get_or_init(|| {
             reqwest::Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(10))
+                .timeout(PUSH_TIMEOUT)
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .expect("the push HTTP client builds")
@@ -279,11 +282,23 @@ mod web_push {
         payload: &str,
         vapid: (&str, &str, &str),
     ) -> Result<(), PushError> {
+        send_with_client(push_client(), endpoint, p256dh, auth, payload, vapid).await
+    }
+
+    /// Posts the encrypted `payload` to the subscription's endpoint using `client`.
+    pub async fn send_with_client(
+        client: &reqwest::Client,
+        endpoint: &str,
+        p256dh: &str,
+        auth: &str,
+        payload: &str,
+        vapid: (&str, &str, &str),
+    ) -> Result<(), PushError> {
         let url = url::Url::parse(endpoint).map_err(|_| other("You must pass in a subscription with at least an endpoint."))?;
         let body = encrypt(p256dh, auth, payload.as_bytes())?;
         let (subject, public_key, private_key) = vapid;
         let authorization = vapid_authorization(&url, subject, public_key, private_key)?;
-        let response = push_client()
+        let response = client
             .post(url)
             .header("TTL", TTL_SECONDS)
             .header("Content-Type", "application/octet-stream")
@@ -293,7 +308,13 @@ mod web_push {
             .body(body)
             .send()
             .await
-            .map_err(|error| other(error.to_string()))?;
+            .map_err(|error| {
+                if error.is_timeout() {
+                    other("request timed out")
+                } else {
+                    other(error.to_string())
+                }
+            })?;
         let status = response.status().as_u16();
         if (200..300).contains(&status) {
             Ok(())
@@ -381,6 +402,46 @@ mod web_push {
                 serde_json::from_slice(&decode_base64url(unsigned.split('.').nth(1).unwrap()).unwrap()).unwrap();
             assert_eq!(claims["aud"], "https://push.example.com");
             assert_eq!(claims["sub"], "mailto:admin@mail.test");
+        }
+
+        #[tokio::test]
+        async fn hanging_endpoint_times_out() {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+
+            tokio::spawn(async move {
+                if let Ok((mut socket, _)) = listener.accept().await {
+                    use tokio::io::AsyncReadExt;
+                    let mut buf = [0u8; 1024];
+                    let _ = socket.read(&mut buf).await;
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                }
+            });
+
+            let client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_millis(50))
+                .build()
+                .unwrap();
+
+            let secret = SecretKey::random(&mut rand::rngs::OsRng);
+            let public_key = b64(secret.public_key().to_encoded_point(false).as_bytes());
+            let private_key = b64(&secret.to_bytes());
+            let auth_secret: [u8; 16] = rand::random();
+
+            let endpoint = format!("http://{addr}/send");
+            let err = send_with_client(
+                &client,
+                &endpoint,
+                &public_key,
+                &b64(&auth_secret),
+                "{}",
+                ("mailto:test@example.com", &public_key, &private_key),
+            )
+            .await
+            .unwrap_err();
+
+            assert!(matches!(err, PushError::Other(_)));
+            assert_eq!(err.to_string(), "request timed out");
         }
     }
 }
