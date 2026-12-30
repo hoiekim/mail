@@ -8,13 +8,14 @@
 //! session code, which owns the readers. Where a function needs a fact about
 //! an attachment file, the caller passes a closure that supplies it.
 
-use base64::Engine;
 use serde_json::json;
 
 use super::types::{
     json_string, BodySection, FetchDataItem, FetchMailInput, MailAttachment, PartialRange,
 };
-use super::util::{attachment_part_header_fields, boundary_token, format_headers, js_trim};
+use super::util::{
+    attachment_part_header_fields, boundary_token, encode_bytes, encode_text, format_headers, js_trim,
+};
 use crate::logger;
 
 /// Applies a partial fetch range to content: octets `[start, start + length)`
@@ -435,10 +436,7 @@ pub fn literal_chunks(value: &str) -> impl Iterator<Item = &[u8]> {
 /// `source` base64-encoded in slices of `SLICE_RAW_BYTES` raw bytes. The
 /// slices concatenate to the base64 of the whole.
 pub fn base64_chunks(source: &str) -> impl Iterator<Item = String> + '_ {
-    source
-        .as_bytes()
-        .chunks(SLICE_RAW_BYTES)
-        .map(|slice| base64::engine::general_purpose::STANDARD.encode(slice))
+    source.as_bytes().chunks(SLICE_RAW_BYTES).map(encode_bytes)
 }
 
 /// Base64 of a byte stream that arrives in chunks of any size.
@@ -464,12 +462,12 @@ impl Base64Encoder {
         bytes.extend_from_slice(chunk);
         let aligned = bytes.len() - bytes.len() % 3;
         self.carry = bytes.split_off(aligned);
-        base64::engine::general_purpose::STANDARD.encode(&bytes)
+        encode_bytes(&bytes)
     }
 
     /// The base64 of what is left, padded.
     pub fn finish(self) -> String {
-        base64::engine::general_purpose::STANDARD.encode(&self.carry)
+        encode_bytes(&self.carry)
     }
 }
 
@@ -613,8 +611,7 @@ pub fn sum_segment_list_bytes(segments: &[MessageSegment]) -> u64 {
 /// newlines, which decoders ignore, so the literal length always holds.
 pub fn attachment_base64(raw_size: u64, file: Option<&[u8]>) -> String {
     let advertised = base64_byte_len(raw_size) as usize;
-    let mut encoded = base64::engine::general_purpose::STANDARD
-        .encode(file.unwrap_or(MISSING_ATTACHMENT_NOTICE.as_bytes()));
+    let mut encoded = encode_bytes(file.unwrap_or(MISSING_ATTACHMENT_NOTICE.as_bytes()));
     if encoded.len() > advertised {
         encoded.truncate(advertised);
     } else {
@@ -649,7 +646,7 @@ pub fn build_full_message(
         match segment {
             MessageSegment::Literal { value, .. } => message.push_str(&value),
             MessageSegment::Base64 { source, .. } => {
-                message.push_str(&base64::engine::general_purpose::STANDARD.encode(source.as_bytes()));
+                message.push_str(&encode_text(&source));
             }
             MessageSegment::LazyText { .. } => return Err(BuildMessageError::LazyText),
             MessageSegment::Attachment { data_id, raw_size, .. } => {
@@ -735,16 +732,14 @@ pub fn get_body_part(
     read_attachment: &dyn Fn(&str) -> Option<Vec<u8>>,
 ) -> Option<String> {
     let loaded = |body: &Option<String>| body.as_deref().is_some_and(|text| !js_trim(text).is_empty());
-    let encode = |body: &Option<String>| {
-        base64::engine::general_purpose::STANDARD.encode(body.as_deref().unwrap_or("").as_bytes())
-    };
+    let encode = |body: &Option<String>| encode_text(body.as_deref().unwrap_or(""));
     let list = attachments(mail);
     match resolve_part(loaded(&mail.text), loaded(&mail.html), list.len(), part_num)? {
         ResolvedPart::Text => Some(encode(&mail.text)),
         ResolvedPart::Html => Some(encode(&mail.html)),
         ResolvedPart::Attachment(index) => {
             let data_id = list[index].content.as_ref().map(|content| content.data.as_str()).unwrap_or("");
-            read_attachment(data_id).map(|data| base64::engine::general_purpose::STANDARD.encode(data))
+            read_attachment(data_id).map(|data| encode_bytes(&data))
         }
     }
 }

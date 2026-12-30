@@ -15,7 +15,6 @@
 use std::io::SeekFrom;
 
 use anyhow::Result;
-use base64::Engine;
 use bytes::Bytes;
 use futures_util::StreamExt;
 use serde_json::json;
@@ -29,6 +28,7 @@ use super::session_format::{
     MessageSegment, StreamWindow, MISSING_ATTACHMENT_NOTICE, SLICE_RAW_BYTES,
 };
 use super::stream_mutex::acquire_stream_mutex;
+use super::util::{encode_bytes, encode_text};
 use crate::logger;
 use crate::mails::util::get_attachment_file_path;
 use crate::database::repositories::mails::imap::{
@@ -216,7 +216,7 @@ async fn emit_segment_window(session: &ImapSession, segment: &MessageSegment, sk
 /// `source` base64-encoded, in slices of `SLICE_RAW_BYTES` raw bytes.
 async fn emit_base64(sink: &mut Sink<'_>, source: &str) {
     for slice in source.as_bytes().chunks(SLICE_RAW_BYTES) {
-        let encoded = base64::engine::general_purpose::STANDARD.encode(slice);
+        let encoded = encode_bytes(slice);
         if !sink.push(encoded.as_bytes()).await {
             return;
         }
@@ -280,7 +280,7 @@ async fn emit_attachment(sink: &mut Sink<'_>, data_id: &str, raw_size: u64, file
             if read == 0 {
                 break;
             }
-            let encoded = base64::engine::general_purpose::STANDARD.encode(&scratch[..read]);
+            let encoded = encode_bytes(&scratch[..read]);
             emit!(encoded.as_bytes());
             if emitted >= advertised || stopped {
                 break;
@@ -295,7 +295,7 @@ async fn emit_attachment(sink: &mut Sink<'_>, data_id: &str, raw_size: u64, file
             "Attachment unreadable while streaming BODY[]",
             json!({ "component": "imap", "filename": filename, "err": error.to_string() }),
         );
-        let notice = base64::engine::general_purpose::STANDARD.encode(MISSING_ATTACHMENT_NOTICE);
+        let notice = encode_text(MISSING_ATTACHMENT_NOTICE);
         let from_start = emitted == start_base64;
         let notice = if from_start { notice.get(start_base64 as usize..).unwrap_or_default() } else { notice.as_str() };
         emit!(notice.as_bytes());

@@ -873,9 +873,14 @@ pub fn derive_copy_message_id(source_message_id: Option<&str>, dest_mailbox: &st
     format!("{}.copy@server", &hex::encode(digest)[..16])
 }
 
+/// Base64 of raw bytes, unfolded.
+pub fn encode_bytes(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
 /// Base64 of the UTF-8 bytes, unfolded.
 pub fn encode_text(text: &str) -> String {
-    base64::engine::general_purpose::STANDARD.encode(text.as_bytes())
+    encode_bytes(text.as_bytes())
 }
 
 /// Replaces each run of the characters in `breaks` with one space.
