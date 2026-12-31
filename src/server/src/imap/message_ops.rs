@@ -608,7 +608,7 @@ async fn store_flags(
     for (uid_start, uid_end) in uid_ranges(session, &request.sequence_set, is_uid_store) {
         let result = store
             .set_flags(selected_mailbox, uid_start, uid_end, &request.flags, true, operation, request.unchanged_since)
-            .await;
+            .await?;
         succeeded.extend(result.updated.iter().map(|mail| mail.uid));
         for uid in result.failed {
             if !failed_uids.contains(&uid) {

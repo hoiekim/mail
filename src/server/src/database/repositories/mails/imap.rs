@@ -9,8 +9,8 @@
 //! stores in `mail_mailbox_uid.mailbox`.
 //!
 //! Most of these absorb a database fault: they log it and answer as if the
-//! mailbox were empty. `expunge_mails_by_uid` and the chunk readers report
-//! theirs.
+//! mailbox were empty. `set_mail_flags`, `expunge_mails_by_uid` and the chunk
+//! readers report theirs.
 //!
 //! ```ignore
 //! let mails = get_mails_by_range(user_id, None, false, 1.0, 50.0, true, &["mail_id", "read"], None, None).await;
@@ -581,77 +581,71 @@ pub fn set_mail_flags<S: AsRef<str>>(
     operation: StoreOperationType,
     unchanged_since: Option<f64>,
     domains: Option<&[String]>,
-) -> BoxFuture<'static, SetMailFlagsResult> {
+) -> BoxFuture<'static, DbResult<SetMailFlagsResult>> {
     let set_clause = build_flag_set_clause(operation, flags);
     let (user_id, mailbox) = (user_id.to_string(), mailbox.map(str::to_string));
     let domains: Option<Vec<String>> = domains.map(<[String]>::to_vec);
 
     async move {
-        let store = async {
-            let queries = || {
-                let mailbox = mailbox.as_deref();
-                let window = Window::of(start, end, use_uid)?;
-                let window = if mapped_box(mailbox).is_none() { window.on_domain_uids()? } else { window };
-                let (start, end) = store_ends(window);
-                let domains = domains.as_deref();
-                Ok::<_, DbError>(build_set_mail_flags_queries(&user_id, mailbox, sent, start, end, use_uid, &set_clause, domains))
-            };
-
-            if set_clause.is_empty() {
-                let result = run(queries()?.select).await?;
-                let rows: Vec<UpdatedMailFlags> = result.rows.iter().map(to_updated_mail_flags).collect();
-                let Some(ceiling) = unchanged_since else {
-                    return Ok(SetMailFlagsResult { updated: rows, failed: Vec::new() });
-                };
-                // A no-op still has to answer the UNCHANGEDSINCE question: a
-                // row the client believes is older than it is belongs in
-                // MODIFIED, not among the applied.
-                let failed = rows.iter().filter(|row| row.modseq as f64 > ceiling).map(|row| row.uid).collect();
-                let updated = rows.into_iter().filter(|row| row.modseq as f64 <= ceiling).collect();
-                return Ok(SetMailFlagsResult { updated, failed });
-            }
-
-            let modseq = get_next_modseq(&user_id).await?;
-            let queries = queries()?;
-
-            if unchanged_since.is_none() {
-                if let Some(update) = queries.update(modseq) {
-                    let result = run(update).await?;
-                    return Ok(SetMailFlagsResult {
-                        updated: result.rows.iter().map(to_updated_mail_flags).collect(),
-                        failed: Vec::new(),
-                    });
-                }
-            }
-
-            // MODIFIED names what the range matched and the guarded UPDATE
-            // left alone, so the matched rows are read first.
-            let matched = run(queries.matched_uid.clone()).await?;
-            let ceiling = unchanged_since.map(whole_number).transpose()?;
-            if matched.rows.is_empty() {
-                return Ok(SetMailFlagsResult::default());
-            }
-            let mail_ids: Vec<String> = matched.rows.iter().map(|row| text(row, MAIL_ID)).collect();
-            let result = run(queries.update_matched(&mail_ids, modseq, ceiling)).await?;
-            let updated: Vec<UpdatedMailFlags> = result.rows.iter().map(to_updated_mail_flags).collect();
-            if ceiling.is_none() {
-                // A row that left the box in between is not the guard's to
-                // report.
-                return Ok(SetMailFlagsResult { updated, failed: Vec::new() });
-            }
-            let updated_uids: HashSet<i64> = updated.iter().map(|row| row.uid).collect();
-            let failed = matched
-                .rows
-                .iter()
-                .map(|row| integer(row, "uid").unwrap_or(0))
-                .filter(|uid| !updated_uids.contains(uid))
-                .collect();
-            Ok::<_, DbError>(SetMailFlagsResult { updated, failed })
+        let queries = || {
+            let mailbox = mailbox.as_deref();
+            let window = Window::of(start, end, use_uid)?;
+            let window = if mapped_box(mailbox).is_none() { window.on_domain_uids()? } else { window };
+            let (start, end) = store_ends(window);
+            let domains = domains.as_deref();
+            Ok::<_, DbError>(build_set_mail_flags_queries(&user_id, mailbox, sent, start, end, use_uid, &set_clause, domains))
         };
-        store.await.unwrap_or_else(|error| {
-            logger::error_with("Failed to set mail flags", json!({}), &error);
-            SetMailFlagsResult::default()
-        })
+
+        if set_clause.is_empty() {
+            let result = run(queries()?.select).await?;
+            let rows: Vec<UpdatedMailFlags> = result.rows.iter().map(to_updated_mail_flags).collect();
+            let Some(ceiling) = unchanged_since else {
+                return Ok(SetMailFlagsResult { updated: rows, failed: Vec::new() });
+            };
+            // A no-op still has to answer the UNCHANGEDSINCE question: a
+            // row the client believes is older than it is belongs in
+            // MODIFIED, not among the applied.
+            let failed = rows.iter().filter(|row| row.modseq as f64 > ceiling).map(|row| row.uid).collect();
+            let updated = rows.into_iter().filter(|row| row.modseq as f64 <= ceiling).collect();
+            return Ok(SetMailFlagsResult { updated, failed });
+        }
+
+        let modseq = get_next_modseq(&user_id).await?;
+        let queries = queries()?;
+
+        if unchanged_since.is_none() {
+            if let Some(update) = queries.update(modseq) {
+                let result = run(update).await?;
+                return Ok(SetMailFlagsResult {
+                    updated: result.rows.iter().map(to_updated_mail_flags).collect(),
+                    failed: Vec::new(),
+                });
+            }
+        }
+
+        // MODIFIED names what the range matched and the guarded UPDATE
+        // left alone, so the matched rows are read first.
+        let matched = run(queries.matched_uid.clone()).await?;
+        let ceiling = unchanged_since.map(whole_number).transpose()?;
+        if matched.rows.is_empty() {
+            return Ok(SetMailFlagsResult::default());
+        }
+        let mail_ids: Vec<String> = matched.rows.iter().map(|row| text(row, MAIL_ID)).collect();
+        let result = run(queries.update_matched(&mail_ids, modseq, ceiling)).await?;
+        let updated: Vec<UpdatedMailFlags> = result.rows.iter().map(to_updated_mail_flags).collect();
+        if ceiling.is_none() {
+            // A row that left the box in between is not the guard's to
+            // report.
+            return Ok(SetMailFlagsResult { updated, failed: Vec::new() });
+        }
+        let updated_uids: HashSet<i64> = updated.iter().map(|row| row.uid).collect();
+        let failed = matched
+            .rows
+            .iter()
+            .map(|row| integer(row, "uid").unwrap_or(0))
+            .filter(|uid| !updated_uids.contains(uid))
+            .collect();
+        Ok(SetMailFlagsResult { updated, failed })
     }
     .boxed()
 }
@@ -1130,6 +1124,7 @@ mod tests {
             set_mail_flags::<&str>(USER, None, false, 1.0, 9.0, &["Foo"], true, StoreOperationType::Add, None, None),
         )
         .await;
+        let result = result.unwrap();
         assert_eq!(trace.len(), 1);
         assert!(is(&trace[0], build_set_mail_flags_queries(USER, None, false, 1, 9, true, &[], None).select));
         assert_eq!(
@@ -1155,6 +1150,7 @@ mod tests {
             set_mail_flags::<&str>(USER, Some("Archive"), false, 1.0, 9.0, &[], true, StoreOperationType::Remove, Some(8.0), None),
         )
         .await;
+        let result = result.unwrap();
         assert_eq!(trace.len(), 1);
         assert_eq!(result.updated.iter().map(|row| row.uid).collect::<Vec<_>>(), vec![4, 5]);
         assert_eq!(result.failed, vec![6]);
@@ -1167,6 +1163,7 @@ mod tests {
             set_mail_flags(USER, None, false, 3.0, 9.0, &["\\Seen"], true, StoreOperationType::Add, None, None),
         )
         .await;
+        let result = result.unwrap();
         assert_eq!(trace.len(), 2);
         assert!(is(&trace[0], build_modseq_query(USER)));
         let queries = build_set_mail_flags_queries(USER, None, false, 3, 9, true, &[("read", true)], None);
@@ -1186,6 +1183,7 @@ mod tests {
             set_mail_flags(USER, Some("Archive"), false, 1.0, 2.0, &["\\Seen"], false, StoreOperationType::Add, None, None),
         )
         .await;
+        let result = result.unwrap();
         assert_eq!(trace.len(), 3);
         let queries = build_set_mail_flags_queries(USER, Some("Archive"), false, 1, 2, false, &[("read", true)], None);
         assert!(is(&trace[1], queries.matched_uid.clone()));
@@ -1217,6 +1215,7 @@ mod tests {
             ),
         )
         .await;
+        let result = result.unwrap();
         assert_eq!(trace.len(), 3);
         let queries = build_set_mail_flags_queries(USER, Some("Archive"), false, 4, 6, true, &[("deleted", true)], None);
         assert!(is(&trace[1], queries.matched_uid.clone()));
@@ -1232,6 +1231,7 @@ mod tests {
             set_mail_flags(USER, None, true, 2.0, 2.0, &["\\Seen"], false, StoreOperationType::Add, Some(3.0), None),
         )
         .await;
+        let result = result.unwrap();
         let queries = build_set_mail_flags_queries(USER, None, true, 2, 2, false, &[("read", true)], None);
         assert!(is(&trace[1], queries.matched_uid.clone()));
         assert!(is(&trace[2], queries.update_matched(&[MAIL], 20, Some(3))));
@@ -1246,7 +1246,7 @@ mod tests {
         )
         .await;
         assert_eq!(trace.len(), 2);
-        assert_eq!(result, SetMailFlagsResult::default());
+        assert_eq!(result.unwrap(), SetMailFlagsResult::default());
     }
 
     #[tokio::test]
@@ -1269,7 +1269,7 @@ mod tests {
             .await;
             // The mod-sequence is reserved before the numbers are refused.
             assert_eq!(trace.len(), 1);
-            assert_eq!(result, SetMailFlagsResult::default());
+            assert!(result.is_err());
         }
         // A domain box's UIDs were an INTEGER column, and a UID range past it
         // is refused the same way; a mapped box's were a BIGINT, and take it.
@@ -1279,13 +1279,15 @@ mod tests {
             set_mail_flags(USER, None, false, 1.0, star, &["\\Seen"], true, StoreOperationType::Add, None, None),
         )
         .await;
-        assert_eq!((trace.len(), result), (1, SetMailFlagsResult::default()));
-        let (_, trace) = with_script(
+        assert_eq!(trace.len(), 1);
+        assert!(result.is_err());
+        let (result, trace) = with_script(
             vec![rows(json!([{ "next_uid": 3 }])), rows(json!([]))],
             set_mail_flags(USER, Some("Archive"), false, 1.0, star, &["\\Seen"], true, StoreOperationType::Add, None, None),
         )
         .await;
         assert_eq!(trace.len(), 2);
+        assert_eq!(result.unwrap(), SetMailFlagsResult::default());
         // A no-op reserves nothing, and asks nothing either.
         let (result, trace) = with_script(
             vec![],
@@ -1293,7 +1295,7 @@ mod tests {
         )
         .await;
         assert!(trace.is_empty());
-        assert_eq!(result, SetMailFlagsResult::default());
+        assert!(result.is_err());
         // An UNCHANGEDSINCE that is not a whole number fails the guarded
         // UPDATE, after the matched rows are read.
         let (result, trace) = with_script(
@@ -1302,23 +1304,23 @@ mod tests {
         )
         .await;
         assert_eq!(trace.len(), 2);
-        assert_eq!(result, SetMailFlagsResult::default());
+        assert!(result.is_err());
     }
 
     #[tokio::test]
-    async fn a_failed_store_reads_as_one_that_addressed_nothing() {
+    async fn a_failed_store_returns_the_database_error() {
         let (result, _) = with_script(
             vec![fault("57014")],
             set_mail_flags(USER, None, false, 1.0, 2.0, &["\\Seen"], true, StoreOperationType::Flags, None, None),
         )
         .await;
-        assert_eq!(result, SetMailFlagsResult::default());
+        assert!(result.is_err());
         let (result, _) = with_script(
             vec![rows(json!([{ "next_uid": 3 }])), rows(json!([matched_row(MAIL, 4)])), fault("57014")],
             set_mail_flags(USER, Some("Archive"), false, 1.0, 2.0, &["\\Seen"], true, StoreOperationType::Flags, None, None),
         )
         .await;
-        assert_eq!(result, SetMailFlagsResult::default());
+        assert!(result.is_err());
     }
 
     #[test]
@@ -2058,7 +2060,7 @@ mod tests {
             write_mailbox_uid(&user, "Archive", &ids[1], 8).await.unwrap();
             let store = |mailbox, start, end, use_uid, named: &'static [&'static str], operation, ceiling| {
                 let user = user.clone();
-                async move { set_mail_flags(&user, mailbox, false, start, end, named, use_uid, operation, ceiling, None).await }
+                async move { set_mail_flags(&user, mailbox, false, start, end, named, use_uid, operation, ceiling, None).await.expect("set_mail_flags") }
             };
             use StoreOperationType::{Add, Flags, Remove};
 

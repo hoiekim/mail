@@ -476,6 +476,10 @@ async fn message_commands() {
     assert_eq!(client.exchange("STORE 1 -FLAGS (\\Flagged)").await, ["* 1 FETCH (FLAGS (\\Seen))\r\n", "OK STORE completed\r\n"]);
     assert_eq!(client.exchange("STORE 1 +FLAGS.SILENT (\\Answered)").await, ["OK STORE completed\r\n"]);
 
+    // A database fault during STORE reports NO rather than a false OK.
+    let failed = with_tables_gone(&["mails"], client.exchange("STORE 1 +FLAGS (\\Flagged)")).await;
+    assert_eq!(failed, ["NO STORE failed\r\n"]);
+
     // CONDSTORE: a message changed since the client's mod-sequence is not
     // touched and is named in [MODIFIED].
     let modseq_line = client.run("FETCH 2 (MODSEQ)").await;

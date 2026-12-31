@@ -518,7 +518,7 @@ async fn run_repository(name: &str, args: &Value) -> Value {
             let operation = opt_text(args, "operation").map_or(StoreOperationType::Flags, |operation| {
                 StoreOperationType::parse(operation).expect("a STORE operation")
             });
-            let result = repository::set_mail_flags(
+            match repository::set_mail_flags(
                 USER,
                 mailbox,
                 sent(),
@@ -530,8 +530,11 @@ async fn run_repository(name: &str, args: &Value) -> Value {
                 opt_number(args, "unchangedSince"),
                 None,
             )
-            .await;
-            returned(json!({ "updated": flag_rows(&result.updated), "failed": result.failed }))
+            .await
+            {
+                Ok(result) => returned(json!({ "updated": flag_rows(&result.updated), "failed": result.failed })),
+                Err(error) => threw(&error),
+            }
         }
         "searchMailsByUid" => {
             let criteria: Vec<SimplifiedCriterion> = list(args, "criteria").iter().map(criterion_of).collect();
@@ -673,7 +676,7 @@ async fn run_store(name: &str, args: &Value) -> Value {
             let operation = opt_text(args, "operation").map_or(StoreOperationType::Flags, |operation| {
                 StoreOperationType::parse(operation).expect("a STORE operation")
             });
-            let result = store
+            match store
                 .set_flags(
                     mailbox(),
                     number(&args["start"]),
@@ -683,8 +686,11 @@ async fn run_store(name: &str, args: &Value) -> Value {
                     operation,
                     opt_number(args, "unchangedSince"),
                 )
-                .await;
-            returned(json!({ "updated": flag_rows(&result.updated), "failed": result.failed }))
+                .await
+            {
+                Ok(result) => returned(json!({ "updated": flag_rows(&result.updated), "failed": result.failed })),
+                Err(error) => threw(&error),
+            }
         }
         "search" => returned(json!(store.search(mailbox(), &search_criteria(text(args, "line"))).await)),
         other => panic!("no Rust store method for {other}"),

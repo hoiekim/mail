@@ -15,8 +15,9 @@
 //! ```
 //!
 //! Some reads answer a database fault with a fallback (an empty list,
-//! `INBOX` alone); `mailbox_exists`, `get_uid_next` and `expunge_uids` report
-//! theirs, because their callers must not mistake a fault for an answer.
+//! `INBOX` alone); `mailbox_exists`, `get_uid_next`, `set_flags` and
+//! `expunge_uids` report theirs, because their callers must not mistake a
+//! fault for an answer.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -792,8 +793,8 @@ impl Store {
     }
 
     /// Applies a STORE to the messages `start..=end` of a mailbox; see
-    /// `set_mail_flags`. A database fault reads as a STORE that addressed no
-    /// message.
+    /// `set_mail_flags`. Reports a database fault so the caller distinguishes
+    /// an error from an empty range.
     #[allow(clippy::too_many_arguments)]
     pub fn set_flags<S: AsRef<str>>(
         &self,
@@ -804,7 +805,7 @@ impl Store {
         use_uid: bool,
         operation: StoreOperationType,
         unchanged_since: Option<f64>,
-    ) -> BoxFuture<'static, SetMailFlagsResult> {
+    ) -> BoxFuture<'static, DbResult<SetMailFlagsResult>> {
         let (mailbox_arg, is_sent) = resolve_mapped_box(mailbox);
         set_mail_flags(
             &self.user.id,

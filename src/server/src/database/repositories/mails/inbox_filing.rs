@@ -229,7 +229,8 @@ mod tests {
                 None,
                 None,
             )
-            .await;
+            .await
+            .expect("set_mail_flags");
             assert_eq!(
                 flagged.updated.iter().map(|row| (row.uid, row.saved)).collect::<Vec<_>>(),
                 vec![(inbox_uid, true)]
@@ -267,7 +268,8 @@ mod tests {
                 None,
                 None,
             )
-            .await;
+            .await
+            .expect("set_mail_flags");
             assert_eq!(unseen.updated.iter().map(|row| row.uid).collect::<Vec<_>>(), vec![sent_uid]);
             assert_eq!(count_messages(&user, inbox, false, None).await, MessageCounts { total: 2, unread: 2 });
 
