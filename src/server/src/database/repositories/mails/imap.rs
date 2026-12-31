@@ -562,7 +562,8 @@ fn store_ends(window: Window) -> (i64, i64) {
 /// nothing: it answers with the rows' current flags. A database fault, a
 /// range or UNCHANGEDSINCE that is not a whole number, or a domain box's UID
 /// past the INTEGER range ([`domain_uid`](super::imap_query::domain_uid)),
-/// reads as a STORE that addressed no message; the numbers are checked after
+/// returns a database error so callers can report failure rather than
+/// mistaking a fault for an empty range; the numbers are checked after
 /// the reservation, as the statement that refused them ran after it.
 ///
 /// A domain view with no UNCHANGEDSINCE is one UPDATE. Otherwise the rows
