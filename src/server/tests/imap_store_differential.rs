@@ -758,7 +758,7 @@ impl Harness {
                         operation,
                         opt_number(args, "unchangedSince"),
                     )
-                    .await;
+                    .await?;
                 let updated = self.sorted_flag_rows(result.updated);
                 json!({ "updated": updated.iter().map(flag_row).collect::<Vec<_>>(), "failed": sorted(result.failed) })
             }
@@ -823,7 +823,7 @@ impl Harness {
                 for (start, end) in uid_ranges(&request.sequence_set, is_uid, &seq_to_uid) {
                     let result = store
                         .set_flags(mailbox, start, end, &request.flags, true, operation, request.unchanged_since)
-                        .await;
+                        .await?;
                     let updated = self.sorted_flag_rows(result.updated);
                     for row in &updated {
                         if touches_saved {
