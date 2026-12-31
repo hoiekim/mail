@@ -2107,8 +2107,8 @@ mod tests {
             // Nothing addressed, or numbers the database cannot take.
             assert_eq!(store(None, 50.0, 60.0, true, &["\\Seen"], Add, None).await, SetMailFlagsResult::default());
             assert_eq!(store(Some("Archive"), 50.0, 60.0, true, &["\\Seen"], Add, None).await, SetMailFlagsResult::default());
-            assert_eq!(store(None, 1.5, 3.0, true, &["\\Seen"], Add, None).await, SetMailFlagsResult::default());
-            assert_eq!(store(None, 0.0, 3.0, false, &["\\Seen"], Add, None).await, SetMailFlagsResult::default());
+            assert!(set_mail_flags(&user, None, false, 1.5, 3.0, &["\\Seen"], true, Add, None, None).await.is_err());
+            assert!(set_mail_flags(&user, None, false, 0.0, 3.0, &["\\Seen"], false, Add, None, None).await.is_err());
             assert!(!stored(&ids[1]).await.0);
         })
     }
