@@ -1362,7 +1362,7 @@ async fn dispatch(session: &Arc<ImapSession>, tag: &str, request: &ImapRequest) 
         }
         // RFC 5161 / RFC 4551 §3.7: CONDSTORE is the one extension that can
         // be enabled; what was activated is echoed back.
-        ImapRequest::Enable { capabilities } => session.enable(tag, capabilities),
+        ImapRequest::Enable { capabilities } => session.enable(tag, capabilities).await,
         // RFC 3691: like CLOSE but without expunging.
         ImapRequest::Unselect => session.close_mailbox(tag, true),
         // RFC 2087: quota is not supported.

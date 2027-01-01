@@ -366,22 +366,50 @@ impl ImapSession {
         self.write(&format!("{tag} OK CHECK completed\r\n"));
     }
 
-    /// RFC 5161 ENABLE with RFC 4551 §3.7: acknowledges the extensions that
-    /// can be turned on and echoes them in one `* ENABLED` line (empty when
-    /// none match). CONDSTORE is the only one.
-    pub fn enable(&self, tag: &str, capabilities: &[String]) {
-        let mut enabled: Vec<&str> = Vec::new();
-        {
+    /// RFC 7162 §3.1: if CONDSTORE is not yet enabled for the session, enables
+    /// it and, when a mailbox is currently selected, emits `* OK [HIGHESTMODSEQ <n>]`.
+    /// Returns whether CONDSTORE was newly enabled.
+    async fn enable_condstore(&self) -> bool {
+        let (just_enabled, selected) = {
             let mut state = self.state();
-            for capability in capabilities {
-                if capability.to_uppercase() == "CONDSTORE" && !state.condstore_enabled {
-                    state.condstore_enabled = true;
-                    enabled.push("CONDSTORE");
-                }
+            if !state.condstore_enabled {
+                state.condstore_enabled = true;
+                let selected = match (&state.store, &state.selected_mailbox) {
+                    (Some(store), Some(mailbox)) => Some((store.clone(), mailbox.clone())),
+                    _ => None,
+                };
+                (true, selected)
+            } else {
+                (false, None)
             }
+        };
+
+        if let Some((store, mailbox)) = selected {
+            let highest = store.get_highest_modseq(&mailbox).await;
+            self.write(&format!("* OK [HIGHESTMODSEQ {highest}] Highest mod-sequence\r\n"));
+        }
+
+        just_enabled
+    }
+
+    /// RFC 5161 ENABLE with RFC 4551 §3.7 and RFC 7162 §3.1: acknowledges the
+    /// extensions that can be turned on and echoes them in one `* ENABLED` line
+    /// (empty when none match). CONDSTORE is the only one. When CONDSTORE is newly
+    /// enabled on a session with a mailbox selected, emits HIGHESTMODSEQ for the
+    /// selected mailbox.
+    pub async fn enable(&self, tag: &str, capabilities: &[String]) {
+        let mut enabled: Vec<&str> = Vec::new();
+        let enable_condstore = capabilities.iter().any(|c| c.eq_ignore_ascii_case("CONDSTORE"))
+            && !self.state().condstore_enabled;
+        if enable_condstore {
+            enabled.push("CONDSTORE");
         }
         let suffix = if enabled.is_empty() { String::new() } else { format!(" {}", enabled.join(" ")) };
-        self.write(&format!("* ENABLED{suffix}\r\n{tag} OK ENABLE completed\r\n"));
+        self.write(&format!("* ENABLED{suffix}\r\n"));
+        if enable_condstore {
+            self.enable_condstore().await;
+        }
+        self.write(&format!("{tag} OK ENABLE completed\r\n"));
     }
 
     // -----------------------------------------------------------------------
@@ -637,14 +665,15 @@ impl ImapSession {
         let Some((store, selected_mailbox)) = self.require_selected(tag) else {
             return;
         };
-        // RFC 4551 §3.3.1: the CHANGEDSINCE modifier turns CONDSTORE on for
-        // the session; later FETCH and STORE responses carry MODSEQ, and so
+        // RFC 4551 §3.3.1 / RFC 7162 §3.1: the CHANGEDSINCE modifier turns
+        // CONDSTORE on for the session, emitting HIGHESTMODSEQ on the enabling
+        // transition; later FETCH and STORE responses carry MODSEQ, and so
         // does this one.
+        if fetch_request.changed_since.is_some() {
+            self.enable_condstore().await;
+        }
         let (condstore_enabled, is_read_only_user) = {
-            let mut state = self.state();
-            if fetch_request.changed_since.is_some() {
-                state.condstore_enabled = true;
-            }
+            let state = self.state();
             (state.condstore_enabled, state.is_read_only_user)
         };
         message_ops::fetch_messages_typed(
@@ -675,13 +704,14 @@ impl ImapSession {
             return;
         }
         // RFC 7162 §3.1.3: like CHANGEDSINCE on FETCH, an UNCHANGEDSINCE
-        // modifier turns CONDSTORE on, so a client that never sent ENABLE
+        // modifier turns CONDSTORE on for the session, emitting HIGHESTMODSEQ
+        // on the enabling transition, so a client that never sent ENABLE
         // CONDSTORE still gets MODSEQ from here on.
+        if store_request.unchanged_since.is_some() {
+            self.enable_condstore().await;
+        }
         let (condstore_enabled, mailbox_read_only) = {
-            let mut state = self.state();
-            if store_request.unchanged_since.is_some() {
-                state.condstore_enabled = true;
-            }
+            let state = self.state();
             (state.condstore_enabled, state.mailbox_read_only)
         };
         message_ops::store_flags_typed(

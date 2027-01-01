@@ -515,9 +515,78 @@ async fn message_commands() {
     assert_eq!(client.run("SEARCH ALL").await[0], "* SEARCH 1 2 3 4\r\n");
 }
 
+async fn condstore_highestmodseq() {
+    let mut client = Client::signed_in("condstore").await;
+    client.append("INBOX", "", &message("first")).await;
+
+    // 1. ENABLE CONDSTORE with no mailbox selected emits * ENABLED CONDSTORE
+    // and no HIGHESTMODSEQ untagged response.
+    assert_eq!(
+        client.exchange("ENABLE CONDSTORE").await,
+        ["* ENABLED CONDSTORE\r\n", "OK ENABLE completed\r\n"]
+    );
+    // Repeated ENABLE CONDSTORE on the same session emits empty ENABLED line
+    // and no HIGHESTMODSEQ.
+    assert_eq!(
+        client.exchange("ENABLE CONDSTORE").await,
+        ["* ENABLED\r\n", "OK ENABLE completed\r\n"]
+    );
+
+    // 2. Fresh session: selecting a mailbox before CONDSTORE is enabled.
+    let mut client2 = Client::signed_in("condstore").await;
+    let select = client2.exchange("SELECT INBOX").await;
+    assert!(select.iter().any(|line| line.starts_with("* OK [HIGHESTMODSEQ ")));
+
+    // Enabling CONDSTORE while a mailbox is selected emits * ENABLED CONDSTORE
+    // and * OK [HIGHESTMODSEQ ...] for the selected mailbox.
+    let enable_with_selected = client2.exchange("ENABLE CONDSTORE").await;
+    assert_eq!(enable_with_selected.len(), 3);
+    assert_eq!(enable_with_selected[0], "* ENABLED CONDSTORE\r\n");
+    assert!(enable_with_selected[1].starts_with("* OK [HIGHESTMODSEQ "));
+    assert!(enable_with_selected[1].ends_with("] Highest mod-sequence\r\n"));
+    assert_eq!(enable_with_selected[2], "OK ENABLE completed\r\n");
+
+    // Repeated ENABLE CONDSTORE does not repeat HIGHESTMODSEQ.
+    assert_eq!(
+        client2.exchange("ENABLE CONDSTORE").await,
+        ["* ENABLED\r\n", "OK ENABLE completed\r\n"]
+    );
+
+    // 3. Fresh session: FETCH with CHANGEDSINCE implicitly enables CONDSTORE
+    // and emits * OK [HIGHESTMODSEQ ...] on the enabling transition.
+    let mut client3 = Client::signed_in("condstore").await;
+    client3.exchange("SELECT INBOX").await;
+    let first_fetch = client3.exchange("FETCH 1:* (FLAGS) (CHANGEDSINCE 0)").await;
+    assert_eq!(first_fetch.len(), 3);
+    assert!(first_fetch[0].starts_with("* OK [HIGHESTMODSEQ "));
+    assert!(first_fetch[0].ends_with("] Highest mod-sequence\r\n"));
+    assert_eq!(first_fetch.last().unwrap(), "OK FETCH completed\r\n");
+
+    // Second FETCH with CHANGEDSINCE in the same session does not repeat HIGHESTMODSEQ.
+    let second_fetch = client3.exchange("FETCH 1:* (FLAGS) (CHANGEDSINCE 0)").await;
+    assert_eq!(second_fetch.len(), 2);
+    assert!(!second_fetch[0].starts_with("* OK [HIGHESTMODSEQ "));
+    assert_eq!(second_fetch.last().unwrap(), "OK FETCH completed\r\n");
+
+    // 4. Fresh session: STORE with UNCHANGEDSINCE implicitly enables CONDSTORE
+    // and emits * OK [HIGHESTMODSEQ ...] on the enabling transition.
+    let mut client4 = Client::signed_in("condstore").await;
+    client4.exchange("SELECT INBOX").await;
+    let first_store = client4.exchange("STORE 1 (UNCHANGEDSINCE 999) +FLAGS (\\Seen)").await;
+    assert!(first_store.len() >= 2);
+    assert!(first_store[0].starts_with("* OK [HIGHESTMODSEQ "));
+    assert!(first_store[0].ends_with("] Highest mod-sequence\r\n"));
+    assert!(first_store.last().unwrap().starts_with("OK "));
+
+    // Second STORE with UNCHANGEDSINCE does not repeat HIGHESTMODSEQ.
+    let second_store = client4.exchange("STORE 1 (UNCHANGEDSINCE 999) +FLAGS (\\Seen)").await;
+    assert!(!second_store[0].starts_with("* OK [HIGHESTMODSEQ "));
+    assert!(second_store.last().unwrap().starts_with("OK "));
+}
+
 async fn scenario() {
     for username in
-        ["existence", "statuschanges", "casing", "uidnext", "failedread", "transient", "messages", "limits-other"]
+        ["existence", "statuschanges", "casing", "uidnext", "failedread", "transient", "messages", "limits-other", "condstore"]
     {
         new_user(username).await;
     }
@@ -529,6 +598,7 @@ async fn scenario() {
     mailbox_exists_transient().await;
     mailbox_limits().await;
     message_commands().await;
+    condstore_highestmodseq().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
