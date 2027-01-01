@@ -27,7 +27,7 @@
 //! | `Io` | `58030` |
 //! | `Corrupt` | `XX001` |
 //! | `Unavailable` | `57P03` |
-//! | `Internal` | `XX000` |
+//! | `Internal`, `WrongShard`, `SeveralShards` | `XX000` |
 //! | `Conflict` | `40001` |
 //! | `NotPrepared` | `26000` |
 //! | `Unmet` | `P0002` |
@@ -110,7 +110,9 @@ pub fn sqlstate_of(code: ErrorCode) -> Option<&'static str> {
         ErrorCode::Io => "58030",
         ErrorCode::Corrupt => "XX001",
         ErrorCode::Unavailable => "57P03",
-        ErrorCode::Internal => "XX000",
+        // The last two are of a sharded database, which this one is not. A
+        // client from before them reads both as `Internal`.
+        ErrorCode::Internal | ErrorCode::WrongShard | ErrorCode::SeveralShards => "XX000",
         ErrorCode::Conflict => "40001",
         ErrorCode::NotPrepared => "26000",
         ErrorCode::Unmet => "P0002",
