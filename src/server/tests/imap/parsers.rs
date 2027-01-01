@@ -1603,8 +1603,8 @@ mod security {
     fn mailbox_of(result: ParseResult<ImapRequest>) -> String {
         match result.into_result() {
             Ok(
-                ImapRequest::Select(SelectRequest { mailbox })
-                | ImapRequest::Examine(SelectRequest { mailbox })
+                ImapRequest::Select(SelectRequest { mailbox, .. })
+                | ImapRequest::Examine(SelectRequest { mailbox, .. })
                 | ImapRequest::Create { mailbox }
                 | ImapRequest::Delete { mailbox },
             ) => mailbox,
@@ -1920,7 +1920,7 @@ mod security {
     fn accepts_a_literal_mailbox_name_on_select() {
         assert_eq!(
             request_with("A1 SELECT {5+}", &texts(&["INBOX"])),
-            ImapRequest::Select(SelectRequest { mailbox: "INBOX".into() })
+            ImapRequest::Select(SelectRequest { mailbox: "INBOX".into(), condstore: false })
         );
     }
 

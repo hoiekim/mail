@@ -511,7 +511,7 @@ mod literal_continuation {
 
         let dispatched = wire.dispatched();
         assert_eq!(dispatched.len(), 1);
-        assert_eq!(dispatched[0].request, ImapRequest::Select(SelectRequest { mailbox: "café".into() }));
+        assert_eq!(dispatched[0].request, ImapRequest::Select(SelectRequest { mailbox: "café".into(), condstore: false }));
     }
 
     #[tokio::test]
@@ -707,7 +707,7 @@ mod literal_continuation {
         settle().await;
 
         assert_eq!(wire.tags(), ["a1", "a2"]);
-        assert_eq!(wire.dispatched()[1].request, ImapRequest::Select(SelectRequest { mailbox: "INBOX".into() }));
+        assert_eq!(wire.dispatched()[1].request, ImapRequest::Select(SelectRequest { mailbox: "INBOX".into(), condstore: false }));
     }
 
     #[tokio::test]

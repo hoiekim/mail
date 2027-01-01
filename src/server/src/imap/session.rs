@@ -625,10 +625,10 @@ impl ImapSession {
     }
 
     pub async fn examine_mailbox(&self, tag: &str, name: &str) {
-        self.select_mailbox(tag, name, true).await;
+        self.select_mailbox(tag, name, true, false).await;
     }
 
-    pub async fn select_mailbox(&self, tag: &str, name: &str, is_examine: bool) {
+    pub async fn select_mailbox(&self, tag: &str, name: &str, is_examine: bool, condstore: bool) {
         let Some(store) = self.require_store(tag) else {
             return;
         };
@@ -638,6 +638,9 @@ impl ImapSession {
         let read_only = {
             let mut state = self.state();
             state.mailbox_read_only = is_examine || state.is_read_only_user;
+            if condstore {
+                state.condstore_enabled = true;
+            }
             state.mailbox_read_only
         };
         let command = if is_examine { "EXAMINE" } else { "SELECT" };
@@ -703,6 +706,11 @@ impl ImapSession {
         if !self.allow_mutation(tag, if is_uid_command { "UID STORE" } else { "STORE" }) {
             return;
         }
+        let mailbox_read_only = self.state().mailbox_read_only;
+        if mailbox_read_only {
+            self.write(&format!("{tag} NO [READ-ONLY] Mailbox is read-only\r\n"));
+            return;
+        }
         // RFC 7162 §3.1.3: like CHANGEDSINCE on FETCH, an UNCHANGEDSINCE
         // modifier turns CONDSTORE on for the session, emitting HIGHESTMODSEQ
         // on the enabling transition, so a client that never sent ENABLE
@@ -710,10 +718,7 @@ impl ImapSession {
         if store_request.unchanged_since.is_some() {
             self.enable_condstore().await;
         }
-        let (condstore_enabled, mailbox_read_only) = {
-            let state = self.state();
-            (state.condstore_enabled, state.mailbox_read_only)
-        };
+        let condstore_enabled = self.state().condstore_enabled;
         message_ops::store_flags_typed(
             tag,
             store_request,

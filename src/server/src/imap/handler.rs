@@ -1332,8 +1332,8 @@ async fn dispatch(session: &Arc<ImapSession>, tag: &str, request: &ImapRequest) 
         }
         ImapRequest::List(data) => session.list_mailboxes(tag, &data.reference, &data.pattern).await,
         ImapRequest::Lsub(data) => session.list_subscribed_mailboxes(tag, &data.reference, &data.pattern).await,
-        ImapRequest::Select(data) => session.select_mailbox(tag, &data.mailbox, false).await,
-        ImapRequest::Examine(data) => session.examine_mailbox(tag, &data.mailbox).await,
+        ImapRequest::Select(data) => session.select_mailbox(tag, &data.mailbox, false, data.condstore).await,
+        ImapRequest::Examine(data) => session.select_mailbox(tag, &data.mailbox, true, data.condstore).await,
         ImapRequest::Create { mailbox } => session.create_mailbox(tag, mailbox).await,
         ImapRequest::Delete { mailbox } => session.delete_mailbox(tag, mailbox).await,
         ImapRequest::Rename { old_name, new_name } => session.rename_mailbox(tag, old_name, new_name).await,

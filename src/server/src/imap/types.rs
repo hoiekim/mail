@@ -872,6 +872,7 @@ pub struct AppendRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectRequest {
     pub mailbox: String,
+    pub condstore: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

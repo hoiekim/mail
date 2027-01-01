@@ -121,7 +121,11 @@ describe("CONDSTORE: MODSEQ in FETCH and STORE answers", () => {
 
   test("ENABLE CONDSTORE adds MODSEQ to every FETCH answer and to every STORE answer", async () => {
     const { imap } = await inbox(2);
-    expect((await imap.command("ENABLE CONDSTORE")).lines).toEqual(["* ENABLED CONDSTORE", "A3 OK ENABLE completed"]);
+    expect((await imap.command("ENABLE CONDSTORE")).lines).toEqual([
+      "* ENABLED CONDSTORE",
+      "* OK [HIGHESTMODSEQ 2] Highest mod-sequence",
+      "A3 OK ENABLE completed",
+    ]);
     expect((await imap.command("FETCH 1:2 (FLAGS)")).untagged).toEqual([
       "* 1 FETCH (FLAGS () MODSEQ (1))",
       "* 2 FETCH (FLAGS () MODSEQ (2))",
@@ -169,6 +173,7 @@ describe("CONDSTORE: FETCH (CHANGEDSINCE)", () => {
     expect(await lines(imap, "FETCH 1:* (FLAGS) (CHANGEDSINCE 4)")).toEqual([
       "* 2 FETCH (FLAGS (\\Seen) MODSEQ (5))",
       "* 4 FETCH (FLAGS (\\Flagged) MODSEQ (6))",
+      "* OK [HIGHESTMODSEQ 6] Highest mod-sequence",
       "OK FETCH completed",
     ]);
     expect(await lines(imap, "FETCH 1:* (FLAGS) (CHANGEDSINCE 5)")).toEqual([
@@ -185,6 +190,7 @@ describe("CONDSTORE: FETCH (CHANGEDSINCE)", () => {
     expect(await lines(imap, "FETCH 1:* (UID) (CHANGEDSINCE 0)")).toEqual([
       "* 1 FETCH (UID 1 MODSEQ (1))",
       "* 2 FETCH (UID 2 MODSEQ (2))",
+      "* OK [HIGHESTMODSEQ 2] Highest mod-sequence",
       "OK FETCH completed",
     ]);
     imap.close();
@@ -195,6 +201,7 @@ describe("CONDSTORE: FETCH (CHANGEDSINCE)", () => {
     await imap.command("STORE 3 +FLAGS.SILENT (\\Answered)"); // 4
     expect(await lines(imap, "UID FETCH 1:* (FLAGS) (CHANGEDSINCE 3)")).toEqual([
       "* 3 FETCH (UID 3 FLAGS (\\Answered) MODSEQ (4))",
+      "* OK [HIGHESTMODSEQ 4] Highest mod-sequence",
       "OK FETCH completed",
     ]);
     expect(await lines(imap, "FETCH 1:* FLAGS (CHANGEDSINCE 3)")).toEqual([
@@ -241,6 +248,7 @@ describe("CONDSTORE: STORE (UNCHANGEDSINCE)", () => {
   test("stores when the message has not changed since, and answers with MODSEQ", async () => {
     const { imap, mails } = await inbox(1);
     expect((await imap.command("STORE 1 (UNCHANGEDSINCE 1) +FLAGS (\\Seen)")).lines).toEqual([
+      "* OK [HIGHESTMODSEQ 1] Highest mod-sequence",
       "* 1 FETCH (FLAGS (\\Seen) MODSEQ (2))",
       "A3 OK STORE completed",
     ]);
@@ -253,6 +261,7 @@ describe("CONDSTORE: STORE (UNCHANGEDSINCE)", () => {
     const { imap, mails } = await inbox(1);
     await imap.command("STORE 1 +FLAGS.SILENT (\\Seen)"); // 2
     expect((await imap.command("STORE 1 (UNCHANGEDSINCE 1) +FLAGS (\\Flagged)")).lines).toEqual([
+      "* OK [HIGHESTMODSEQ 2] Highest mod-sequence",
       "A4 OK [MODIFIED 1] Conditional STORE failed",
     ]);
     const [row] = await server.db.pick("mails", ["saved", "modseq"], { mail_id: mails[0]!.mail_id });
@@ -267,6 +276,7 @@ describe("CONDSTORE: STORE (UNCHANGEDSINCE)", () => {
     expect([...result.untagged].sort()).toEqual([
       "* 1 FETCH (FLAGS (\\Deleted) MODSEQ (6))",
       "* 4 FETCH (FLAGS (\\Deleted) MODSEQ (6))",
+      "* OK [HIGHESTMODSEQ 5] Highest mod-sequence",
     ]);
     expect(result.tagged).toBe("A4 OK [MODIFIED 2:3] Conditional STORE failed");
     expect(await lines(imap, "FETCH 1:* (FLAGS)")).toEqual([
@@ -289,6 +299,7 @@ describe("CONDSTORE: STORE (UNCHANGEDSINCE)", () => {
     );
     const result = await imap.command(`UID STORE 2:3 (UNCHANGEDSINCE ${highest - 1}) +FLAGS (\\Flagged)`);
     expect(result.lines).toEqual([
+      `* OK [HIGHESTMODSEQ ${highest}] Highest mod-sequence`,
       `* 1 FETCH (UID 2 FLAGS (\\Flagged) MODSEQ (${highest + 1}))`,
       `${result.tag} OK [MODIFIED 3] Conditional STORE failed`,
     ]);
@@ -301,6 +312,7 @@ describe("CONDSTORE: STORE (UNCHANGEDSINCE)", () => {
   test("a .SILENT conditional store reports MODSEQ for what it changed", async () => {
     const { imap } = await inbox(2);
     expect((await imap.command("STORE 1 (UNCHANGEDSINCE 999999) +FLAGS.SILENT (\\Flagged)")).lines).toEqual([
+      "* OK [HIGHESTMODSEQ 2] Highest mod-sequence",
       "* 1 FETCH (MODSEQ (3))",
       "A3 OK STORE completed",
     ]);
@@ -314,6 +326,7 @@ describe("CONDSTORE: STORE (UNCHANGEDSINCE)", () => {
   test("UNCHANGEDSINCE 0 refuses every message", async () => {
     const { imap } = await inbox(2);
     expect((await imap.command("STORE 1:2 (UNCHANGEDSINCE 0) +FLAGS (\\Seen)")).lines).toEqual([
+      "* OK [HIGHESTMODSEQ 2] Highest mod-sequence",
       "A3 OK [MODIFIED 1:2] Conditional STORE failed",
     ]);
     imap.close();
@@ -338,7 +351,10 @@ describe("CONDSTORE: STORE (UNCHANGEDSINCE)", () => {
 
   test("a set that matches no message completes OK", async () => {
     const { imap } = await inbox(1);
-    expect((await imap.command("STORE 9 (UNCHANGEDSINCE 1) +FLAGS (\\Seen)")).lines).toEqual(["A3 OK STORE completed"]);
+    expect((await imap.command("STORE 9 (UNCHANGEDSINCE 1) +FLAGS (\\Seen)")).lines).toEqual([
+      "* OK [HIGHESTMODSEQ 1] Highest mod-sequence",
+      "A3 OK STORE completed",
+    ]);
     expect((await imap.command("UID STORE 9 (UNCHANGEDSINCE 1) +FLAGS (\\Seen)")).lines).toEqual([
       "A4 OK STORE completed",
     ]);
@@ -348,7 +364,11 @@ describe("CONDSTORE: STORE (UNCHANGEDSINCE)", () => {
   test("a message named twice in the set is stored once and not reported as modified", async () => {
     const { imap } = await inbox(2);
     const result = await imap.command("STORE 1,1 (UNCHANGEDSINCE 2) +FLAGS (\\Seen)");
-    expect(result.lines).toEqual(["* 1 FETCH (FLAGS (\\Seen) MODSEQ (3))", "A3 OK STORE completed"]);
+    expect(result.lines).toEqual([
+      "* OK [HIGHESTMODSEQ 2] Highest mod-sequence",
+      "* 1 FETCH (FLAGS (\\Seen) MODSEQ (3))",
+      "A3 OK STORE completed",
+    ]);
     imap.close();
   });
 

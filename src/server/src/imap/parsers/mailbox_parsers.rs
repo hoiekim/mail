@@ -48,7 +48,20 @@ pub fn parse_select(read_only: bool, context: &mut ParseContext) -> ParseResult<
         Ok(mailbox) => mailbox,
         Err(error) => return ParseResult::fail(error),
     };
-    let data = SelectRequest { mailbox };
+    let mut condstore = false;
+    let rest = context.rest();
+    let trimmed = rest.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    if trimmed.starts_with('(') {
+        if let Some(close_idx) = trimmed.find(')') {
+            let params = &trimmed[1..close_idx];
+            if params.split_whitespace().any(|p| p.eq_ignore_ascii_case("CONDSTORE")) {
+                condstore = true;
+                let spaces = rest.len() - trimmed.len();
+                context.position += spaces + close_idx + 1;
+            }
+        }
+    }
+    let data = SelectRequest { mailbox, condstore };
     let request = if read_only { ImapRequest::Examine(data) } else { ImapRequest::Select(data) };
     ParseResult::ok(request, context.position)
 }
