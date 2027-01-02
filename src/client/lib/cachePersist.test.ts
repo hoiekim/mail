@@ -175,4 +175,18 @@ describe("clearCachedQueries", () => {
     await clearCachedQueries();
     expect(await idbGetAllQueries()).toHaveLength(0);
   });
+
+  it("clears all queries in queryClient including non-cataloged endpoints", async () => {
+    queryClient.setQueryData("/api/mails/accounts", [{ name: "account1" }]);
+    queryClient.setQueryData("/api/domains", ["example.com"]);
+    queryClient.setQueryData("/api/mails/unified", [{ id: "m1" }]);
+    queryClient.setQueryData(HEADERS_KEY, [{ id: "h1" }]);
+
+    await clearCachedQueries();
+
+    expect(queryClient.getQueryData("/api/mails/accounts")).toBeUndefined();
+    expect(queryClient.getQueryData("/api/domains")).toBeUndefined();
+    expect(queryClient.getQueryData("/api/mails/unified")).toBeUndefined();
+    expect(queryClient.getQueryData(HEADERS_KEY)).toBeUndefined();
+  });
 });
