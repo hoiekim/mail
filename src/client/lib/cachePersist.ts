@@ -70,16 +70,12 @@ export const startCachePersistence = (): (() => void) =>
     });
   });
 
-/** Drop all persisted query data (e.g. on logout) and pause persistence. */
+/** Drop all persisted and in-memory query data (e.g. on logout) and pause persistence. */
 export const clearCachedQueries = async (): Promise<void> => {
   // Pause persistence first so any subscription firing during teardown can't
   // re-write a row after the clear below.
   currentUserId = null;
-  // Drop the in-memory mirror of cacheable queries too, not just IDB, so the
-  // logged-out client holds no cataloged data in React Query's cache.
-  queryClient.removeQueries({
-    predicate: (query) =>
-      !!matchCacheCatalog(queryKeyToUrl(query.queryKey)),
-  });
+  // Clear the in-memory query cache so no user data lingers across sessions.
+  queryClient.clear();
   await idbClearQueries();
 };

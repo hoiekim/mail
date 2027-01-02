@@ -42,6 +42,10 @@ const accountsPayload = {
 let deleteCalls: string[] = [];
 let setUserInfoCalls: unknown[] = [];
 let setSelectedAccountCalls: string[] = [];
+let setIsAllAccountsCalls: boolean[] = [];
+let setIsWriterOpenCalls: boolean[] = [];
+let setIsSettingsOpenCalls: boolean[] = [];
+let setSelectedCategoryCalls: Category[] = [];
 let confirmValue = true;
 let originalGet: typeof call.get;
 let originalDelete: typeof call.delete;
@@ -52,6 +56,10 @@ beforeEach(() => {
   deleteCalls = [];
   setUserInfoCalls = [];
   setSelectedAccountCalls = [];
+  setIsAllAccountsCalls = [];
+  setIsWriterOpenCalls = [];
+  setIsSettingsOpenCalls = [];
+  setSelectedCategoryCalls = [];
   confirmValue = true;
   originalGet = call.get;
   originalDelete = call.delete;
@@ -105,9 +113,13 @@ const mountAccounts = async (online = true, hasDraft = false) => {
     isAccountsOpen: true,
     setIsAccountsOpen: () => {},
     isWriterOpen: false,
-    setIsWriterOpen: () => {},
+    setIsWriterOpen: (value: boolean) => {
+      setIsWriterOpenCalls.push(value);
+    },
     isSettingsOpen: false,
-    setIsSettingsOpen: () => {},
+    setIsSettingsOpen: (value: boolean) => {
+      setIsSettingsOpenCalls.push(value);
+    },
     replyData: {},
     setReplyData: () => {},
     selectedAccount: "",
@@ -115,9 +127,13 @@ const mountAccounts = async (online = true, hasDraft = false) => {
       setSelectedAccountCalls.push(value);
     },
     selectedCategory: Category.AllMails,
-    setSelectedCategory: () => {},
+    setSelectedCategory: (value: Category) => {
+      setSelectedCategoryCalls.push(value);
+    },
     isAllAccounts: false,
-    setIsAllAccounts: () => {},
+    setIsAllAccounts: (value: boolean) => {
+      setIsAllAccountsCalls.push(value);
+    },
     newMailsTotal: 0,
     setNewMailsTotal: () => {},
     preSearchAccount: { current: "" },
@@ -345,6 +361,9 @@ describe("Accounts logout confirm", () => {
 
   it("confirm logs out: session torn down and selection cleared", async () => {
     confirmValue = true;
+    window.localStorage.setItem("isAllAccounts", "true");
+    window.localStorage.setItem("domainName", "example.com");
+    window.localStorage.setItem("senderDomain", "example.com");
     const { waitForLogout, clickLogout, teardown } = await mountAccounts();
     try {
       const button = await waitForLogout();
@@ -352,6 +371,13 @@ describe("Accounts logout confirm", () => {
       expect(deleteCalls).toEqual(["/api/users/login"]);
       expect(setUserInfoCalls).toEqual([undefined]);
       expect(setSelectedAccountCalls).toContain("");
+      expect(setIsAllAccountsCalls).toContain(false);
+      expect(setIsWriterOpenCalls).toContain(false);
+      expect(setIsSettingsOpenCalls).toContain(false);
+      expect(setSelectedCategoryCalls).toContain(Category.AllMails);
+      expect(window.localStorage.getItem("isAllAccounts")).toBeNull();
+      expect(window.localStorage.getItem("domainName")).toBeNull();
+      expect(window.localStorage.getItem("senderDomain")).toBeNull();
     } finally {
       await teardown();
     }

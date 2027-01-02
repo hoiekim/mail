@@ -595,12 +595,21 @@ const Accounts = ({
         "bcc",
         "subject",
         "sender",
+        "senderDomain",
+        "prefilledFrom",
         "initialContent",
         "originalMessage",
         "originalMessageMeta",
         "isCcOpen",
+        "isBccOpen",
+        "isAllAccounts",
+        "domainName",
         "push_subscription_id"
       ].forEach((key) => localStorage.removeItem(key));
+      setIsAllAccounts(false);
+      setIsWriterOpen(false);
+      setIsSettingsOpen(false);
+      setSelectedCategory(Category.AllMails);
       setUserInfo(undefined);
       setSelectedAccount("");
       // A single sign-on session ends at the provider too, which sends the
