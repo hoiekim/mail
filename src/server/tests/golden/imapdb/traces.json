@@ -19636,7 +19636,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeDeletedMails",
@@ -19664,7 +19666,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeDeletedMails",
@@ -19699,7 +19703,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeMailsByUid",
@@ -19969,7 +19975,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeDeletedMails",
@@ -19992,7 +20000,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeMailsByUid",
@@ -20271,7 +20281,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeDeletedMails",
@@ -20299,7 +20311,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeDeletedMails",
@@ -20334,7 +20348,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeMailsByUid",
@@ -20645,7 +20661,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeDeletedMails",
@@ -20673,7 +20691,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeDeletedMails",
@@ -20708,7 +20728,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeMailsByUid",
@@ -21145,7 +21167,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeDeletedMails",
@@ -21173,7 +21197,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeDeletedMails",
@@ -21208,7 +21234,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeMailsByUid",
@@ -21645,7 +21673,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeDeletedMails",
@@ -21673,7 +21703,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeDeletedMails",
@@ -21708,7 +21740,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeMailsByUid",
@@ -22145,7 +22179,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeDeletedMails",
@@ -22173,7 +22209,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeDeletedMails",
@@ -22208,7 +22246,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeMailsByUid",
@@ -77050,7 +77090,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeUids",
@@ -77346,7 +77388,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeUids",
@@ -77634,7 +77678,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeUids",
@@ -77938,7 +77984,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeUids",
@@ -78242,7 +78290,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeUids",
@@ -78538,7 +78588,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeUids",
@@ -78850,7 +78902,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeUids",
@@ -79170,7 +79224,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeUids",
@@ -79490,7 +79546,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeUids",
@@ -79810,7 +79868,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeUids",
@@ -80130,7 +80190,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeUids",
@@ -80450,7 +80512,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeUids",
@@ -80770,7 +80834,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeUids",
@@ -81090,7 +81156,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeUids",
@@ -81410,7 +81478,9 @@
      }
     }
    ],
-   "returned": []
+   "threw": {
+    "code": "08006"
+   }
   },
   {
    "fn": "expungeUids",

@@ -193,9 +193,11 @@ describe("a viewer: what it may do", () => {
     await server.db.remove("mails", { mail_id: mail.mail_id });
   });
 
-  test("CLOSE, UNSELECT and LOGOUT work", async () => {
+  test("CLOSE, UNSELECT and LOGOUT work, and CLOSE leaves the \\Deleted message", async () => {
+    const before = await snapshot();
     const imap = await viewer("INBOX");
     expect((await imap.command("CLOSE")).lines).toEqual(["A3 OK CLOSE completed"]);
+    expect(await snapshot()).toEqual(before);
     await imap.command("SELECT INBOX");
     expect((await imap.command("UNSELECT")).lines).toEqual(["A5 OK UNSELECT completed"]);
     expect((await imap.command("LOGOUT")).lines).toEqual([
